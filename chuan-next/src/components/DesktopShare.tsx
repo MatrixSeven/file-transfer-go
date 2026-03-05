@@ -161,23 +161,23 @@ export default function DesktopShare({
       )}
 
       {/* 模式选择器 */}
-      <div className="flex justify-center mb-6">
+      <div className="flex justify-center mb-4 sm:mb-6">
         <div className="bg-white/80 backdrop-blur-sm rounded-xl p-1 shadow-lg">
           <Button
             variant={mode === 'share' ? 'default' : 'ghost'}
             onClick={() => updateMode('share')}
-            className="px-6 py-2 rounded-lg"
+            className="px-4 sm:px-6 py-2 rounded-lg text-sm"
             disabled={!isSupported && mode === 'share'}
           >
-            <Share className="w-4 h-4 mr-2" />
+            <Share className="w-4 h-4 mr-1.5 sm:mr-2" />
             共享桌面
           </Button>
           <Button
             variant={mode === 'view' ? 'default' : 'ghost'}
             onClick={() => updateMode('view')}
-            className="px-6 py-2 rounded-lg"
+            className="px-4 sm:px-6 py-2 rounded-lg text-sm"
           >
-            <Monitor className="w-4 h-4 mr-2" />
+            <Monitor className="w-4 h-4 mr-1.5 sm:mr-2" />
             观看桌面
           </Button>
         </div>

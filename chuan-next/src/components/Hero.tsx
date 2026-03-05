@@ -6,16 +6,16 @@ import Link from 'next/link';
 
 export default function Hero() {
   return (
-    <div className="text-center mb-6 animate-fade-in-up">
+    <div className="text-center mb-3 sm:mb-6 animate-fade-in-up">
       <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold bg-gradient-to-r from-blue-600 via-purple-600 to-indigo-600 bg-clip-text text-transparent mb-2">
         文件快传
       </h1>
-      <p className="text-sm sm:text-base text-slate-600 max-w-xl mx-auto leading-relaxed px-4 mb-3">
+      <p className="text-sm sm:text-base text-slate-600 max-w-xl mx-auto leading-relaxed px-4 mb-1.5 sm:mb-3">
         <span className="text-xs sm:text-sm text-slate-500">基于WebRTC的端到端服务 - 无需注册，即传即用</span>
       </p>
       
       {/* GitHub开源链接和帮助 */}
-      <div className="flex items-center justify-center gap-2 mb-4">
+      <div className="flex items-center justify-center gap-2 mb-2 sm:mb-4">
         <a 
           href="https://github.com/MatrixSeven/file-transfer-go" 
           target="_blank" 

@@ -362,22 +362,22 @@ export const WebRTCFileTransfer: React.FC = () => {
   return (
     <div className="space-y-4 sm:space-y-6">
       {/* 模式切换 */}
-      <div className="flex justify-center mb-6">
+      <div className="flex justify-center mb-4 sm:mb-6">
         <div className="bg-white/80 backdrop-blur-sm rounded-xl p-1 shadow-lg">
           <Button
             variant={mode === 'send' ? 'default' : 'ghost'}
             onClick={() => updateMode('send')}
-            className="px-6 py-2 rounded-lg"
+            className="px-4 sm:px-6 py-2 rounded-lg text-sm"
           >
-            <Upload className="w-4 h-4 mr-2" />
+            <Upload className="w-4 h-4 mr-1.5 sm:mr-2" />
             发送文件
           </Button>
           <Button
             variant={mode === 'receive' ? 'default' : 'ghost'}
             onClick={() => updateMode('receive')}
-            className="px-6 py-2 rounded-lg"
+            className="px-4 sm:px-6 py-2 rounded-lg text-sm"
           >
-            <Download className="w-4 h-4 mr-2" />
+            <Download className="w-4 h-4 mr-1.5 sm:mr-2" />
             接收文件
           </Button>
         </div>

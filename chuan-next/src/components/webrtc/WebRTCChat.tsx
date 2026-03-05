@@ -363,22 +363,22 @@ export const WebRTCChat: React.FC = () => {
     <div className="space-y-4 sm:space-y-6">
       {/* 模式切换 - 与文件传输/桌面共享统一风格 */}
       {isSetup && (
-        <div className="flex justify-center mb-6">
+        <div className="flex justify-center mb-4 sm:mb-6">
           <div className="bg-white/80 backdrop-blur-sm rounded-xl p-1 shadow-lg">
             <Button
               variant={mode === 'send' ? 'default' : 'ghost'}
               onClick={() => updateMode('send' as any)}
-              className="px-6 py-2 rounded-lg"
+              className="px-4 sm:px-6 py-2 rounded-lg text-sm"
             >
-              <Upload className="w-4 h-4 mr-2" />
+              <Upload className="w-4 h-4 mr-1.5 sm:mr-2" />
               发送消息
             </Button>
             <Button
               variant={mode === 'receive' ? 'default' : 'ghost'}
               onClick={() => updateMode('receive' as any)}
-              className="px-6 py-2 rounded-lg"
+              className="px-4 sm:px-6 py-2 rounded-lg text-sm"
             >
-              <Download className="w-4 h-4 mr-2" />
+              <Download className="w-4 h-4 mr-1.5 sm:mr-2" />
               加入房间
             </Button>
           </div>
@@ -390,7 +390,7 @@ export const WebRTCChat: React.FC = () => {
         <div className="bg-white/80 backdrop-blur-sm rounded-xl p-4 sm:p-6 shadow-lg border border-white/20 animate-fade-in-up">
           {mode === 'send' ? (
             /* ── 创建房间 ── */
-            <div className="space-y-6">
+            <div className="space-y-4 sm:space-y-6">
               {/* 功能标题 + 状态栏 */}
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-3">
@@ -405,12 +405,12 @@ export const WebRTCChat: React.FC = () => {
                 <ConnectionStatus currentRoom={null} />
               </div>
 
-              <div className="text-center py-8">
-                <div className="w-20 h-20 mx-auto mb-6 bg-gradient-to-br from-blue-100 to-indigo-100 rounded-full flex items-center justify-center">
-                  <MessageSquare className="w-10 h-10 text-blue-500" />
+              <div className="text-center py-4 sm:py-8">
+                <div className="w-14 h-14 sm:w-20 sm:h-20 mx-auto mb-4 sm:mb-6 bg-gradient-to-br from-blue-100 to-indigo-100 rounded-full flex items-center justify-center">
+                  <MessageSquare className="w-7 h-7 sm:w-10 sm:h-10 text-blue-500" />
                 </div>
                 <h3 className="text-lg font-semibold text-slate-800 mb-2">创建聊天房间</h3>
-                <p className="text-slate-500 mb-8 text-sm">创建房间后双方可以互相发送文字和图片</p>
+                <p className="text-slate-500 mb-4 sm:mb-8 text-sm">创建房间后双方可以互相发送文字和图片</p>
                 <Button
                   onClick={createRoom}
                   disabled={isCreating || connection.isConnecting}
@@ -433,7 +433,7 @@ export const WebRTCChat: React.FC = () => {
           ) : (
             /* ── 加入房间 ── */
             <div>
-              <div className="flex items-center justify-between mb-6">
+              <div className="flex items-center justify-between mb-4 sm:mb-6">
                 <div className="flex items-center space-x-3">
                   <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
                     <Download className="w-5 h-5 text-white" />
@@ -501,7 +501,7 @@ export const WebRTCChat: React.FC = () => {
             /* ── 等待对方加入: loading + QR 一体卡片 ── */
             <div className="bg-white/80 backdrop-blur-sm rounded-xl p-4 sm:p-6 shadow-lg border border-white/20">
               {/* 标题栏 */}
-              <div className="flex items-center justify-between mb-6">
+              <div className="flex items-center justify-between mb-4 sm:mb-6">
                 <div className="flex items-center space-x-3">
                   <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-xl flex items-center justify-center">
                     <MessageSquare className="w-5 h-5 text-white" />
@@ -526,9 +526,9 @@ export const WebRTCChat: React.FC = () => {
               </div>
 
               {/* Loading 等待 */}
-              <div className="flex flex-col items-center py-8 space-y-3">
-                <div className="w-16 h-16 bg-gradient-to-br from-blue-100 to-indigo-100 rounded-full flex items-center justify-center">
-                  <MessageSquare className="w-8 h-8 text-blue-400" />
+              <div className="flex flex-col items-center py-4 sm:py-8 space-y-3">
+                <div className="w-12 h-12 sm:w-16 sm:h-16 bg-gradient-to-br from-blue-100 to-indigo-100 rounded-full flex items-center justify-center">
+                  <MessageSquare className="w-6 h-6 sm:w-8 sm:h-8 text-blue-400" />
                 </div>
                 <div className="flex items-center space-x-2">
                   <div className="flex space-x-1">
@@ -598,7 +598,7 @@ export const WebRTCChat: React.FC = () => {
               <div className="bg-slate-50/50">
                 {/* 消息列表 */}
                 <div
-                  className="h-[400px] sm:h-[480px] overflow-y-auto p-4 space-y-3"
+                  className="h-[320px] sm:h-[400px] md:h-[480px] overflow-y-auto p-3 sm:p-4 space-y-3"
                   style={{ scrollbarWidth: 'thin' }}
                 >
                   {chat.messages.length === 0 ? (

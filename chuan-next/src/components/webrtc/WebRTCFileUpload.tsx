@@ -126,7 +126,7 @@ export function WebRTCFileUpload({
     return (
       <div className="space-y-6">
         {/* 功能标题 */}
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex items-center justify-between mb-4 sm:mb-6">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-xl flex items-center justify-center">
               <Upload className="w-5 h-5 text-white" />
@@ -152,8 +152,8 @@ export function WebRTCFileUpload({
           onClick={handleClick}
         >
           <div className={`transition-all duration-300 ${isDragOver ? 'scale-110' : ''}`}>
-            <div className="w-16 h-16 sm:w-20 sm:h-20 mx-auto mb-4 sm:mb-6 bg-gradient-to-br from-blue-100 to-indigo-100 rounded-full flex items-center justify-center">
-              <Upload className={`w-8 h-8 sm:w-10 sm:h-10 transition-colors duration-300 ${
+            <div className="w-12 h-12 sm:w-16 sm:h-16 md:w-20 md:h-20 mx-auto mb-3 sm:mb-4 md:mb-6 bg-gradient-to-br from-blue-100 to-indigo-100 rounded-full flex items-center justify-center">
+              <Upload className={`w-6 h-6 sm:w-8 sm:h-8 md:w-10 md:h-10 transition-colors duration-300 ${
                 isDragOver ? 'text-blue-600' : 'text-slate-400'
               }`} />
             </div>
@@ -187,7 +187,7 @@ export function WebRTCFileUpload({
       {/* 文件列表 */}
       <div>
         {/* 功能标题和状态 */}
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex items-center justify-between mb-4 sm:mb-6">
           {/* 标题部分 */}
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center flex-shrink-0">
@@ -249,7 +249,7 @@ export function WebRTCFileUpload({
                     size="sm"
                     onClick={() => removeFile(index)}
                     disabled={disabled || fileStatus === 'downloading'}
-                    className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-500 hover:bg-red-50 transition-all duration-200 flex-shrink-0 ml-2 disabled:opacity-50"
+                    className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 text-slate-400 hover:text-red-500 hover:bg-red-50 transition-all duration-200 flex-shrink-0 ml-2 disabled:opacity-50"
                   >
                     <X className="w-4 h-4" />
                   </Button>

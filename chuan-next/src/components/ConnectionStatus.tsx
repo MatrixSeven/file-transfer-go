@@ -213,23 +213,24 @@ export function ConnectionStatus(props: ConnectionStatusProps) {
   return (
     <div className={cn(className)}>
       <div className="space-y-2">
-        {/* 主要状态 */}
-        <div className={cn('font-medium text-sm', getStatusColor(status.type))}>
+        {/* 主要状态 - 移动端隐藏 */}
+        <div className={cn('hidden sm:block font-medium text-sm', getStatusColor(status.type))}>
           {status.message}
         </div>
-        <div className="text-xs text-muted-foreground">
+        <div className="hidden sm:block text-xs text-muted-foreground">
           {status.detail}
         </div>
 
         {/* 详细连接状态 */}
-        <div className="flex items-center gap-4 text-xs">
-          <div className="flex items-center gap-2">
-            <span className="text-slate-500 font-medium">WS</span>
+        <div className="flex items-center gap-2 sm:gap-4 text-xs">
+          <div className="flex items-center gap-1 sm:gap-2">
+            <span className="text-slate-500 font-medium text-[11px] sm:text-xs">WS</span>
             <StatusIcon 
               type={connection.isWebSocketConnected ? 'connected' : 'disconnected'} 
-              className="w-2.5 h-2.5" 
+              className="w-2 h-2 sm:w-2.5 sm:h-2.5" 
             />
             <span className={cn(
+              'hidden sm:inline',
               connection.isWebSocketConnected ? 'text-green-600' : 'text-slate-500'
             )}>
               {connection.isWebSocketConnected ? '已连接' : '未连接'}
@@ -238,13 +239,14 @@ export function ConnectionStatus(props: ConnectionStatusProps) {
           
           <span className="text-slate-300">|</span>
           
-          <div className="flex items-center gap-2">
-            <span className="text-slate-500 font-medium">{isRelay ? '中继' : 'RTC'}</span>
+          <div className="flex items-center gap-1 sm:gap-2">
+            <span className="text-slate-500 font-medium text-[11px] sm:text-xs">{isRelay ? '中继' : 'RTC'}</span>
             <StatusIcon 
               type={connection.isPeerConnected ? (isRelay ? 'connected-relay' : 'connected') : 'disconnected'} 
-              className="w-2.5 h-2.5" 
+              className="w-2 h-2 sm:w-2.5 sm:h-2.5" 
             />
             <span className={cn(
+              'hidden sm:inline',
               connection.isPeerConnected 
                 ? (isRelay ? 'text-blue-600' : 'text-green-600') 
                 : 'text-slate-500'
