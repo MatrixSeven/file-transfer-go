@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
+import { generateShortUrl } from '@/lib/short-code';
 import { checkRoomStatus } from '@/lib/room-utils';
 
 // ── 单条消息气泡组件 ──
@@ -334,8 +335,7 @@ export const WebRTCChat: React.FC = () => {
   // ── 复制分享链接 ──
 
   const copyShareLink = useCallback(() => {
-    const baseUrl = window.location.origin + window.location.pathname;
-    const link = `${baseUrl}?type=message&mode=receive&code=${roomCode}`;
+    const link = generateShortUrl(window.location.origin, { type: 'message', mode: 'receive', code: roomCode });
     navigator.clipboard.writeText(link).then(
       () => showToast('分享链接已复制', 'success'),
       () => showToast('复制失败', 'error'),
@@ -348,7 +348,7 @@ export const WebRTCChat: React.FC = () => {
   }, [roomCode, showToast]);
 
   const pickupLink = roomCode
-    ? `${typeof window !== 'undefined' ? window.location.origin : ''}?type=message&mode=receive&code=${roomCode}`
+    ? generateShortUrl(typeof window !== 'undefined' ? window.location.origin : '', { type: 'message', mode: 'receive', code: roomCode })
     : '';
 
   // 判断阶段

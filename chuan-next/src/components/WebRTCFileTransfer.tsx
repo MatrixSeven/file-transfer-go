@@ -9,6 +9,7 @@ import { useToast } from '@/components/ui/toast-simple';
 import { Upload, Download } from 'lucide-react';
 import { WebRTCFileUpload } from '@/components/webrtc/WebRTCFileUpload';
 import { WebRTCFileReceive } from '@/components/webrtc/WebRTCFileReceive';
+import { generateShortUrl } from '@/lib/short-code';
 import type { FileInfo } from '@/types';
 
 export const WebRTCFileTransfer: React.FC = () => {
@@ -318,7 +319,7 @@ export const WebRTCFileTransfer: React.FC = () => {
 
   // 复制链接
   const copyLink = () => {
-    const link = `${window.location.origin}?type=webrtc&mode=receive&code=${pickupCode}`;
+    const link = generateShortUrl(window.location.origin, { type: 'webrtc', mode: 'receive', code: pickupCode });
     navigator.clipboard.writeText(link);
     showToast("取件链接已复制", "success");
   };
@@ -403,7 +404,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     requestFile(fileId);
   };
 
-  const pickupLink = pickupCode ? `${typeof window !== 'undefined' ? window.location.origin : ''}?type=webrtc&mode=receive&code=${pickupCode}` : '';
+  const pickupLink = pickupCode ? generateShortUrl(typeof window !== 'undefined' ? window.location.origin : '', { type: 'webrtc', mode: 'receive', code: pickupCode }) : '';
 
   return (
     <div className="space-y-4 sm:space-y-6">

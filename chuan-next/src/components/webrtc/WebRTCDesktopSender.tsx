@@ -8,6 +8,7 @@ import { useDesktopShareBusiness } from '@/hooks/desktop-share';
 import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
 import VoiceChatPanel from '@/components/VoiceChatPanel';
+import { generateShortUrl } from '@/lib/short-code';
 
 interface WebRTCDesktopSenderProps {
   className?: string;
@@ -332,7 +333,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
             {/* 房间信息显示 */}
             <RoomInfoDisplay
               code={desktopShare.connectionCode}
-              link={`${typeof window !== 'undefined' ? window.location.origin : ''}?type=desktop&mode=receive&code=${desktopShare.connectionCode}`}
+              link={generateShortUrl(typeof window !== 'undefined' ? window.location.origin : '', { type: 'desktop', mode: 'receive', code: desktopShare.connectionCode })}
               icon={Monitor}
               iconColor="from-emerald-500 to-teal-500"
               codeColor="from-purple-600 to-indigo-600"
@@ -346,7 +347,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
               linkButtonText="复制链接"
               onCopyCode={() => copyCode(desktopShare.connectionCode)}
               onCopyLink={() => {
-                const link = `${window.location.origin}?type=desktop&mode=receive&code=${desktopShare.connectionCode}`;
+                const link = generateShortUrl(window.location.origin, { type: 'desktop', mode: 'receive', code: desktopShare.connectionCode });
                 navigator.clipboard.writeText(link);
                 showToast('观看链接已复制', 'success');
               }}

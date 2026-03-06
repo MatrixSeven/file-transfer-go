@@ -9,6 +9,7 @@ import { useToast } from '@/components/ui/toast-simple';
 import { MessageSquare, Image, Send, Copy } from 'lucide-react';
 import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
+import { generateShortUrl } from '@/lib/short-code';
 
 interface WebRTCTextSenderProps {
   onRestart?: () => void;
@@ -253,8 +254,7 @@ export const WebRTCTextSender: React.FC<WebRTCTextSenderProps> = ({ onRestart, o
 
   // 复制分享链接
   const copyShareLink = () => {
-    const baseUrl = window.location.origin + window.location.pathname;
-    const shareLink = `${baseUrl}?type=message&mode=receive&code=${pickupCode}`;
+    const shareLink = generateShortUrl(window.location.origin, { type: 'message', mode: 'receive', code: pickupCode });
     
     navigator.clipboard.writeText(shareLink).then(() => {
       showToast('分享链接已复制', "success");
@@ -269,7 +269,7 @@ export const WebRTCTextSender: React.FC<WebRTCTextSenderProps> = ({ onRestart, o
     showToast("取件码已复制", "success");
   };
 
-  const pickupLink = pickupCode ? `${typeof window !== 'undefined' ? window.location.origin : ''}?type=message&mode=receive&code=${pickupCode}` : '';
+  const pickupLink = pickupCode ? generateShortUrl(typeof window !== 'undefined' ? window.location.origin : '', { type: 'message', mode: 'receive', code: pickupCode }) : '';
 
   return (
     <div className="space-y-6">
