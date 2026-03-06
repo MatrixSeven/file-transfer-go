@@ -63,7 +63,7 @@ interface TransferStatus {
 }
 
 // 回调类型
-type FileReceivedCallback = (fileData: { id: string; file: File }) => void;
+type FileReceivedCallback = (fileData: { id: string; file: File; streamed?: boolean }) => void;
 type FileRequestedCallback = (fileId: string, fileName: string) => void;
 type FileProgressCallback = (progressInfo: { fileId: string; fileName: string; progress: number; speed?: number; eta?: number }) => void;
 type FileListReceivedCallback = (fileList: FileInfo[]) => void;
@@ -74,6 +74,11 @@ const SPEED_WINDOW_MS = 2000; // 速度计算滑动窗口 2 秒
 const SPEED_REPORT_INTERVAL_MS = 1000; // 速度上报最小间隔 1 秒
 const BUFFER_HIGH_WATER = 2 * 1024 * 1024; // 2MB — 发送背压阈值
 const PROGRESS_LOG_INTERVAL = 50; // 每 50 个块打印一次日志
+
+// === 接收方驱动的流量控制 ===
+// 防止发送方以网速推数据，而接收方磁盘写入跟不上导致内存爆炸
+const FLOW_CONTROL_WINDOW = 64;   // 发送方最多领先接收方 64 个块 = 16MB
+const FLOW_ACK_INTERVAL = 32;     // 接收方每处理 32 个块发送一次 ACK = 8MB
 
 /**
  * 文件传输业务层
@@ -95,8 +100,20 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   // 接收文件缓存
   const receivingFiles = useRef<Map<string, {
     metadata: FileMetadata;
-    chunks: ArrayBuffer[];
+    chunks: ArrayBuffer[];      // 内存模式使用
     receivedChunks: number;
+    processedChunks: number;    // 已落盘/已存储的块数，用于流控 ACK
+    streamWriter?: FileSystemWritableFileStream;  // 流式模式：直接写入磁盘
+    writeChain: Promise<void>;  // 流式写入链：保证串行写入 + 背压控制
+  }>>(new Map());
+
+  // 预注册的流写入器（在请求文件前由 UI 层通过 showSaveFilePicker 创建）
+  const pendingStreamWriters = useRef<Map<string, FileSystemWritableFileStream>>(new Map());
+
+  // 发送端流量控制状态（接收 file-flow-ack 后唤醒发送循环）
+  const flowControl = useRef<Map<string, {
+    lastAcked: number;                // 接收方已处理到的块索引
+    waiters: Array<() => void>;       // 等待 ACK 的 resolve 回调
   }>>(new Map());
 
   // 当前期望的文件块
@@ -128,10 +145,20 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         const metadata: FileMetadata = message.payload;
         console.log('开始接收文件:', metadata.name);
 
+        // 检查是否有预注册的流写入器（File System Access API）
+        const preRegisteredWriter = pendingStreamWriters.current.get(metadata.id);
+        if (preRegisteredWriter) {
+          pendingStreamWriters.current.delete(metadata.id);
+          console.log('使用流式写入模式（直接写入磁盘）:', metadata.name);
+        }
+
         receivingFiles.current.set(metadata.id, {
           metadata,
           chunks: [],
           receivedChunks: 0,
+          processedChunks: 0,
+          streamWriter: preRegisteredWriter,
+          writeChain: Promise.resolve(),
         });
 
         // 初始化接收进度跟踪
@@ -167,28 +194,46 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         const fileInfo = receivingFiles.current.get(fileId);
 
         if (fileInfo) {
-          // 组装文件
-          const blob = new Blob(fileInfo.chunks, { type: fileInfo.metadata.type });
-          const file = new File([blob], fileInfo.metadata.name, {
-            type: fileInfo.metadata.type
-          });
+          const finishReceive = (resultFile: File, streamed: boolean) => {
+            console.log('文件接收完成:', fileInfo.metadata.name, streamed ? '(流式写入磁盘)' : '(内存模式)');
 
-          console.log('文件接收完成:', file.name);
+            setState(prev => ({
+              ...prev,
+              receivedFiles: [...prev.receivedFiles, { id: fileId, file: resultFile }],
+              isTransferring: false,
+              progress: 100
+            }));
 
-          setState(prev => ({
-            ...prev,
-            receivedFiles: [...prev.receivedFiles, { id: fileId, file }],
-            isTransferring: false,
-            progress: 100
-          }));
+            fileReceivedCallbacks.current.forEach(cb => cb({ id: fileId, file: resultFile, streamed }));
+            receivingFiles.current.delete(fileId);
+            receiveProgress.current.delete(fileId);
 
-          fileReceivedCallbacks.current.forEach(cb => cb({ id: fileId, file }));
-          receivingFiles.current.delete(fileId);
-          receiveProgress.current.delete(fileId);
+            if (activeReceiveFile.current === fileId) {
+              activeReceiveFile.current = null;
+            }
+          };
 
-          // 清除活跃文件
-          if (activeReceiveFile.current === fileId) {
-            activeReceiveFile.current = null;
+          if (fileInfo.streamWriter) {
+            // 流式模式：等待所有待写入块全部落盘，然后关闭写入流
+            const writer = fileInfo.streamWriter;
+            fileInfo.writeChain
+              .then(() => writer.close())
+              .then(() => {
+                const placeholderFile = new File([], fileInfo.metadata.name, { type: fileInfo.metadata.type });
+                finishReceive(placeholderFile, true);
+              })
+              .catch(err => {
+                console.error('关闭流写入器失败:', err);
+                const placeholderFile = new File([], fileInfo.metadata.name, { type: fileInfo.metadata.type });
+                finishReceive(placeholderFile, true);
+              });
+          } else {
+            // 内存模式：合并块为 Blob
+            const blob = new Blob(fileInfo.chunks, { type: fileInfo.metadata.type });
+            const file = new File([blob], fileInfo.metadata.name, {
+              type: fileInfo.metadata.type
+            });
+            finishReceive(file, false);
           }
         }
         break;
@@ -203,6 +248,19 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         console.log('收到文件请求:', fileName, requestedFileId);
         fileRequestedCallbacks.current.forEach(cb => cb(requestedFileId, fileName));
         break;
+
+      case 'file-flow-ack': {
+        // 接收方流控 ACK — 唤醒发送循环
+        const { fileId: ackFileId, acked } = message.payload;
+        const fcState = flowControl.current.get(ackFileId);
+        if (fcState) {
+          fcState.lastAcked = acked;
+          // 唤醒所有等待的发送者（通常只有 1 个）
+          const waiters = fcState.waiters.splice(0);
+          waiters.forEach(resolve => resolve());
+        }
+        break;
+      }
 
       case 'file-chunk-ack':
         // 兼容旧版对端，不再依赖逐块 ACK（SCTP 保证可靠有序传输）
@@ -221,14 +279,39 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     const fileInfo = receivingFiles.current.get(fileId);
 
     if (fileInfo) {
-      // 检查是否已经接收过这个块，避免重复计数
-      const alreadyReceived = fileInfo.chunks[chunkIndex] !== undefined;
-      
-      // 保存到缓存
-      fileInfo.chunks[chunkIndex] = data;
-      
-      if (!alreadyReceived) {
+      if (fileInfo.streamWriter) {
+        // 流式模式：串行写入磁盘，前一个 write 完成后才开始下一个
+        const writer = fileInfo.streamWriter;
+        const currentFileId = fileId;
+        fileInfo.writeChain = fileInfo.writeChain
+          .then(() => writer.write(data))
+          .then(() => {
+            // 写入磁盘完成后，更新已处理计数并发送流控 ACK
+            fileInfo.processedChunks++;
+            if (fileInfo.processedChunks % FLOW_ACK_INTERVAL === 0) {
+              connectionRef.current.sendMessage({
+                type: 'file-flow-ack',
+                payload: { fileId: currentFileId, acked: fileInfo.processedChunks }
+              }, CHANNEL_NAME);
+            }
+          })
+          .catch(err => console.error('流式写入失败:', err));
         fileInfo.receivedChunks++;
+      } else {
+        // 内存模式：保存到缓存
+        const alreadyReceived = fileInfo.chunks[chunkIndex] !== undefined;
+        fileInfo.chunks[chunkIndex] = data;
+        if (!alreadyReceived) {
+          fileInfo.receivedChunks++;
+          // 内存模式也发送流控 ACK，避免发送方过快导致 GC 压力
+          fileInfo.processedChunks++;
+          if (fileInfo.processedChunks % FLOW_ACK_INTERVAL === 0) {
+            connectionRef.current.sendMessage({
+              type: 'file-flow-ack',
+              payload: { fileId, acked: fileInfo.processedChunks }
+            }, CHANNEL_NAME);
+          }
+        }
       }
 
       // 更新接收进度跟踪
@@ -349,6 +432,21 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     };
     transferStatus.current.set(actualFileId, status);
 
+    // 初始化流量控制状态
+    flowControl.current.set(actualFileId, { lastAcked: 0, waiters: [] });
+
+    // 等待接收方流控 ACK（返回的 Promise 在 ACK 到达后 resolve）
+    const waitForFlowAck = (): Promise<void> => {
+      return new Promise(resolve => {
+        const fc = flowControl.current.get(actualFileId);
+        if (fc) {
+          fc.waiters.push(resolve);
+        } else {
+          resolve();
+        }
+      });
+    };
+
     try {
       // 1. 发送文件元数据
       connection.sendMessage({
@@ -361,7 +459,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         }
       }, CHANNEL_NAME);
 
-      // 2. 流式分块发送 — 使用 bufferedAmount 背压控制，不等待逐块 ACK
+      // 2. 流式分块发送 — 双重背压控制：DataChannel 缓冲 + 接收方流控 ACK
       for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
         // 检查数据通道状态
         const channelState = connection.getChannelState();
@@ -369,8 +467,16 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           throw new Error('数据通道已关闭');
         }
 
-        // 背压控制：等待缓冲区排空到阈值以下
+        // 背压控制 1：等待 DataChannel 缓冲区排空到阈值以下
         await connection.waitForBufferDrain(BUFFER_HIGH_WATER);
+
+        // 背压控制 2：接收方流控 — 不能领先接收方太多块
+        // 接收方每写完 FLOW_ACK_INTERVAL 个块就发 ACK，发送方最多领先 FLOW_CONTROL_WINDOW 个块
+        let fc = flowControl.current.get(actualFileId);
+        while (fc && (chunkIndex + 1 - fc.lastAcked) >= FLOW_CONTROL_WINDOW) {
+          await waitForFlowAck();
+          fc = flowControl.current.get(actualFileId);
+        }
 
         const start = chunkIndex * CHUNK_SIZE;
         const end = Math.min(start + CHUNK_SIZE, file.size);
@@ -447,6 +553,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       const totalTime = (Date.now() - status.speedWindowStart) / 1000 || 1;
       console.log(`文件发送完成: ${file.name}, 平均速度: ${(file.size / 1024 / totalTime).toFixed(0)} KB/s`);
       transferStatus.current.delete(actualFileId);
+      flowControl.current.delete(actualFileId);
 
     } catch (error) {
       console.error('安全发送文件失败:', error);
@@ -455,6 +562,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         isTransferring: false
       });
       transferStatus.current.delete(actualFileId);
+      flowControl.current.delete(actualFileId);
     }
   }, [connection, updateState]);
 
@@ -504,6 +612,13 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     }, CHANNEL_NAME);
   }, [connection]);
 
+  // 注册流式写入器（在请求文件前由 UI 层调用）
+  // 用于 File System Access API: 直接把接收到的数据写入磁盘
+  const registerStreamWriter = useCallback((fileId: string, writer: FileSystemWritableFileStream) => {
+    pendingStreamWriters.current.set(fileId, writer);
+    console.log('注册流式写入器:', fileId);
+  }, []);
+
   // 注册回调函数
   const onFileReceived = useCallback((callback: FileReceivedCallback) => {
     fileReceivedCallbacks.current.add(callback);
@@ -535,6 +650,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     sendFile,
     sendFileList,
     requestFile,
+    registerStreamWriter,
 
     // 回调注册
     onFileReceived,

@@ -40,6 +40,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     sendFile,
     sendFileList,
     requestFile: requestFileFromHook,
+    registerStreamWriter,
     onFileReceived,
     onFileListReceived,
     onFileRequested,
@@ -55,6 +56,9 @@ export const WebRTCFileTransfer: React.FC = () => {
     isPeerConnected: connection.isPeerConnected,
     getChannelState: connection.getChannelState
   });
+
+  // 已流式写入磁盘的文件集合（不占用内存）
+  const [streamedFiles, setStreamedFiles] = useState<Set<string>>(new Set());
 
   const {
     selectedFiles,
@@ -170,8 +174,14 @@ export const WebRTCFileTransfer: React.FC = () => {
       onFileListReceived((fileInfos: FileInfo[]) => {
         if (mode === 'receive') setFileList(fileInfos);
       }),
-      onFileReceived((fileData: { id: string; file: File }) => {
-        setDownloadedFiles(prev => new Map(prev.set(fileData.id, fileData.file)));
+      onFileReceived((fileData) => {
+        if (fileData.streamed) {
+          // 流式写入完成，文件已在磁盘上，不存到内存
+          setStreamedFiles(prev => new Set(prev).add(fileData.id));
+        } else {
+          // 内存模式，保存 File 对象以供后续下载
+          setDownloadedFiles(prev => new Map(prev.set(fileData.id, fileData.file)));
+        }
         updateFileStatus(fileData.id, 'completed', 100);
       }),
       onFileProgress((progressInfo) => {
@@ -321,6 +331,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     setSelectedFiles([]);
     setFileList([]);
     setDownloadedFiles(new Map());
+    setStreamedFiles(new Set());
   };
 
   // 添加更多文件
@@ -328,7 +339,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     fileInputRef.current?.click();
   };
 
-  // 下载文件到本地
+  // 下载文件到本地（内存模式回退方案）
   const downloadFile = (fileId: string) => {
     const file = downloadedFiles.get(fileId);
     if (!file) return;
@@ -341,20 +352,55 @@ export const WebRTCFileTransfer: React.FC = () => {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+
+    // 下载后释放内存中的 File 对象
+    setDownloadedFiles(prev => {
+      const next = new Map(prev);
+      next.delete(fileId);
+      return next;
+    });
     
     showToast(`${file.name} 已保存到下载文件夹`, "success");
   };
 
   // 处理下载请求（接收模式）
-  const handleDownloadRequest = (fileId: string) => {
+  // 优先使用 File System Access API 流式写入磁盘，回退到内存模式
+  const handleDownloadRequest = async (fileId: string) => {
+    // 已通过流式写入保存的文件
+    if (streamedFiles.has(fileId)) {
+      showToast('文件已保存到磁盘', 'success');
+      return;
+    }
+
+    // 已在内存中的文件，触发浏览器下载
     const file = downloadedFiles.get(fileId);
     if (file) {
-      // 文件已下载完成，保存到本地
       downloadFile(fileId);
-    } else {
-      // 文件未下载，请求传输
-      requestFile(fileId);
+      return;
     }
+
+    // 尝试使用 File System Access API 流式下载（Chrome/Edge）
+    if (typeof window !== 'undefined' && window.showSaveFilePicker) {
+      const fileInfo = fileList.find(f => f.id === fileId);
+      if (fileInfo) {
+        try {
+          const handle = await window.showSaveFilePicker({
+            suggestedName: fileInfo.name,
+          });
+          const writable = await handle.createWritable();
+          registerStreamWriter(fileId, writable);
+          requestFile(fileId);
+          return;
+        } catch (e: unknown) {
+          // 用户取消文件保存对话框
+          if (e instanceof DOMException && e.name === 'AbortError') return;
+          console.warn('File System Access API 不可用，回退到内存模式:', e);
+        }
+      }
+    }
+
+    // 回退：内存模式（Firefox/Safari）
+    requestFile(fileId);
   };
 
   const pickupLink = pickupCode ? `${typeof window !== 'undefined' ? window.location.origin : ''}?type=webrtc&mode=receive&code=${pickupCode}` : '';
