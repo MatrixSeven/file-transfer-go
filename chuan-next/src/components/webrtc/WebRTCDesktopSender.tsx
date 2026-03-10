@@ -9,6 +9,8 @@ import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
 import VoiceChatPanel from '@/components/VoiceChatPanel';
 import { generateShortUrl } from '@/lib/short-code';
+import { useSecurityConfig, isPasswordRequired } from '@/hooks/settings/useSecurityConfig';
+import PasswordDialog from '@/components/ui/password-dialog';
 
 interface WebRTCDesktopSenderProps {
   className?: string;
@@ -19,6 +21,8 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
   const [isLoading, setIsLoading] = useState(false);
   const { showToast } = useToast();
   const hasAutoStartedRef = useRef(false);
+  const [passwordDialog, setPasswordDialog] = useState<{ open: boolean; loading: boolean; error: string }>({ open: false, loading: false, error: '' });
+  const { securityConfig } = useSecurityConfig();
 
   // 使用桌面共享业务逻辑
   const desktopShare = useDesktopShareBusiness();
@@ -60,24 +64,44 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
     }
   }, [showToast]);
 
-  // 创建房间
-  const handleCreateRoom = useCallback(async () => {
+  // 创建房间 - 内部实现
+  const doCreateRoom = useCallback(async (password?: string) => {
     try {
       setIsLoading(true);
-      console.log('[DesktopShareSender] 用户点击创建房间');
+      console.log('[DesktopShareSender] 创建房间');
       
-      const roomCode = await desktopShare.createRoom();
+      const roomCode = await desktopShare.createRoom(password);
       console.log('[DesktopShareSender] 房间创建成功:', roomCode);
+      setPasswordDialog({ open: false, loading: false, error: '' });
       
       showToast(`房间创建成功！代码: ${roomCode}`, 'success');
-    } catch (error) {
+    } catch (error: any) {
       console.error('[DesktopShareSender] 创建房间失败:', error);
+      if (error.passwordRequired) {
+        setPasswordDialog({ open: true, loading: false, error: error.serverMessage || '' });
+        return;
+      }
       const errorMessage = error instanceof Error ? error.message : '创建房间失败';
       showToast(errorMessage, 'error');
     } finally {
       setIsLoading(false);
     }
   }, [desktopShare, showToast]);
+
+  // 创建房间 - 入口
+  const handleCreateRoom = useCallback(async () => {
+    if (isPasswordRequired(securityConfig, 'desktop_share')) {
+      setPasswordDialog({ open: true, loading: false, error: '' });
+      return;
+    }
+    await doCreateRoom();
+  }, [securityConfig, doCreateRoom]);
+
+  // 密码确认回调
+  const handleDesktopPasswordConfirm = useCallback(async (password: string) => {
+    setPasswordDialog(prev => ({ ...prev, loading: true, error: '' }));
+    await doCreateRoom(password);
+  }, [doCreateRoom]);
 
   // 开始桌面共享
   const handleStartSharing = useCallback(async () => {
@@ -356,6 +380,15 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
         )}
       </div>
 
+      {/* 安全密码弹窗 */}
+      <PasswordDialog
+        open={passwordDialog.open}
+        type="desktop_share"
+        onConfirm={handleDesktopPasswordConfirm}
+        onCancel={() => setPasswordDialog({ open: false, loading: false, error: '' })}
+        loading={passwordDialog.loading}
+        error={passwordDialog.error}
+      />
     </div>
   );
 }

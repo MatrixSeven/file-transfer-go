@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import type { WebRTCConnection } from '../connection/types';
 import { useSharedWebRTCManager } from '../connection/useSharedWebRTCManager';
+import { createRoomWithPassword } from '../settings/useSecurityConfig';
 
 interface DesktopShareState {
   isSharing: boolean;
@@ -217,32 +218,27 @@ export function useDesktopShareBusiness(externalConnection?: WebRTCConnection) {
     };
   }, [webRTC]);
 
-  // 创建房间 - 统一使用后端生成房间码
-  const createRoomFromBackend = useCallback(async (): Promise<string> => {
-    const response = await fetch('/api/create-room', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({}),
-    });
-
-    const data = await response.json();
+  // 创建房间 - 统一使用后端生成房间码（支持密码）
+  const createRoomFromBackend = useCallback(async (password?: string): Promise<string> => {
+    const data = await createRoomWithPassword(password || '', 'desktop_share');
     
-    if (!response.ok) {
-      throw new Error(data.error || '创建房间失败');
+    if (!data.success) {
+      if (data.password_required) {
+        throw Object.assign(new Error(data.message || '需要密码'), { passwordRequired: true, serverMessage: data.message });
+      }
+      throw new Error(data.message || '创建房间失败');
     }
 
-    return data.code;
+    return data.code!;
   }, []);
 
   // 创建房间（只建立连接，等待对方加入）
-  const createRoom = useCallback(async (): Promise<string> => {
+  const createRoom = useCallback(async (password?: string): Promise<string> => {
     try {
       updateState({ error: null, isWaitingForPeer: false });
 
-      // 从后端获取房间代码
-      const roomCode = await createRoomFromBackend();
+      // 从后端获取房间代码（带密码验证）
+      const roomCode = await createRoomFromBackend(password);
       console.log('[DesktopShare] 🚀 创建桌面共享房间，代码:', roomCode);
 
       // 建立WebRTC连接（作为发送方）

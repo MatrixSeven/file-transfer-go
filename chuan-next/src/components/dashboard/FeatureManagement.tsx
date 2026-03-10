@@ -11,11 +11,15 @@ import {
   Users,
   Save,
   Settings,
+  Shield,
+  Globe,
+  Plus,
+  Trash2,
 } from "lucide-react";
 import { dashboardApi, Feature } from "@/lib/dashboard-api";
 
 // === 子标签类型 ===
-type ConfigTab = "features" | "relay" | "wechat";
+type ConfigTab = "features" | "relay" | "ice" | "security" | "wechat";
 
 // === 图标/颜色映射 ===
 const featureIcons: Record<string, React.ReactNode> = {
@@ -158,6 +162,8 @@ export default function FeatureManagement() {
   const tabs: { key: ConfigTab; label: string; icon: React.ReactNode }[] = [
     { key: "features", label: "功能开关", icon: <Settings className="w-4 h-4" /> },
     { key: "relay", label: "中继设置", icon: <Wifi className="w-4 h-4" /> },
+    { key: "ice", label: "ICE 服务器", icon: <Globe className="w-4 h-4" /> },
+    { key: "security", label: "安全设置", icon: <Shield className="w-4 h-4" /> },
     { key: "wechat", label: "微信群配置", icon: <Users className="w-4 h-4" /> },
   ];
 
@@ -376,6 +382,16 @@ export default function FeatureManagement() {
         </div>
       )}
 
+      {/* ICE 服务器管理 */}
+      {tab === "ice" && (
+        <IceServersPanel config={config} updateConfig={updateConfig} configDirty={configDirty} saving={saving} saveConfig={saveConfig} />
+      )}
+
+      {/* 安全设置 */}
+      {tab === "security" && (
+        <SecurityPanel config={config} updateConfig={updateConfig} toggleConfig={toggleConfig} configDirty={configDirty} saving={saving} saveConfig={saveConfig} />
+      )}
+
       {/* 微信群配置 */}
       {tab === "wechat" && (
         <div className="space-y-4">
@@ -522,6 +538,373 @@ function SaveButton({
         <Save className="w-4 h-4" />
         {saving ? "保存中..." : "保存配置"}
       </button>
+    </div>
+  );
+}
+
+// === ICE 服务器管理面板 ===
+
+interface IceServer {
+  urls: string;
+  type: string;
+  username?: string;
+  credential?: string;
+}
+
+function IceServersPanel({
+  config,
+  updateConfig,
+  configDirty,
+  saving,
+  saveConfig,
+}: {
+  config: Record<string, string>;
+  updateConfig: (key: string, value: string) => void;
+  configDirty: boolean;
+  saving: boolean;
+  saveConfig: () => void;
+}) {
+  const [servers, setServers] = useState<IceServer[]>([]);
+  const [newUrl, setNewUrl] = useState("");
+  const [newType, setNewType] = useState<"stun" | "turn">("stun");
+  const [newUsername, setNewUsername] = useState("");
+  const [newCredential, setNewCredential] = useState("");
+
+  // 解析现有配置
+  useEffect(() => {
+    try {
+      const parsed = JSON.parse(config.ice_servers || "[]");
+      setServers(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setServers([]);
+    }
+  }, [config.ice_servers]);
+
+  // 同步到 config
+  const syncServers = (newServers: IceServer[]) => {
+    setServers(newServers);
+    updateConfig("ice_servers", JSON.stringify(newServers));
+  };
+
+  const addServer = () => {
+    if (!newUrl.trim()) return;
+    const server: IceServer = { urls: newUrl.trim(), type: newType };
+    if (newType === "turn") {
+      if (newUsername.trim()) server.username = newUsername.trim();
+      if (newCredential.trim()) server.credential = newCredential.trim();
+    }
+    syncServers([...servers, server]);
+    setNewUrl("");
+    setNewUsername("");
+    setNewCredential("");
+  };
+
+  const removeServer = (index: number) => {
+    syncServers(servers.filter((_, i) => i !== index));
+  };
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-slate-500">
+        配置默认的 STUN/TURN 服务器列表，前端每次加载时会自动获取此配置。用户也可以在本地添加自定义服务器。
+      </p>
+
+      {/* 现有服务器列表 */}
+      <div className="space-y-2">
+        {servers.map((server, index) => (
+          <div
+            key={index}
+            className="bg-white rounded-xl border border-slate-200/60 p-4 flex items-center justify-between"
+          >
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 text-xs rounded-full font-medium ${
+                    server.type === "turn"
+                      ? "bg-orange-50 text-orange-600"
+                      : "bg-blue-50 text-blue-600"
+                  }`}
+                >
+                  {server.type?.toUpperCase() || "STUN"}
+                </span>
+                <span className="text-sm font-mono text-slate-700 truncate">
+                  {server.urls}
+                </span>
+              </div>
+              {server.username && (
+                <p className="text-xs text-slate-400 mt-1 ml-14">
+                  用户: {server.username}
+                </p>
+              )}
+            </div>
+            <button
+              onClick={() => removeServer(index)}
+              className="ml-3 p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors flex-shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        ))}
+        {servers.length === 0 && (
+          <div className="bg-slate-50 rounded-xl border border-slate-200/60 p-6 text-center">
+            <Globe className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+            <p className="text-sm text-slate-400">暂无 ICE 服务器配置</p>
+          </div>
+        )}
+      </div>
+
+      {/* 添加新服务器 */}
+      <div className="bg-white rounded-xl border border-slate-200/60 p-5 space-y-3">
+        <h4 className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+          <Plus className="w-4 h-4" />
+          添加服务器
+        </h4>
+        <div className="flex items-center gap-2">
+          <select
+            value={newType}
+            onChange={(e) => setNewType(e.target.value as "stun" | "turn")}
+            className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400"
+          >
+            <option value="stun">STUN</option>
+            <option value="turn">TURN</option>
+          </select>
+          <input
+            type="text"
+            value={newUrl}
+            onChange={(e) => setNewUrl(e.target.value)}
+            placeholder={newType === "stun" ? "stun:stun.example.com:3478" : "turn:turn.example.com:3478"}
+            className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400 font-mono"
+          />
+        </div>
+        {newType === "turn" && (
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={newUsername}
+              onChange={(e) => setNewUsername(e.target.value)}
+              placeholder="用户名"
+              className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400"
+            />
+            <input
+              type="password"
+              value={newCredential}
+              onChange={(e) => setNewCredential(e.target.value)}
+              placeholder="密码"
+              autoComplete="off"
+              className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400"
+            />
+          </div>
+        )}
+        <button
+          onClick={addServer}
+          disabled={!newUrl.trim()}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          添加
+        </button>
+      </div>
+
+      {/* 说明 */}
+      <div className="bg-slate-50 rounded-xl border border-slate-200/60 p-4">
+        <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">
+          说明
+        </h4>
+        <ul className="text-sm text-slate-600 space-y-1 list-disc list-inside">
+          <li>STUN 服务器用于 NAT 穿透发现公网地址，通常免费</li>
+          <li>TURN 服务器用于 P2P 直连失败时的数据中继，需要自行部署</li>
+          <li>此配置为全局默认，用户可在本地额外添加自定义服务器</li>
+        </ul>
+      </div>
+
+      {/* 保存按钮 */}
+      <SaveButton saving={saving} dirty={configDirty} onSave={saveConfig} />
+    </div>
+  );
+}
+
+// === 安全设置面板 ===
+
+function SecurityPanel({
+  config,
+  updateConfig,
+  toggleConfig,
+  configDirty,
+  saving,
+  saveConfig,
+}: {
+  config: Record<string, string>;
+  updateConfig: (key: string, value: string) => void;
+  toggleConfig: (key: string) => void;
+  configDirty: boolean;
+  saving: boolean;
+  saveConfig: () => void;
+}) {
+  const enabled = config.security_password_enabled === "true";
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-slate-500">
+        管理房间创建的安全策略，启用后用户需要输入密码才能创建传输房间
+      </p>
+
+      {/* 总开关 */}
+      <div className="bg-white rounded-xl border border-slate-200/60 p-5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-red-50 flex items-center justify-center text-red-600">
+              <Shield className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-slate-800">
+                密码验证
+              </h3>
+              <p className="text-xs text-slate-500">
+                创建房间时需要输入密码验证身份
+              </p>
+            </div>
+          </div>
+          <Toggle
+            checked={enabled}
+            onChange={() => toggleConfig("security_password_enabled")}
+          />
+        </div>
+        {!enabled && (
+          <div className="mt-3 ml-13 px-3 py-2 bg-green-50 border border-green-100 rounded-lg">
+            <p className="text-xs text-green-700">
+              当前未启用密码验证，任何人都可以自由创建传输房间。
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* 全局密码 */}
+      <div
+        className={`bg-white rounded-xl border border-slate-200/60 p-5 transition-opacity ${
+          !enabled ? "opacity-50 pointer-events-none" : ""
+        }`}
+      >
+        <div className="flex items-center gap-3 mb-3">
+          <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center text-amber-600">
+            <Shield className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-800">全局密码</h3>
+            <p className="text-xs text-slate-500">
+              对所有类型的房间创建生效，各类型单独密码优先级更高
+            </p>
+          </div>
+        </div>
+        <input
+          type="text"
+          value={config.security_password_global || ""}
+          onChange={(e) =>
+            updateConfig("security_password_global", e.target.value)
+          }
+          placeholder="留空则不限制"
+          disabled={!enabled}
+          autoComplete="off"
+          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+        />
+      </div>
+
+      {/* 各类型单独密码 */}
+      <div
+        className={`space-y-3 transition-opacity ${
+          !enabled ? "opacity-50 pointer-events-none" : ""
+        }`}
+      >
+        <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
+          按类型单独设置（留空则使用全局密码）
+        </h4>
+
+        {[
+          {
+            key: "security_password_file_transfer",
+            label: "文件传输",
+            icon: <Upload className="w-4 h-4" />,
+            color: "bg-blue-50 text-blue-600",
+          },
+          {
+            key: "security_password_text_transfer",
+            label: "文本传输",
+            icon: <MessageSquare className="w-4 h-4" />,
+            color: "bg-purple-50 text-purple-600",
+          },
+          {
+            key: "security_password_desktop_share",
+            label: "桌面共享",
+            icon: <Monitor className="w-4 h-4" />,
+            color: "bg-green-50 text-green-600",
+          },
+        ].map((item) => (
+          <div
+            key={item.key}
+            className="bg-white rounded-xl border border-slate-200/60 p-4"
+          >
+            <div className="flex items-center gap-3 mb-2">
+              <div
+                className={`w-8 h-8 rounded-lg ${item.color} flex items-center justify-center flex-shrink-0`}
+              >
+                {item.icon}
+              </div>
+              <span className="text-sm font-medium text-slate-700">
+                {item.label}
+              </span>
+            </div>
+            <input
+              type="text"
+              value={config[item.key] || ""}
+              onChange={(e) => updateConfig(item.key, e.target.value)}
+              placeholder="留空则使用全局密码"
+              disabled={!enabled}
+              autoComplete="off"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            />
+          </div>
+        ))}
+      </div>
+
+      {/* 当前生效状态总结 */}
+      {enabled && (
+        <div className="bg-slate-50 rounded-xl border border-slate-200/60 p-4">
+          <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">
+            当前策略预览
+          </h4>
+          <div className="space-y-1.5 text-sm text-slate-700">
+            {["file_transfer", "text_transfer", "desktop_share"].map((type) => {
+              const typeLabel =
+                type === "file_transfer"
+                  ? "文件传输"
+                  : type === "text_transfer"
+                  ? "文本传输"
+                  : "桌面共享";
+              const typePw = config[`security_password_${type}`];
+              const globalPw = config.security_password_global;
+              const hasPassword = typePw || globalPw;
+              return (
+                <p key={type}>
+                  {hasPassword ? "🔒" : "🔓"} {typeLabel}：
+                  {typePw ? (
+                    <span className="text-amber-600 font-medium">
+                      使用独立密码
+                    </span>
+                  ) : globalPw ? (
+                    <span className="text-blue-600 font-medium">
+                      使用全局密码
+                    </span>
+                  ) : (
+                    <span className="text-green-600 font-medium">无需密码</span>
+                  )}
+                </p>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 保存按钮 */}
+      <SaveButton saving={saving} dirty={configDirty} onSave={saveConfig} />
     </div>
   );
 }

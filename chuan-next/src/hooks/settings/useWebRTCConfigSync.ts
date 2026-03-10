@@ -1,8 +1,14 @@
 import { useEffect, useCallback } from 'react';
 import { useToast } from '@/components/ui/toast-simple';
+import { fetchAndCacheIceServers } from './useIceServersConfig';
 
 export function useWebRTCConfigSync() {
   const { showToast } = useToast();
+
+  // 页面加载时立即拉取后端 ICE 服务器配置
+  useEffect(() => {
+    fetchAndCacheIceServers();
+  }, []);
 
   // 监听存储变化事件
   const handleStorageChange = useCallback((event: StorageEvent) => {
@@ -15,7 +21,6 @@ export function useWebRTCConfigSync() {
   }, [showToast]);
 
   useEffect(() => {
-    // 监听localStorage变化
     window.addEventListener('storage', handleStorageChange);
     
     return () => {
@@ -23,7 +28,5 @@ export function useWebRTCConfigSync() {
     };
   }, [handleStorageChange]);
 
-  return {
-    // 可以在这里添加其他配置同步相关的方法
-  };
+  return {};
 }

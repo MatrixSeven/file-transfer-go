@@ -1,7 +1,7 @@
 
 import { useRef, useCallback } from 'react';
 import { getWsUrl } from '@/lib/config';
-import { getIceServersConfig } from '../settings/useIceServersConfig';
+import { getIceServersConfig, fetchAndCacheIceServers } from '../settings/useIceServersConfig';
 import { WebRTCStateManager } from '../ui/webRTCStore';
 import { WebRTCDataChannelManager } from './useWebRTCDataChannelManager';
 import { WebRTCTrackManager } from './useWebRTCTrackManager';
@@ -615,6 +615,9 @@ export function useWebRTCConnectionCore(
     
     // 重置主动断开标志
     isUserDisconnecting.current = false;
+
+    // 发起连接前拉取最新的 ICE 服务器配置，确保 createPeerConnection 使用最新列表
+    await fetchAndCacheIceServers().catch(() => {});
 
     try {
       // 连接 WebSocket - 使用动态URL

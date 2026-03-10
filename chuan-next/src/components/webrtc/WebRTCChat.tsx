@@ -17,6 +17,8 @@ import { ConnectionStatus } from '@/components/ConnectionStatus';
 import { generateShortUrl } from '@/lib/short-code';
 import { checkRoomStatus } from '@/lib/room-utils';
 import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
+import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
+import PasswordDialog from '@/components/ui/password-dialog';
 
 // ── 单条消息气泡组件 ──
 
@@ -159,6 +161,8 @@ export const WebRTCChat: React.FC = () => {
   const [isCreating, setIsCreating] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
+  const [passwordDialog, setPasswordDialog] = useState<{ open: boolean; loading: boolean; error: string }>({ open: false, loading: false, error: '' });
+  const { securityConfig } = useSecurityConfig();
 
   // Refs
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -289,22 +293,24 @@ export const WebRTCChat: React.FC = () => {
     scrollToBottom();
   }, [chat.messages, chat.peerTyping, scrollToBottom]);
 
-  // ── 创建房间 ──
+  // ── 创建房间 - 内部实现 ──
 
-  const createRoom = useCallback(async () => {
+  const doCreateRoom = useCallback(async (password?: string) => {
     if (isCreating) return;
     setIsCreating(true);
     try {
-      const response = await fetch('/api/create-room', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '创建房间失败');
+      const data = await createRoomWithPassword(password || '', 'text_transfer');
+      if (!data.success) {
+        if (data.password_required) {
+          setPasswordDialog({ open: true, loading: false, error: data.message || '' });
+          return;
+        }
+        throw new Error(data.message || '创建房间失败');
+      }
 
-      const code = data.code;
+      const code = data.code!;
       setRoomCode(code);
+      setPasswordDialog({ open: false, loading: false, error: '' });
       await connection.connect(code, 'sender');
       showToast(`聊天房间已创建，取件码: ${code}`, 'success');
     } catch (error) {
@@ -313,6 +319,19 @@ export const WebRTCChat: React.FC = () => {
       setIsCreating(false);
     }
   }, [isCreating, connection, showToast]);
+
+  const createRoom = useCallback(async () => {
+    if (isPasswordRequired(securityConfig, 'text_transfer')) {
+      setPasswordDialog({ open: true, loading: false, error: '' });
+      return;
+    }
+    await doCreateRoom();
+  }, [securityConfig, doCreateRoom]);
+
+  const handleChatPasswordConfirm = useCallback(async (password: string) => {
+    setPasswordDialog(prev => ({ ...prev, loading: true, error: '' }));
+    await doCreateRoom(password);
+  }, [doCreateRoom]);
 
   // ── 加入房间 ──
 
@@ -827,6 +846,16 @@ export const WebRTCChat: React.FC = () => {
         hideConfirm
         linkHref="/help"
         linkText="查看更多"
+      />
+
+      {/* 安全密码弹窗 */}
+      <PasswordDialog
+        open={passwordDialog.open}
+        type="text_transfer"
+        onConfirm={handleChatPasswordConfirm}
+        onCancel={() => setPasswordDialog({ open: false, loading: false, error: '' })}
+        loading={passwordDialog.loading}
+        error={passwordDialog.error}
       />
     </div>
   );

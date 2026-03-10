@@ -135,6 +135,14 @@ func seedDefaultData() {
 		{"relay_enabled", "true", "WebSocket 中继服务总开关"},
 		{"relay_auto_fallback", "true", "文件/文本传输是否支持自动 WS 降级"},
 		{"relay_max_file_size", "0", "WS 降级时允许传输的最大文件大小(MB)，0 表示不限制"},
+		// ICE 服务器配置
+		{"ice_servers", `[{"urls":"stun:stun.l.google.com:19302","type":"stun"},{"urls":"stun:stun1.l.google.com:19302","type":"stun"},{"urls":"stun:stun.miwifi.com:3478","type":"stun"},{"urls":"stun:stun.easyvoip.com:3478","type":"stun"},{"urls":"stun:global.stun.twilio.com:3478","type":"stun"}]`, "默认 ICE (STUN/TURN) 服务器列表，JSON 格式"},
+		// 安全设置
+		{"security_password_enabled", "false", "是否启用房间创建密码验证"},
+		{"security_password_global", "", "全局房间创建密码（对所有类型生效）"},
+		{"security_password_file_transfer", "", "文件传输房间创建密码（留空则使用全局密码）"},
+		{"security_password_text_transfer", "", "文本传输房间创建密码（留空则使用全局密码）"},
+		{"security_password_desktop_share", "", "桌面共享房间创建密码（留空则使用全局密码）"},
 		// 微信群配置
 		{"wechat_enabled", "true", "是否显示微信群 Tab"},
 		{"wechat_qr_url", "https://cdn-img.luxika.cc//i/2025/09/04/68b8f0d135edc.png", "微信群二维码图片 URL"},

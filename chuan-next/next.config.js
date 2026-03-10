@@ -41,6 +41,14 @@ const nextConfig = {
           destination: `${goBackend}/api/features`,
         },
         {
+          source: '/api/ice-servers',
+          destination: `${goBackend}/api/ice-servers`,
+        },
+        {
+          source: '/api/security-config',
+          destination: `${goBackend}/api/security-config`,
+        },
+        {
           source: '/api/proxy/:path*',
           destination: `${goBackend}/api/:path*`,
         },

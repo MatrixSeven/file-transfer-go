@@ -12,6 +12,14 @@ const nextConfig: NextConfig = {
         source: '/api/features',
         destination: 'http://localhost:8080/api/features',
       },
+      {
+        source: '/api/ice-servers',
+        destination: 'http://localhost:8080/api/ice-servers',
+      },
+      {
+        source: '/api/security-config',
+        destination: 'http://localhost:8080/api/security-config',
+      },
     ];
   },
 };

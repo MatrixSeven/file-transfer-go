@@ -12,6 +12,8 @@ import { WebRTCFileUpload } from '@/components/webrtc/WebRTCFileUpload';
 import { WebRTCFileReceive } from '@/components/webrtc/WebRTCFileReceive';
 import { generateShortUrl } from '@/lib/short-code';
 import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
+import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
+import PasswordDialog from '@/components/ui/password-dialog';
 import type { FileInfo } from '@/types';
 
 const formatFileSize = (bytes: number): string => {
@@ -27,6 +29,14 @@ export const WebRTCFileTransfer: React.FC = () => {
   
   // 站点功能配置
   const { features, config } = useSiteFeatures();
+  const { securityConfig } = useSecurityConfig();
+  
+  // 密码弹窗状态
+  const [passwordDialog, setPasswordDialog] = useState<{
+    open: boolean;
+    loading: boolean;
+    error: string;
+  }>({ open: false, loading: false, error: '' });
   
   // 基础状态
   const [mode, setMode] = useState<'send' | 'receive'>('send');
@@ -223,38 +233,31 @@ export const WebRTCFileTransfer: React.FC = () => {
     }
   }, [connection.isPeerConnected, connection.transportMode, relayDialog.open, relayDialog.resolver]);
 
-  // 创建房间 (发送模式)
-  const generateCode = async () => {
-    if (selectedFiles.length === 0) {
-      showToast("需要选择文件才能创建传输房间", "error");
-      return;
-    }
-
+  // 创建房间 (发送模式) - 内部实现
+  const doCreateRoom = async (password?: string) => {
     try {
       console.log('=== 创建房间 ===');
       console.log('选中文件数:', selectedFiles.length);
       
-      // 创建后端房间 - 简化版本，不发送无用的文件信息
-      const response = await fetch('/api/create-room', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        // 不再发送文件列表，因为后端不使用这些信息
-        body: JSON.stringify({}),
-      });
-
-      const data = await response.json();
+      // 创建后端房间 - 支持密码验证
+      const data = await createRoomWithPassword(password || '', 'file_transfer');
       
-      if (!response.ok) {
-        throw new Error(data.error || '创建房间失败');
+      if (!data.success) {
+        if (data.password_required) {
+          // 需要密码但未提供或密码错误
+          setPasswordDialog({ open: true, loading: false, error: data.message || '' });
+          return;
+        }
+        throw new Error(data.message || '创建房间失败');
       }
 
-      const code = data.code;
+      const code = data.code!;
       console.log('房间创建成功，取件码:', code);
       
+      // 关闭密码弹窗
+      setPasswordDialog({ open: false, loading: false, error: '' });
+      
       // 先连接WebRTC作为发送方，再设置取件码
-      // 这样可以确保UI状态与连接状态同步
       await connect(code, 'sender');
       setPickupCode(code);
       
@@ -277,6 +280,28 @@ export const WebRTCFileTransfer: React.FC = () => {
       
       showToast(errorMessage, "error");
     }
+  };
+
+  // 创建房间 (入口)
+  const generateCode = async () => {
+    if (selectedFiles.length === 0) {
+      showToast("需要选择文件才能创建传输房间", "error");
+      return;
+    }
+
+    // 检查是否需要密码
+    if (isPasswordRequired(securityConfig, 'file_transfer')) {
+      setPasswordDialog({ open: true, loading: false, error: '' });
+      return;
+    }
+
+    await doCreateRoom();
+  };
+
+  // 密码确认回调
+  const handlePasswordConfirm = async (password: string) => {
+    setPasswordDialog(prev => ({ ...prev, loading: true, error: '' }));
+    await doCreateRoom(password);
   };
 
   // 重置连接状态 (用于连接失败后重新输入)
@@ -656,6 +681,16 @@ export const WebRTCFileTransfer: React.FC = () => {
         cancelText="关闭"
         type="warning"
         hideConfirm
+      />
+
+      {/* 安全密码弹窗 */}
+      <PasswordDialog
+        open={passwordDialog.open}
+        type="file_transfer"
+        onConfirm={handlePasswordConfirm}
+        onCancel={() => setPasswordDialog({ open: false, loading: false, error: '' })}
+        loading={passwordDialog.loading}
+        error={passwordDialog.error}
       />
     </div>
   );

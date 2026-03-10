@@ -15,7 +15,9 @@ import {
   Shield,
   Database,
   X,
-  Wifi
+  Wifi,
+  RefreshCw,
+  Cloud
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -259,7 +261,13 @@ function ServerItem({ server, onRemove, canRemove }: ServerItemProps) {
             <span className="text-xs bg-blue-100 text-blue-600 px-2 py-1 rounded whitespace-nowrap">
               {server.type?.toUpperCase() || 'STUN'}
             </span>
-            {server.isDefault && (
+            {server.isRemote && (
+              <span className="text-xs bg-purple-100 text-purple-600 px-2 py-1 rounded whitespace-nowrap flex items-center gap-1">
+                <Cloud className="w-3 h-3" />
+                服务器下发
+              </span>
+            )}
+            {server.isDefault && !server.isRemote && (
               <span className="text-xs bg-green-100 text-green-600 px-2 py-1 rounded whitespace-nowrap">
                 默认
               </span>
@@ -277,7 +285,7 @@ function ServerItem({ server, onRemove, canRemove }: ServerItemProps) {
         </div>
 
         <div className="flex items-center justify-end sm:justify-start sm:ml-4">
-          {canRemove && (
+          {canRemove && !server.isRemote && (
             <Button
               variant="outline"
               onClick={() => onRemove(server.id)}
@@ -301,11 +309,13 @@ export default function WebRTCSettings() {
     removeIceServer,
     resetToDefault,
     validateServer,
+    loadConfig,
   } = useIceServersConfig();
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [serverToDelete, setServerToDelete] = useState<string | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const { showToast } = useToast();
   
   // 获取WebRTC连接状态
@@ -362,6 +372,18 @@ export default function WebRTCSettings() {
     }
   };
 
+  const handleRefreshRemote = async () => {
+    setIsRefreshing(true);
+    try {
+      await loadConfig();
+      showToast('已刷新服务器配置', 'success');
+    } catch {
+      showToast('刷新服务器配置失败', 'error');
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="text-center py-12">
@@ -391,9 +413,9 @@ export default function WebRTCSettings() {
         <div className="flex items-start gap-3">
           <Shield className="w-4 h-4 sm:w-5 sm:h-5 text-blue-600 flex-shrink-0 mt-0.5" />
           <div>
-            <h3 className="font-semibold text-blue-900 mb-1 text-sm sm:text-base">隐私保护</h3>
+            <h3 className="font-semibold text-blue-900 mb-1 text-sm sm:text-base">配置来源</h3>
             <p className="text-blue-800 text-xs sm:text-sm">
-              所有配置数据仅存储在您的浏览器本地，不会同步到服务器
+              带有 <span className="inline-flex items-center text-purple-600 font-medium">服务器下发</span> 标记的由后端管理，自定义配置仅存储在浏览器本地
             </p>
           </div>
         </div>
@@ -438,6 +460,15 @@ export default function WebRTCSettings() {
             </div>
             
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <Button
+                variant="outline"
+                onClick={handleRefreshRemote}
+                disabled={isRefreshing}
+                className="flex items-center justify-center gap-2 min-h-[44px] px-4 py-2"
+              >
+                <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">刷新</span>
+              </Button>
               <Button
                 variant="outline"
                 onClick={handleResetToDefault}

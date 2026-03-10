@@ -66,6 +66,12 @@ func setupAPIRoutes(r *chi.Mux, h *handlers.Handler) {
 	r.Post("/api/create-room", h.CreateRoomHandler)
 	r.Get("/api/room-info", h.WebRTCRoomStatusHandler)
 	r.Get("/api/webrtc-room-status", h.WebRTCRoomStatusHandler)
+
+	// ICE 服务器配置（公共接口）
+	r.Get("/api/ice-servers", h.GetIceServersHandler)
+
+	// 安全配置（公共接口，仅返回是否需要密码）
+	r.Get("/api/security-config", h.GetSecurityConfigHandler)
 }
 
 // setupDashboardRoutes 设置管理后台路由

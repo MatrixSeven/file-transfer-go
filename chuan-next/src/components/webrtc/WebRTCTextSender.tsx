@@ -10,6 +10,8 @@ import { MessageSquare, Image, Send, Copy } from 'lucide-react';
 import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
 import { generateShortUrl } from '@/lib/short-code';
+import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
+import PasswordDialog from '@/components/ui/password-dialog';
 
 interface WebRTCTextSenderProps {
   onRestart?: () => void;
@@ -25,6 +27,8 @@ export const WebRTCTextSender: React.FC<WebRTCTextSenderProps> = ({ onRestart, o
   const [textInput, setTextInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const [sentImages, setSentImages] = useState<Array<{id: string, url: string, fileName: string}>>([]);
+  const [passwordDialog, setPasswordDialog] = useState<{ open: boolean; loading: boolean; error: string }>({ open: false, loading: false, error: '' });
+  const { securityConfig } = useSecurityConfig();
   
   // Refs
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -110,31 +114,26 @@ export const WebRTCTextSender: React.FC<WebRTCTextSenderProps> = ({ onRestart, o
     return cleanup;
   }, [fileTransfer.onFileReceived]);
 
-  // 创建空房间
-  const createRoom = useCallback(async () => {
+  // 创建空房间 - 内部实现
+  const doCreateRoom = useCallback(async (password?: string) => {
     try {
       console.log('=== 开始创建房间 ===');
       const currentText = textInput.trim();
       
-      // 创建后端房间 - 简化版本，不发送无用的文本信息
-      const response = await fetch('/api/create-room', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        // 不再发送文本内容，因为后端不使用这些信息
-        body: JSON.stringify({}),
-      });
-
-      const data = await response.json();
+      const data = await createRoomWithPassword(password || '', 'text_transfer');
       
-      if (!response.ok) {
-        throw new Error(data.error || '创建房间失败');
+      if (!data.success) {
+        if (data.password_required) {
+          setPasswordDialog({ open: true, loading: false, error: data.message || '' });
+          return;
+        }
+        throw new Error(data.message || '创建房间失败');
       }
 
-      const code = data.code;
+      const code = data.code!;
       console.log('=== 房间创建成功 ===', code);
       setPickupCode(code);
+      setPasswordDialog({ open: false, loading: false, error: '' });
       
       await connectAll(code, 'sender');
       
@@ -142,10 +141,7 @@ export const WebRTCTextSender: React.FC<WebRTCTextSenderProps> = ({ onRestart, o
       if (currentText) {
         setTimeout(() => {
           if (connection.isPeerConnected && textTransfer.isConnected) {
-            // 发送实时文本同步
             textTransfer.sendTextSync(currentText);
-            
-            // 重置自动调整高度
             if (textareaRef.current) {
               textareaRef.current.style.height = '40px';
             }
@@ -159,6 +155,21 @@ export const WebRTCTextSender: React.FC<WebRTCTextSenderProps> = ({ onRestart, o
       showToast(error instanceof Error ? error.message : '创建房间失败', "error");
     }
   }, [textInput, connectAll, showToast, textTransfer]);
+
+  // 创建空房间 - 入口
+  const createRoom = useCallback(async () => {
+    if (isPasswordRequired(securityConfig, 'text_transfer')) {
+      setPasswordDialog({ open: true, loading: false, error: '' });
+      return;
+    }
+    await doCreateRoom();
+  }, [securityConfig, doCreateRoom]);
+
+  // 密码确认回调
+  const handlePasswordConfirm = useCallback(async (password: string) => {
+    setPasswordDialog(prev => ({ ...prev, loading: true, error: '' }));
+    await doCreateRoom(password);
+  }, [doCreateRoom]);
 
   // 处理文本输入变化（实时同步）
   const handleTextInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -459,6 +470,16 @@ export const WebRTCTextSender: React.FC<WebRTCTextSenderProps> = ({ onRestart, o
         accept="image/*"
         onChange={handleImageSelect}
         className="hidden"
+      />
+
+      {/* 安全密码弹窗 */}
+      <PasswordDialog
+        open={passwordDialog.open}
+        type="text_transfer"
+        onConfirm={handlePasswordConfirm}
+        onCancel={() => setPasswordDialog({ open: false, loading: false, error: '' })}
+        loading={passwordDialog.loading}
+        error={passwordDialog.error}
       />
     </div>
   );
