@@ -1,7 +1,10 @@
 package main
 
 import (
+	"log"
 	"os"
+
+	"chuan/internal/database"
 )
 
 func main() {
@@ -16,6 +19,12 @@ func main() {
 
 	// 记录配置信息
 	logConfig(config)
+
+	// 初始化数据库
+	if err := database.Init("data"); err != nil {
+		log.Fatalf("❌ 数据库初始化失败: %v", err)
+	}
+	defer database.Close()
 
 	// 设置路由
 	router := setupRouter()

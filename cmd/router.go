@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"chuan/internal/handlers"
+	authMw "chuan/internal/middleware"
 	"chuan/internal/web"
 
 	"github.com/go-chi/chi/v5"
@@ -15,6 +16,7 @@ import (
 func setupRouter() http.Handler {
 	// 初始化处理器
 	h := handlers.NewHandler()
+	dh := handlers.NewDashboardHandler(h.WebRTCService())
 
 	router := chi.NewRouter()
 
@@ -23,6 +25,9 @@ func setupRouter() http.Handler {
 
 	// 设置API路由
 	setupAPIRoutes(router, h)
+
+	// 设置Dashboard路由
+	setupDashboardRoutes(router, dh)
 
 	// 设置前端路由
 	router.Handle("/*", web.CreateFrontendHandler())
@@ -61,4 +66,26 @@ func setupAPIRoutes(r *chi.Mux, h *handlers.Handler) {
 	r.Post("/api/create-room", h.CreateRoomHandler)
 	r.Get("/api/room-info", h.WebRTCRoomStatusHandler)
 	r.Get("/api/webrtc-room-status", h.WebRTCRoomStatusHandler)
+}
+
+// setupDashboardRoutes 设置管理后台路由
+func setupDashboardRoutes(r *chi.Mux, dh *handlers.DashboardHandler) {
+	// 公共接口：获取功能开关状态（无需认证）
+	r.Get("/api/features", dh.GetPublicFeatures)
+
+	r.Route("/api/dashboard", func(r chi.Router) {
+		// 登录接口（无需认证）
+		r.Post("/login", dh.Login)
+
+		// 需要认证的接口
+		r.Group(func(r chi.Router) {
+			r.Use(authMw.AuthMiddleware)
+			r.Post("/logout", dh.Logout)
+			r.Get("/me", dh.GetCurrentUser)
+			r.Get("/features", dh.GetFeatures)
+			r.Put("/features/{key}", dh.UpdateFeature)
+			r.Get("/stats", dh.GetStats)
+			r.Get("/rooms", dh.GetActiveRooms)
+		})
+	})
 }

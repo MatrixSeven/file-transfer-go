@@ -89,3 +89,5 @@ coverage/
 # 其他构建工具
 .sass-cache/
 .cache/
+./data
+./data/*

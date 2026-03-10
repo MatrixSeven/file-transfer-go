@@ -21,6 +21,11 @@ func NewHandler() *Handler {
 	}
 }
 
+// WebRTCService 暴露 WebRTC 服务实例（供 Dashboard 使用）
+func (h *Handler) WebRTCService() *services.WebRTCService {
+	return h.webrtcService
+}
+
 // HandleRelayWebSocket 处理数据中继WebSocket连接（P2P失败时的降级方案）
 func (h *Handler) HandleRelayWebSocket(w http.ResponseWriter, r *http.Request) {
 	h.relayService.HandleRelayWebSocket(w, r)

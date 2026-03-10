@@ -398,3 +398,49 @@ func (ws *WebRTCService) GetRoomStatus(code string) map[string]interface{} {
 		"created_at":      room.CreatedAt,
 	}
 }
+
+// RoomInfo 房间信息（用于 Dashboard 展示）
+type RoomInfo struct {
+	Code        string    `json:"code"`
+	HasSender   bool      `json:"has_sender"`
+	HasReceiver bool      `json:"has_receiver"`
+	CreatedAt   time.Time `json:"created_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+// GetActiveRoomStats 获取活跃房间统计
+func (ws *WebRTCService) GetActiveRoomStats() map[string]interface{} {
+	ws.roomsMux.RLock()
+	defer ws.roomsMux.RUnlock()
+
+	total := len(ws.rooms)
+	active := 0
+	for _, room := range ws.rooms {
+		if room.Sender != nil || room.Receiver != nil {
+			active++
+		}
+	}
+
+	return map[string]interface{}{
+		"total":  total,
+		"active": active,
+	}
+}
+
+// GetActiveRoomList 获取活跃房间列表
+func (ws *WebRTCService) GetActiveRoomList() []RoomInfo {
+	ws.roomsMux.RLock()
+	defer ws.roomsMux.RUnlock()
+
+	rooms := make([]RoomInfo, 0, len(ws.rooms))
+	for code, room := range ws.rooms {
+		rooms = append(rooms, RoomInfo{
+			Code:        code,
+			HasSender:   room.Sender != nil,
+			HasReceiver: room.Receiver != nil,
+			CreatedAt:   room.CreatedAt,
+			ExpiresAt:   room.ExpiresAt,
+		})
+	}
+	return rooms
+}

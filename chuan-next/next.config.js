@@ -30,10 +30,19 @@ const nextConfig = {
   // 重写规则 - 仅在非静态导出模式下启用
   ...(!process.env.NEXT_EXPORT && {
     async rewrites() {
+      const goBackend = process.env.GO_BACKEND_URL || 'http://localhost:8080';
       return [
         {
+          source: '/api/dashboard/:path*',
+          destination: `${goBackend}/api/dashboard/:path*`,
+        },
+        {
+          source: '/api/features',
+          destination: `${goBackend}/api/features`,
+        },
+        {
           source: '/api/proxy/:path*',
-          destination: `${process.env.GO_BACKEND_URL}/api/:path*`,
+          destination: `${goBackend}/api/:path*`,
         },
       ]
     },
