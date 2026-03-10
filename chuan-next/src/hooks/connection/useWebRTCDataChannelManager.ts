@@ -18,6 +18,8 @@ export interface WebRTCDataChannelManager {
   switchToRelay: (relayWs: WebSocket) => void;
   /** 关闭中继连接 */
   closeRelay: () => void;
+  /** 清理当前 DataChannel（移除事件处理器 + 关闭 + 解除引用）*/
+  cleanupChannel: () => void;
 
   // ── 消息收发 ──
 
@@ -256,8 +258,20 @@ export function useWebRTCDataChannelManager(
   ) => {
     dataChannel.onopen = () => handleChannelOpen(dataChannel, role, isReconnect);
     dataChannel.onmessage = dispatchIncoming;
-    dataChannel.onerror = () => handleChannelError(dataChannel, pc, role);
+    dataChannel.onerror = () => {
+      // 旧 DataChannel 被替换后其 onerror 仍会异步触发，忽略过时事件
+      if (dcRef.current !== dataChannel) {
+        console.log(`[DataChannel] ⏭️ 忽略旧通道的 onerror 事件 (${role})`);
+        return;
+      }
+      handleChannelError(dataChannel, pc, role);
+    };
     dataChannel.onclose = () => {
+      // 旧 DataChannel 被替换后其 onclose 仍会异步触发，忽略过时事件
+      if (dcRef.current !== dataChannel) {
+        console.log(`[DataChannel] ⏭️ 忽略旧通道的 onclose 事件 (${role})`);
+        return;
+      }
       console.log(`[DataChannel] 数据通道已关闭 (${role})`);
       // 仅当之前已建立连接（isPeerConnected 曾为 true）且不在中继模式时才触发降级
       // 这可以避免 cleanup 期间或初始化期间的误触发
@@ -277,9 +291,13 @@ export function useWebRTCDataChannelManager(
   ) => {
     console.log('[DataChannel] 创建数据通道...', { role, isReconnect });
 
-    // 关闭已有通道
+    // 关闭已有通道，先清除事件处理器防止 close() 触发旧回调
     if (dcRef.current) {
       console.log('[DataChannel] 关闭已存在的数据通道');
+      dcRef.current.onopen = null;
+      dcRef.current.onmessage = null;
+      dcRef.current.onerror = null;
+      dcRef.current.onclose = null;
       dcRef.current.close();
       dcRef.current = null;
     }
@@ -311,6 +329,18 @@ export function useWebRTCDataChannelManager(
       console.log('[DataChannel] 关闭中继连接');
       relayWsRef.current.close();
       relayWsRef.current = null;
+    }
+  }, []);
+
+  const cleanupChannel = useCallback(() => {
+    if (dcRef.current) {
+      console.log('[DataChannel] 清理当前数据通道');
+      dcRef.current.onopen = null;
+      dcRef.current.onmessage = null;
+      dcRef.current.onerror = null;
+      dcRef.current.onclose = null;
+      dcRef.current.close();
+      dcRef.current = null;
     }
   }, []);
 
@@ -446,6 +476,7 @@ export function useWebRTCDataChannelManager(
     createDataChannel,
     switchToRelay,
     closeRelay,
+    cleanupChannel,
     handleRelayMessage,
     sendMessage,
     sendData,

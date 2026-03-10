@@ -224,8 +224,75 @@ func (dh *DashboardHandler) GetPublicFeatures(w http.ResponseWriter, r *http.Req
 		result[f.Key] = f.Enabled
 	}
 
+	// 同时返回公共配置
+	configMap, err := database.GetSiteConfigMap()
+	if err != nil {
+		configMap = make(map[string]string)
+	}
+
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success":  true,
 		"features": result,
+		"config":   configMap,
+	})
+}
+
+// GetSiteConfig 获取所有站点配置（管理接口）
+func (dh *DashboardHandler) GetSiteConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	items, err := database.GetAllSiteConfig()
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "获取配置失败",
+		})
+		return
+	}
+
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"configs": items,
+	})
+}
+
+// UpdateSiteConfig 批量更新站点配置
+func (dh *DashboardHandler) UpdateSiteConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	var req struct {
+		Configs map[string]string `json:"configs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "请求格式错误",
+		})
+		return
+	}
+
+	if len(req.Configs) == 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "配置不能为空",
+		})
+		return
+	}
+
+	if err := database.BatchUpdateSiteConfig(req.Configs); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "更新配置失败",
+		})
+		return
+	}
+
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"message": "配置已更新",
 	})
 }

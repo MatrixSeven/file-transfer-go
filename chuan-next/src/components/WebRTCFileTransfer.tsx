@@ -6,14 +6,27 @@ import { useFileTransferBusiness, useFileListSync, useFileStateManager } from '@
 import { useURLHandler } from '@/hooks/ui';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast-simple';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Upload, Download } from 'lucide-react';
 import { WebRTCFileUpload } from '@/components/webrtc/WebRTCFileUpload';
 import { WebRTCFileReceive } from '@/components/webrtc/WebRTCFileReceive';
 import { generateShortUrl } from '@/lib/short-code';
+import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 import type { FileInfo } from '@/types';
+
+const formatFileSize = (bytes: number): string => {
+  if (bytes === 0) return '0 Bytes';
+  const k = 1024;
+  const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+};
 
 export const WebRTCFileTransfer: React.FC = () => {
   const { showToast } = useToast();
+  
+  // 站点功能配置
+  const { features, config } = useSiteFeatures();
   
   // 基础状态
   const [mode, setMode] = useState<'send' | 'receive'>('send');
@@ -24,11 +37,26 @@ export const WebRTCFileTransfer: React.FC = () => {
     progress: number;
   } | null>(null);
   
+  // 中继降级弹窗状态
+  const [relayDialog, setRelayDialog] = useState<{
+    type: 'confirm' | 'blocked';
+    open: boolean;
+    resolver?: (allowed: boolean) => void;
+  }>({ type: 'confirm', open: false });
+
+  // 文件大小超限弹窗状态
+  const [fileSizeDialog, setFileSizeDialog] = useState<{
+    open: boolean;
+    fileName: string;
+    fileSize: number;
+    maxSize: number;
+  }>({ open: false, fileName: '', fileSize: 0, maxSize: 0 });
+  
   const fileInputRef = useRef<HTMLInputElement>(null);
   
   // 创建共享连接
   const connection = useSharedWebRTCManager();
-  const stableConnection = useMemo(() => connection, [connection.isConnected, connection.isConnecting, connection.isWebSocketConnected, connection.error]);
+  const stableConnection = useMemo(() => connection, [connection.isConnected, connection.isConnecting, connection.isWebSocketConnected, connection.isPeerConnected, connection.transportMode, connection.error]);
   
   // 使用共享连接创建业务层
   const {
@@ -97,6 +125,103 @@ export const WebRTCFileTransfer: React.FC = () => {
     onModeChange: setMode,
     onAutoJoinRoom: joinRoom
   });
+
+  // === 中继降级拦截器：根据站点配置决定 P2P 失败后的行为 ===
+  const configRef = useRef(config);
+  const featuresRef = useRef(features);
+  useEffect(() => { configRef.current = config; }, [config]);
+  useEffect(() => { featuresRef.current = features; }, [features]);
+
+  useEffect(() => {
+    const interceptor = async (): Promise<boolean> => {
+      const cfg = configRef.current;
+      const feats = featuresRef.current;
+      const relayEnabled = isFeatureEnabled(feats, 'relay_enabled', cfg);
+      const autoFallback = cfg.relay_auto_fallback !== 'false'; // 默认 true
+
+      if (!relayEnabled) {
+        // WS 中继完全关闭 → 弹窗提示并阻止降级
+        return new Promise<boolean>((resolve) => {
+          setRelayDialog({ type: 'blocked', open: true, resolver: resolve });
+        });
+      }
+
+      if (!autoFallback) {
+        // 中继开启但自动降级关闭 → 弹窗确认
+        return new Promise<boolean>((resolve) => {
+          setRelayDialog({ type: 'confirm', open: true, resolver: resolve });
+        });
+      }
+
+      // 自动降级开启 → 直接允许
+      return true;
+    };
+
+    connection.setRelayFallbackInterceptor(interceptor);
+    return () => {
+      connection.setRelayFallbackInterceptor(null);
+    };
+  }, [connection]);
+
+  // 注册 P2P 失败通知回调：当收到对方的降级通知时，根据本地配置决定弹窗行为
+  useEffect(() => {
+    connection.setP2PFailedNotify((reason) => {
+      // 对方已明确拒绝中继 → 始终显示 blocked
+      if (reason === 'p2p-failed') {
+        setRelayDialog(prev => {
+          if (prev.open) return prev;
+          return { type: 'blocked', open: true };
+        });
+        return;
+      }
+
+      // reason === 'fallback-notify'：对方正在决定，本地按自身配置处理
+      const cfg = configRef.current;
+      const feats = featuresRef.current;
+      const relayEnabled = isFeatureEnabled(feats, 'relay_enabled', cfg);
+      const autoFallback = cfg.relay_auto_fallback !== 'false';
+
+      if (!relayEnabled) {
+        // 本地也关闭了中继 → blocked
+        setRelayDialog(prev => {
+          if (prev.open) return prev;
+          return { type: 'blocked', open: true };
+        });
+      } else if (!autoFallback) {
+        // 中继开启但自动降级关闭 → 显示与发起方相同的确认弹窗
+        setRelayDialog(prev => {
+          if (prev.open) return prev;
+          return { type: 'confirm', open: true };
+        });
+      }
+      // else: 自动降级开启 → 不弹窗，等待 relay-request 自动完成中继连接
+    });
+    return () => {
+      connection.setP2PFailedNotify(null);
+    };
+  }, [connection]);
+
+  // 中继弹窗确认/关闭处理
+  const handleRelayDialogConfirm = useCallback(() => {
+    relayDialog.resolver?.(true);
+    setRelayDialog(prev => ({ ...prev, open: false, resolver: undefined }));
+  }, [relayDialog.resolver]);
+
+  const handleRelayDialogClose = useCallback(() => {
+    relayDialog.resolver?.(false);
+    setRelayDialog(prev => ({ ...prev, open: false, resolver: undefined }));
+    // P2P 已失败且用户拒绝中继，断开连接并提示
+    disconnect();
+    showToast('连接已取消', 'error');
+  }, [relayDialog.resolver, disconnect, showToast]);
+
+  // 中继连接建立后自动关闭降级弹窗（接收方可能尚未点击确认）
+  useEffect(() => {
+    if (relayDialog.open && connection.isPeerConnected && connection.transportMode === 'relay') {
+      relayDialog.resolver?.(true);
+      setRelayDialog(prev => ({ ...prev, open: false, resolver: undefined }));
+    }
+  }, [connection.isPeerConnected, connection.transportMode, relayDialog.open, relayDialog.resolver]);
 
   // 创建房间 (发送模式)
   const generateCode = async () => {
@@ -199,14 +324,23 @@ export const WebRTCFileTransfer: React.FC = () => {
       }),
       onFileRequested((fileId: string, fileName: string) => {
         if (mode !== 'send') return;
-        if (!isConnected || error) {
-          showToast('连接已断开，无法发送文件', "error");
+        // 使用 getChannelState()（稳定函数，读取 ref）替代 connection.isPeerConnected（闭包捕获值，可能过时）
+        if (connection.getChannelState() !== 'open') {
+          showToast('连接未就绪，请稍后重试', "error");
           return;
         }
         const file = selectedFiles.find(f => f.name === fileName);
         if (!file) {
           showToast(`无法找到文件: ${fileName}`, "error");
           return;
+        }
+        // 中继模式下检查文件大小限制
+        if (connection.transportMode === 'relay') {
+          const maxMB = parseInt(configRef.current.relay_max_file_size || '0', 10);
+          if (maxMB > 0 && file.size > maxMB * 1024 * 1024) {
+            setFileSizeDialog({ open: true, fileName: file.name, fileSize: file.size, maxSize: maxMB * 1024 * 1024 });
+            return;
+          }
         }
         updateFileStatus(fileId, 'downloading', 0);
         try {
@@ -275,6 +409,15 @@ export const WebRTCFileTransfer: React.FC = () => {
       console.error('找不到文件信息:', fileId);
       showToast('找不到文件信息', "error");
       return;
+    }
+
+    // 中继模式下检查文件大小限制
+    if (connection.transportMode === 'relay') {
+      const maxMB = parseInt(configRef.current.relay_max_file_size || '0', 10);
+      if (maxMB > 0 && fileInfo.size > maxMB * 1024 * 1024) {
+        setFileSizeDialog({ open: true, fileName: fileInfo.name, fileSize: fileInfo.size, maxSize: maxMB * 1024 * 1024 });
+        return;
+      }
     }
     
     console.log('=== 开始请求文件 ===');
@@ -475,6 +618,44 @@ export const WebRTCFileTransfer: React.FC = () => {
         multiple
         onChange={(e) => handleFileSelect(Array.from(e.target.files || []))}
         className="hidden"
+      />
+
+      {/* 中继降级确认弹窗：中继开启 + 自动降级关闭 */}
+      <ConfirmDialog
+        isOpen={relayDialog.open && relayDialog.type === 'confirm'}
+        onClose={handleRelayDialogClose}
+        onConfirm={handleRelayDialogConfirm}
+        title="P2P 连接失败"
+        message="P2P 直连失败，将要采用 WebSocket 传输。数据将以内存流式经过服务器进行传输，传输速度可能受限于服务器带宽。请确认是否继续传输？"
+        confirmText="确认传输"
+        cancelText="取消"
+        type="warning"
+      />
+
+      {/* 中继完全关闭弹窗 */}
+      <ConfirmDialog
+        isOpen={relayDialog.open && relayDialog.type === 'blocked'}
+        onClose={handleRelayDialogClose}
+        onConfirm={handleRelayDialogClose}
+        title="P2P 连接失败"
+        message="P2P 直连失败，请检查网络 NAT 类型或自行配置 STUN/TURN 服务，也可以联系管理员开启 WebSocket 中转功能。"
+        cancelText="关闭"
+        type="danger"
+        hideConfirm
+        linkHref="/help"
+        linkText="查看更多"
+      />
+
+      {/* 文件大小超限弹窗 */}
+      <ConfirmDialog
+        isOpen={fileSizeDialog.open}
+        onClose={() => setFileSizeDialog(prev => ({ ...prev, open: false }))}
+        onConfirm={() => setFileSizeDialog(prev => ({ ...prev, open: false }))}
+        title="文件大小超出限制"
+        message={`当前处于 WebSocket 中继模式，文件 "${fileSizeDialog.fileName}" 大小为 ${formatFileSize(fileSizeDialog.fileSize)}，超出管理员设置的最大传输限制 ${formatFileSize(fileSizeDialog.maxSize)}。请联系管理员调整限制或使用 P2P 直连方式传输。`}
+        cancelText="关闭"
+        type="warning"
+        hideConfirm
       />
     </div>
   );

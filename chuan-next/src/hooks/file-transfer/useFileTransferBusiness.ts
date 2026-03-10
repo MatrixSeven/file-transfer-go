@@ -398,13 +398,15 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
   // 连接
   const connect = useCallback((roomCode: string, role: 'sender' | 'receiver') => {
-    return connection.connect(roomCode, role);
-  }, [connection]);
+    return connectionRef.current.connect(roomCode, role);
+  }, []);
 
   // 安全发送文件 — 流式传输 + bufferedAmount 背压控制
   // DataChannel ordered+reliable 模式下 SCTP 保证按序可靠交付，无需逐块 ACK
   const sendFileSecure = useCallback(async (file: File, fileId?: string) => {
-    if (connection.getChannelState() !== 'open') {
+    // 始终从 ref 取最新引用，避免闭包捕获旧 connection 对象
+    const conn = connectionRef.current;
+    if (conn.getChannelState() !== 'open') {
       updateState({ error: '连接未就绪' });
       return;
     }
@@ -448,8 +450,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     };
 
     try {
-      // 1. 发送文件元数据
-      connection.sendMessage({
+      // 1. 发送文件元数据（检查返回值，失败则立即中止）
+      const metaSent = conn.sendMessage({
         type: 'file-metadata',
         payload: {
           id: actualFileId,
@@ -459,16 +461,20 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         }
       }, CHANNEL_NAME);
 
+      if (!metaSent) {
+        throw new Error('数据通道不可用，无法发送文件元数据');
+      }
+
       // 2. 流式分块发送 — 双重背压控制：DataChannel 缓冲 + 接收方流控 ACK
       for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-        // 检查数据通道状态
-        const channelState = connection.getChannelState();
+        // 检查数据通道状态（每次迭代从最新 ref 取）
+        const channelState = connectionRef.current.getChannelState();
         if (channelState === 'closed') {
           throw new Error('数据通道已关闭');
         }
 
         // 背压控制 1：等待 DataChannel 缓冲区排空到阈值以下
-        await connection.waitForBufferDrain(BUFFER_HIGH_WATER);
+        await connectionRef.current.waitForBufferDrain(BUFFER_HIGH_WATER);
 
         // 背压控制 2：接收方流控 — 不能领先接收方太多块
         // 接收方每写完 FLOW_ACK_INTERVAL 个块就发 ACK，发送方最多领先 FLOW_CONTROL_WINDOW 个块
@@ -484,7 +490,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         const arrayBuffer = await chunk.arrayBuffer();
 
         // 发送块信息（不含校验和 — SCTP 层保证完整性）
-        connection.sendMessage({
+        const chunkInfoSent = connectionRef.current.sendMessage({
           type: 'file-chunk-info',
           payload: {
             fileId: actualFileId,
@@ -493,8 +499,15 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           }
         }, CHANNEL_NAME);
 
+        if (!chunkInfoSent) {
+          throw new Error('发送块信息失败，数据通道已不可用');
+        }
+
         // 发送块数据
-        connection.sendData(arrayBuffer);
+        const dataSent = connectionRef.current.sendData(arrayBuffer);
+        if (!dataSent) {
+          throw new Error('发送文件数据失败，数据通道已不可用');
+        }
 
         // 标记已发送
         status.sentChunks.add(chunkIndex);
@@ -541,10 +554,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       }
 
       // 3. 等待缓冲区完全排空，确保所有数据已发出
-      await connection.waitForBufferDrain(0);
+      await connectionRef.current.waitForBufferDrain(0);
 
       // 4. 发送完成信号
-      connection.sendMessage({
+      connectionRef.current.sendMessage({
         type: 'file-complete',
         payload: { fileId: actualFileId }
       }, CHANNEL_NAME);
@@ -564,7 +577,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       transferStatus.current.delete(actualFileId);
       flowControl.current.delete(actualFileId);
     }
-  }, [connection, updateState]);
+  }, [updateState]);
 
   // 保持原有的 sendFile 方法用于向后兼容
   const sendFile = useCallback(async (file: File, fileId?: string) => {
@@ -575,8 +588,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   // 发送文件列表
   const sendFileList = useCallback((fileList: FileInfo[]) => {
     // 检查连接状态 - 优先检查数据通道状态，因为 P2P 连接可能已经建立但状态未及时更新
-    const channelState = connection.getChannelState();
-    const peerConnected = connection.isPeerConnected;
+    const conn = connectionRef.current;
+    const channelState = conn.getChannelState();
+    const peerConnected = conn.isPeerConnected;
 
     console.log('发送文件列表检查:', {
       channelState,
@@ -588,29 +602,29 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     if (channelState === 'open' || peerConnected) {
       console.log('发送文件列表:', fileList);
 
-      connection.sendMessage({
+      conn.sendMessage({
         type: 'file-list',
         payload: fileList
       }, CHANNEL_NAME);
     } else {
       console.log('P2P连接未建立，等待连接后再发送文件列表');
     }
-  }, [connection]);
+  }, []);
 
   // 请求文件
   const requestFile = useCallback((fileId: string, fileName: string) => {
-    if (connection.getChannelState() !== 'open') {
-      console.error('数据通道未准备就绪，无法请求文件');
-      return;
+    const conn = connectionRef.current;
+    if (conn.getChannelState() !== 'open') {
+      throw new Error('数据通道未就绪，请稍后重试');
     }
 
     console.log('请求文件:', fileName, fileId);
 
-    connection.sendMessage({
+    conn.sendMessage({
       type: 'file-request',
       payload: { fileId, fileName }
     }, CHANNEL_NAME);
-  }, [connection]);
+  }, []);
 
   // 注册流式写入器（在请求文件前由 UI 层调用）
   // 用于 File System Access API: 直接把接收到的数据写入磁盘
@@ -646,7 +660,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
     // 操作方法
     connect,
-    disconnect: connection.disconnect,
+    disconnect: connectionRef.current.disconnect,
     sendFile,
     sendFileList,
     requestFile,

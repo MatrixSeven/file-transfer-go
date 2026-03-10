@@ -343,6 +343,17 @@ func (ws *WebRTCService) notifyRoomDisconnection(roomCode string, disconnectedCl
 		return
 	}
 
+	// 如果该角色的位置已经被新客户端占据（快速重连场景），
+	// 不再发送 disconnection 通知，避免干扰新建连接。
+	if disconnectedRole == "sender" && room.Sender != nil && room.Sender.ID != disconnectedClientID {
+		log.Printf("发送方已被新客户端替换，跳过 disconnection 通知: room=%s", roomCode)
+		return
+	}
+	if disconnectedRole == "receiver" && room.Receiver != nil && room.Receiver.ID != disconnectedClientID {
+		log.Printf("接收方已被新客户端替换，跳过 disconnection 通知: room=%s", roomCode)
+		return
+	}
+
 	// 构建断开连接通知消息
 	disconnectionMsg := &WebRTCMessage{
 		Type: "disconnection",

@@ -84,6 +84,8 @@ func setupDashboardRoutes(r *chi.Mux, dh *handlers.DashboardHandler) {
 			r.Get("/me", dh.GetCurrentUser)
 			r.Get("/features", dh.GetFeatures)
 			r.Put("/features/{key}", dh.UpdateFeature)
+			r.Get("/config", dh.GetSiteConfig)
+			r.Put("/config", dh.UpdateSiteConfig)
 			r.Get("/stats", dh.GetStats)
 			r.Get("/rooms", dh.GetActiveRooms)
 		})

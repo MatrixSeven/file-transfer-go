@@ -71,4 +71,17 @@ export interface WebRTCConnection {
   registerTrackHandler(key: string, handler: TrackHandler): Unsubscribe;
   getPeerConnection(): RTCPeerConnection | null;
   createOfferNow(): Promise<boolean>;
-}
+
+  // ── 中继降级拦截 ──
+  /**
+   * 设置中继降级拦截器
+   * P2P 失败时，在开始 WS 中继之前调用此拦截器
+   * 返回 true 允许降级，返回 false 阻止降级
+   */
+  setRelayFallbackInterceptor(interceptor: (() => Promise<boolean>) | null): void;
+  /**
+   * 设置 P2P 失败通知回调
+   * 当收到对方的 P2P 降级通知时直接调用，用于在接收方也弹出对应弹窗
+   * @param reason 'fallback-notify' - 对方正在决定是否降级; 'p2p-failed' - 对方已拒绝降级
+   */
+  setP2PFailedNotify(callback: ((reason: 'fallback-notify' | 'p2p-failed') => void) | null): void;}

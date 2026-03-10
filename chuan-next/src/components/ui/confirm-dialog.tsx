@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { Button } from '@/components/ui/button';
-import { AlertTriangle, Wifi, WifiOff } from 'lucide-react';
+import { AlertTriangle, Wifi, WifiOff, ExternalLink } from 'lucide-react';
 
 interface ConfirmDialogProps {
   isOpen: boolean;
@@ -13,6 +13,11 @@ interface ConfirmDialogProps {
   confirmText?: string;
   cancelText?: string;
   type?: 'warning' | 'danger' | 'info';
+  /** 额外的链接按钮（如"查看更多"） */
+  linkHref?: string;
+  linkText?: string;
+  /** 是否隐藏确认按钮（用于纯提示场景） */
+  hideConfirm?: boolean;
 }
 
 export function ConfirmDialog({
@@ -23,11 +28,13 @@ export function ConfirmDialog({
   message,
   confirmText = '确认',
   cancelText = '取消',
-  type = 'warning'
+  type = 'warning',
+  linkHref,
+  linkText,
+  hideConfirm = false,
 }: ConfirmDialogProps) {
   const handleConfirm = () => {
     onConfirm();
-    onClose();
   };
 
   const handleCancel = () => {
@@ -86,6 +93,17 @@ export function ConfirmDialog({
 
         {/* Actions */}
         <div className="flex items-center justify-end space-x-3 px-6 pb-6">
+          {linkHref && linkText && (
+            <a
+              href={linkHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-4 py-2 text-sm text-purple-600 hover:text-purple-800 hover:underline transition-colors mr-auto"
+            >
+              {linkText}
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
           <Button
             variant="outline"
             onClick={handleCancel}
@@ -93,12 +111,14 @@ export function ConfirmDialog({
           >
             {cancelText}
           </Button>
-          <Button
-            onClick={handleConfirm}
-            className={`px-6 py-2 text-white font-medium rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl ${getButtonStyles()}`}
-          >
-            {confirmText}
-          </Button>
+          {!hideConfirm && (
+            <Button
+              onClick={handleConfirm}
+              className={`px-6 py-2 text-white font-medium rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl ${getButtonStyles()}`}
+            >
+              {confirmText}
+            </Button>
+          )}
         </div>
       </div>
     </div>

@@ -110,3 +110,5 @@ backup/
 ./internal/web/frontend/*
 ./file-transfer-server
 file-transfer-server
+./data
+data

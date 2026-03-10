@@ -10,6 +10,12 @@ import { WebRTCTrackManager } from './useWebRTCTrackManager';
  * WebRTC 核心连接管理器
  * 负责基础的 WebRTC 连接管理，支持 P2P → WS Relay 自动降级
  */
+/**
+ * 中继降级拦截器
+ * 返回 true 表示允许降级到 WS 中继，false 表示阻止
+ */
+export type RelayFallbackInterceptor = () => Promise<boolean>;
+
 export interface WebRTCConnectionCore {
   // 连接到房间
   connect: (roomCode: string, role: 'sender' | 'receiver') => Promise<void>;
@@ -28,6 +34,12 @@ export interface WebRTCConnectionCore {
   
   // 获取当前房间信息
   getCurrentRoom: () => { code: string; role: 'sender' | 'receiver' } | null;
+
+  // 设置中继降级拦截器
+  setRelayFallbackInterceptor: (interceptor: RelayFallbackInterceptor | null) => void;
+
+  // 设置 P2P 失败通知回调
+  setP2PFailedNotify: (callback: ((reason: 'fallback-notify' | 'p2p-failed') => void) | null) => void;
 }
 
 /**
@@ -58,6 +70,12 @@ export function useWebRTCConnectionCore(
   const relayRequestSent = useRef<boolean>(false);
   // 通过 ref 避免闭包捕获过时的 initiateRelayFallback
   const initiateRelayFallbackRef = useRef<() => void>(() => {});
+  // 中继降级拦截器（由外层组件设置，用于弹窗确认等）
+  const relayFallbackInterceptorRef = useRef<RelayFallbackInterceptor | null>(null);
+  // P2P 失败通知回调（由外层组件设置，收到对方通知时直接触发弹窗）
+  const p2pFailedNotifyRef = useRef<((reason: 'fallback-notify' | 'p2p-failed') => void) | null>(null);
+  // 标记 P2P 失败已处理（防止 p2p-failed 信号在双方之间循环）
+  const p2pFailureHandled = useRef<boolean>(false);
   // 全局保底超时：peer-joined 后 N 秒内 isPeerConnected 仍为 false 则降级
   const peerConnectedTimeout = useRef<NodeJS.Timeout | null>(null);
 
@@ -88,6 +106,9 @@ export function useWebRTCConnectionCore(
     // 先清除降级回调，防止后续 PC.close() 触发旧 DataChannel 的 onclose 误触发降级
     dataChannelManager.setFallbackCallback(null);
 
+    // 清理 DataChannel（移除事件处理器），防止 PC.close() 触发旧 DC 的 onerror/onclose
+    dataChannelManager.cleanupChannel();
+
     if (pcRef.current) {
       pcRef.current.close();
       pcRef.current = null;
@@ -101,6 +122,7 @@ export function useWebRTCConnectionCore(
     }
     isRelayFallbackInProgress.current = false;
     relayRequestSent.current = false;
+    p2pFailureHandled.current = false;
 
     // 在清理 WebSocket 之前发送断开通知
     if (shouldNotifyDisconnect && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -294,8 +316,8 @@ export function useWebRTCConnectionCore(
 
   // ===== 发起中继降级（通知对方 + 自己连接） =====
   const initiateRelayFallback = useCallback(() => {
-    if (relayRequestSent.current || isRelayFallbackInProgress.current) {
-      console.log('[ConnectionCore] ⏭️ 中继降级已发起/进行中，跳过');
+    if (relayRequestSent.current || isRelayFallbackInProgress.current || p2pFailureHandled.current) {
+      console.log('[ConnectionCore] ⏭️ 中继降级已发起/进行中/已处理，跳过');
       return;
     }
     
@@ -307,6 +329,55 @@ export function useWebRTCConnectionCore(
 
     if (isUserDisconnecting.current) {
       console.log('[ConnectionCore] 用户正在主动断开，跳过降级');
+      return;
+    }
+
+    // 如果设置了拦截器，先询问外层是否允许降级
+    const interceptor = relayFallbackInterceptorRef.current;
+    if (interceptor) {
+      console.log('[ConnectionCore] 🔄 P2P 失败，调用降级拦截器...');
+      // 先标记避免重复触发
+      relayRequestSent.current = true;
+      stateManager.updateState({
+        isConnecting: false,
+        error: null,
+        canRetry: false,
+      });
+      // 立即通知对方也显示弹窗（不等拦截器结果）
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'p2p-fallback-notify' }));
+        console.log('[ConnectionCore] 📤 已通知对方显示降级弹窗');
+      }
+      interceptor().then((allowed) => {
+        if (allowed) {
+          console.log('[ConnectionCore] ✅ 拦截器允许降级，继续 WS 中继');
+          relayRequestSent.current = false; // 重置以便 doRelayFallback 重新标记
+          doRelayFallback();
+        } else {
+          console.log('[ConnectionCore] ❌ 拦截器阻止降级');
+          relayRequestSent.current = false;
+          p2pFailureHandled.current = true;
+          // 再次通知对方（兼容旧逻辑）
+          const ws = wsRef.current;
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'p2p-failed', payload: { reason: 'relay_denied' } }));
+            console.log('[ConnectionCore] 📤 已通知对方 P2P 失败（中继不可用）');
+          }
+        }
+      }).catch(() => {
+        relayRequestSent.current = false;
+      });
+      return;
+    }
+
+    // 没有拦截器，直接降级
+    doRelayFallback();
+  }, [connectToRelay, stateManager]);
+
+  // 实际执行降级逻辑（通知对方 + 自己连接）
+  const doRelayFallback = useCallback(() => {
+    if (relayRequestSent.current || isRelayFallbackInProgress.current) {
       return;
     }
 
@@ -334,10 +405,14 @@ export function useWebRTCConnectionCore(
   const createPeerConnection = useCallback((ws: WebSocket, role: 'sender' | 'receiver', isReconnect: boolean = false) => {
     console.log('[ConnectionCore] 🔧 创建PeerConnection...', { role, isReconnect });
     
-    // 如果已经存在PeerConnection，先关闭它
+    // 如果已经存在PeerConnection，先清理 DataChannel 再关闭 PC
+    // 必须先移除 DC 事件处理器，否则 pc.close() 会触发旧 DC 的 onerror/onclose
     if (pcRef.current) {
-      console.log('[ConnectionCore] 🔧 关闭已存在的PeerConnection');
+      console.log('[ConnectionCore] 🔧 清理并关闭已存在的PeerConnection');
+      dataChannelManager.setFallbackCallback(null);
+      dataChannelManager.cleanupChannel();
       pcRef.current.close();
+      pcRef.current = null;
     }
     
     // 获取用户配置的ICE服务器
@@ -582,22 +657,29 @@ export function useWebRTCConnectionCore(
             case 'peer-joined':
               // 对方加入房间的通知
               console.log('[ConnectionCore] 👥 对方已加入房间，角色:', message.payload?.role);
+              // 对方（重新）加入，重置断开标志，确保新连接生命周期正常
+              isUserDisconnecting.current = false;
+
               if (role === 'sender' && message.payload?.role === 'receiver') {
                 console.log('[ConnectionCore] 🚀 接收方已连接，发送方开始建立P2P连接');
+
+                // 重置所有降级/中继标志（对方重连时必须从干净状态开始）
+                isRelayFallbackInProgress.current = false;
+                relayRequestSent.current = false;
+                p2pFailureHandled.current = false;
+                if (p2pFailureTimeout.current) { clearTimeout(p2pFailureTimeout.current); p2pFailureTimeout.current = null; }
+                if (iceDisconnectedTimeout.current) { clearTimeout(iceDisconnectedTimeout.current); iceDisconnectedTimeout.current = null; }
+                if (peerConnectedTimeout.current) { clearTimeout(peerConnectedTimeout.current); peerConnectedTimeout.current = null; }
+
                 // 标记对方已加入，但 isPeerConnected 在 P2P/Relay 真正连通后才设为 true
                 stateManager.updateState({
                   isWebSocketConnected: true,
                   isConnected: true,
+                  error: null,               // 清除 '对方已退出共享' 等旧错误
+                  transportMode: 'p2p',
                 });
                 
-                // 如果是重新连接，先清理旧的PeerConnection
-                if (reconnectState.isReconnect && pcRef.current) {
-                  console.log('[ConnectionCore] 🔄 重新连接：清理旧的PeerConnection');
-                  pcRef.current.close();
-                  pcRef.current = null;
-                }
-                
-                // 对方加入后，创建PeerConnection
+                // 对方加入后，创建PeerConnection（内部会自动清理旧 PC + DC）
                 const pc = createPeerConnection(ws, role, reconnectState.isReconnect);
                 
                 // 设置轨道管理器的引用
@@ -613,20 +695,24 @@ export function useWebRTCConnectionCore(
                 }
               } else if (role === 'receiver' && message.payload?.role === 'sender') {
                 console.log('[ConnectionCore] 🚀 发送方已连接，接收方准备接收P2P连接');
+
+                // 重置所有降级/中继标志
+                isRelayFallbackInProgress.current = false;
+                relayRequestSent.current = false;
+                p2pFailureHandled.current = false;
+                if (p2pFailureTimeout.current) { clearTimeout(p2pFailureTimeout.current); p2pFailureTimeout.current = null; }
+                if (iceDisconnectedTimeout.current) { clearTimeout(iceDisconnectedTimeout.current); iceDisconnectedTimeout.current = null; }
+                if (peerConnectedTimeout.current) { clearTimeout(peerConnectedTimeout.current); peerConnectedTimeout.current = null; }
+
                 // 标记对方已加入，但 isPeerConnected 在 P2P/Relay 真正连通后才设为 true
                 stateManager.updateState({
                   isWebSocketConnected: true,
                   isConnected: true,
+                  error: null,               // 清除旧错误
+                  transportMode: 'p2p',
                 });
                 
-                // 如果是重新连接，先清理旧的PeerConnection
-                if (reconnectState.isReconnect && pcRef.current) {
-                  console.log('[ConnectionCore] 🔄 重新连接：清理旧的PeerConnection');
-                  pcRef.current.close();
-                  pcRef.current = null;
-                }
-                
-                // 对方加入后，立即创建PeerConnection，准备接收offer
+                // 对方加入后，立即创建PeerConnection（内部会自动清理旧 PC + DC）
                 const pc = createPeerConnection(ws, role, reconnectState.isReconnect);
                 
                 // 设置轨道管理器的引用
@@ -776,22 +862,95 @@ export function useWebRTCConnectionCore(
               connectToRelay();
               break;
 
+            case 'p2p-fallback-notify':
+              // 对方已弹出降级弹窗，本地也要显示
+              console.log('[ConnectionCore] 📨 收到对方降级弹窗通知');
+              if (!p2pFailureHandled.current && !isUserDisconnecting.current) {
+                p2pFailureHandled.current = true;
+                // 取消中继尝试（可能因配置未加载而误触发）
+                if (relayWsRef.current) {
+                  relayWsRef.current.close();
+                  relayWsRef.current = null;
+                }
+                isRelayFallbackInProgress.current = false;
+                relayRequestSent.current = false;
+                // 清除所有降级定时器
+                if (p2pFailureTimeout.current) { clearTimeout(p2pFailureTimeout.current); p2pFailureTimeout.current = null; }
+                if (iceDisconnectedTimeout.current) { clearTimeout(iceDisconnectedTimeout.current); iceDisconnectedTimeout.current = null; }
+                if (peerConnectedTimeout.current) { clearTimeout(peerConnectedTimeout.current); peerConnectedTimeout.current = null; }
+                // 直接通知组件显示弹窗（绕过 initiateRelayFallback 的各种 guard）
+                if (p2pFailedNotifyRef.current) {
+                  p2pFailedNotifyRef.current('fallback-notify');
+                } else {
+                  // 回退：走标准流程
+                  p2pFailureHandled.current = false;
+                  initiateRelayFallbackRef.current();
+                }
+              }
+              break;
+
+            case 'p2p-failed':
+              // 对方 P2P 失败且中继被阻止（兼容旧流程）
+              console.log('[ConnectionCore] 📨 收到对方 P2P 失败通知');
+              if (!p2pFailureHandled.current && !isUserDisconnecting.current) {
+                p2pFailureHandled.current = true;
+                if (p2pFailedNotifyRef.current) {
+                  // 取消中继尝试
+                  if (relayWsRef.current) { relayWsRef.current.close(); relayWsRef.current = null; }
+                  isRelayFallbackInProgress.current = false;
+                  relayRequestSent.current = false;
+                  p2pFailedNotifyRef.current('p2p-failed');
+                } else {
+                  p2pFailureHandled.current = false;
+                  initiateRelayFallbackRef.current();
+                }
+              }
+              break;
+
             case 'disconnection':
               console.log('[ConnectionCore] 🔌 对方主动断开连接');
               // 标记为主动断开，避免后续WS关闭和PC状态变化显示异常错误
               isUserDisconnecting.current = true;
-              // 对方断开连接的处理
-              stateManager.updateState({
-                isPeerConnected: false,
-                isConnected: false,
-                error: '对方已退出共享',
-                canRetry: false
-              });
+
+              // 清除所有降级定时器
+              if (p2pFailureTimeout.current) { clearTimeout(p2pFailureTimeout.current); p2pFailureTimeout.current = null; }
+              if (iceDisconnectedTimeout.current) { clearTimeout(iceDisconnectedTimeout.current); iceDisconnectedTimeout.current = null; }
+              if (peerConnectedTimeout.current) { clearTimeout(peerConnectedTimeout.current); peerConnectedTimeout.current = null; }
+
+              // 清除降级回调，防止 PC/DC close 事件误触发降级
+              dataChannelManager.setFallbackCallback(null);
+
+              // 先清理 DataChannel（移除事件处理器），防止 PC.close() 触发旧 DC 的 onerror/onclose
+              dataChannelManager.cleanupChannel();
+
               // 清理P2P连接
               if (pcRef.current) {
                 pcRef.current.close();
                 pcRef.current = null;
               }
+
+              // 关闭中继连接（如果存在）并重置 DataChannelManager 中继状态
+              dataChannelManager.closeRelay();
+              if (relayWsRef.current) {
+                relayWsRef.current.close();
+                relayWsRef.current = null;
+              }
+
+              // 重置所有中继/降级相关标志，确保对方重新加入时可以重新建连
+              isRelayFallbackInProgress.current = false;
+              relayRequestSent.current = false;
+              p2pFailureHandled.current = false;
+
+              // 对方断开连接的处理（WebSocket 保持连接，等待对方重新加入）
+              stateManager.updateState({
+                isPeerConnected: false,
+                isConnected: true,           // WS 仍然连接，保持 true 以便接收 peer-joined
+                isWebSocketConnected: true,
+                error: '对方已退出共享',
+                canRetry: false,
+                transportMode: 'p2p',        // 重置传输模式
+              });
+
               // 延迟重置标志
               setTimeout(() => {
                 isUserDisconnecting.current = false;
@@ -893,6 +1052,16 @@ export function useWebRTCConnectionCore(
     return currentRoom.current;
   }, []);
 
+  // 设置中继降级拦截器
+  const setRelayFallbackInterceptor = useCallback((interceptor: RelayFallbackInterceptor | null) => {
+    relayFallbackInterceptorRef.current = interceptor;
+  }, []);
+
+  // 设置 P2P 失败通知回调
+  const setP2PFailedNotify = useCallback((callback: ((reason: 'fallback-notify' | 'p2p-failed') => void) | null) => {
+    p2pFailedNotifyRef.current = callback;
+  }, []);
+
   return {
     connect,
     disconnect,
@@ -900,5 +1069,7 @@ export function useWebRTCConnectionCore(
     getPeerConnection,
     getWebSocket,
     getCurrentRoom,
+    setRelayFallbackInterceptor,
+    setP2PFailedNotify,
   };
 }

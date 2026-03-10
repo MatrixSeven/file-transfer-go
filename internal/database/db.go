@@ -78,6 +78,13 @@ func createTables() error {
 			sort_order INTEGER DEFAULT 0,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		)`,
+		`CREATE TABLE IF NOT EXISTS site_config (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			config_key TEXT UNIQUE NOT NULL,
+			config_value TEXT NOT NULL DEFAULT '',
+			description TEXT DEFAULT '',
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
 	}
 
 	for _, q := range queries {
@@ -117,6 +124,28 @@ func seedDefaultData() {
 		DB.Exec(
 			"INSERT OR IGNORE INTO feature_settings (feature_key, feature_name, description, sort_order) VALUES (?, ?, ?, ?)",
 			f.Key, f.Name, f.Desc, f.Order,
+		)
+	}
+
+	// 初始化站点配置
+	configs := []struct {
+		Key, Value, Desc string
+	}{
+		// 中继设置
+		{"relay_enabled", "true", "WebSocket 中继服务总开关"},
+		{"relay_auto_fallback", "true", "文件/文本传输是否支持自动 WS 降级"},
+		{"relay_max_file_size", "0", "WS 降级时允许传输的最大文件大小(MB)，0 表示不限制"},
+		// 微信群配置
+		{"wechat_enabled", "true", "是否显示微信群 Tab"},
+		{"wechat_qr_url", "https://cdn-img.luxika.cc//i/2025/09/04/68b8f0d135edc.png", "微信群二维码图片 URL"},
+		{"wechat_title", "加入微信交流群", "微信群标题"},
+		{"wechat_subtitle", "佬们有意见/建议/bug反馈或者奇思妙想想来交流，可以扫码加入", "微信群副标题"},
+	}
+
+	for _, c := range configs {
+		DB.Exec(
+			"INSERT OR IGNORE INTO site_config (config_key, config_value, description) VALUES (?, ?, ?)",
+			c.Key, c.Value, c.Desc,
 		)
 	}
 }
@@ -236,4 +265,92 @@ func UpdateFeatureEnabled(key string, enabled bool) error {
 		return sql.ErrNoRows
 	}
 	return nil
+}
+
+// === 站点配置 ===
+
+// SiteConfigItem 站点配置项
+type SiteConfigItem struct {
+	Key         string `json:"key"`
+	Value       string `json:"value"`
+	Description string `json:"description"`
+}
+
+// GetAllSiteConfig 获取所有站点配置
+func GetAllSiteConfig() ([]SiteConfigItem, error) {
+	rows, err := DB.Query("SELECT config_key, config_value, description FROM site_config ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []SiteConfigItem
+	for rows.Next() {
+		var item SiteConfigItem
+		if err := rows.Scan(&item.Key, &item.Value, &item.Description); err != nil {
+			continue
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// GetSiteConfigMap 获取站点配置为 map
+func GetSiteConfigMap() (map[string]string, error) {
+	items, err := GetAllSiteConfig()
+	if err != nil {
+		return nil, err
+	}
+	m := make(map[string]string, len(items))
+	for _, item := range items {
+		m[item.Key] = item.Value
+	}
+	return m, nil
+}
+
+// GetSiteConfig 获取单个站点配置
+func GetSiteConfig(key string) (string, error) {
+	var value string
+	err := DB.QueryRow("SELECT config_value FROM site_config WHERE config_key = ?", key).Scan(&value)
+	return value, err
+}
+
+// UpdateSiteConfig 更新站点配置
+func UpdateSiteConfig(key, value string) error {
+	result, err := DB.Exec(
+		"UPDATE site_config SET config_value = ?, updated_at = ? WHERE config_key = ?",
+		value, time.Now(), key,
+	)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// BatchUpdateSiteConfig 批量更新站点配置
+func BatchUpdateSiteConfig(configs map[string]string) error {
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare("UPDATE site_config SET config_value = ?, updated_at = ? WHERE config_key = ?")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	now := time.Now()
+	for key, value := range configs {
+		if _, err := stmt.Exec(value, now, key); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }

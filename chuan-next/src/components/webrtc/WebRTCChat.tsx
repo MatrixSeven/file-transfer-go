@@ -7,6 +7,7 @@ import { useURLHandler } from '@/hooks/ui';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast-simple';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   MessageSquare, Image, Send, Copy, Check, Upload,
   X, ImageIcon, Download
@@ -15,6 +16,7 @@ import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
 import { generateShortUrl } from '@/lib/short-code';
 import { checkRoomStatus } from '@/lib/room-utils';
+import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 
 // ── 单条消息气泡组件 ──
 
@@ -167,6 +169,100 @@ export const WebRTCChat: React.FC = () => {
   // 连接 + 业务
   const connection = useSharedWebRTCManager();
   const chat = useChatBusiness(connection);
+
+  // 站点功能配置
+  const { features, config } = useSiteFeatures();
+
+  // 中继降级弹窗状态
+  const [relayDialog, setRelayDialog] = useState<{
+    type: 'confirm' | 'blocked';
+    open: boolean;
+    resolver?: (allowed: boolean) => void;
+  }>({ type: 'confirm', open: false });
+
+  // === 中继降级拦截器：根据站点配置决定 P2P 失败后的行为 ===
+  const configRef = useRef(config);
+  const featuresRef = useRef(features);
+  useEffect(() => { configRef.current = config; }, [config]);
+  useEffect(() => { featuresRef.current = features; }, [features]);
+
+  useEffect(() => {
+    const interceptor = async (): Promise<boolean> => {
+      const cfg = configRef.current;
+      const feats = featuresRef.current;
+      const relayEnabled = isFeatureEnabled(feats, 'relay_enabled', cfg);
+      const autoFallback = cfg.relay_auto_fallback !== 'false';
+
+      if (!relayEnabled) {
+        return new Promise<boolean>((resolve) => {
+          setRelayDialog({ type: 'blocked', open: true, resolver: resolve });
+        });
+      }
+
+      if (!autoFallback) {
+        return new Promise<boolean>((resolve) => {
+          setRelayDialog({ type: 'confirm', open: true, resolver: resolve });
+        });
+      }
+
+      return true;
+    };
+
+    connection.setRelayFallbackInterceptor(interceptor);
+    return () => {
+      connection.setRelayFallbackInterceptor(null);
+    };
+  }, [connection]);
+
+  // 注册 P2P 失败通知回调：根据本地配置决定弹窗行为
+  useEffect(() => {
+    connection.setP2PFailedNotify((reason) => {
+      // 对方已明确拒绝中继 → 始终显示 blocked
+      if (reason === 'p2p-failed') {
+        setRelayDialog(prev => {
+          if (prev.open) return prev;
+          return { type: 'blocked', open: true };
+        });
+        return;
+      }
+
+      // reason === 'fallback-notify'：对方正在决定，本地按自身配置处理
+      const cfg = configRef.current;
+      const feats = featuresRef.current;
+      const relayEnabled = isFeatureEnabled(feats, 'relay_enabled', cfg);
+      const autoFallback = cfg.relay_auto_fallback !== 'false';
+
+      if (!relayEnabled) {
+        setRelayDialog(prev => {
+          if (prev.open) return prev;
+          return { type: 'blocked', open: true };
+        });
+      } else if (!autoFallback) {
+        setRelayDialog(prev => {
+          if (prev.open) return prev;
+          return { type: 'confirm', open: true };
+        });
+      }
+      // else: 自动降级开启 → 不弹窗，等待 relay-request 自动中继
+    });
+    return () => {
+      connection.setP2PFailedNotify(null);
+    };
+  }, [connection]);
+
+  // 中继弹窗确认/关闭处理
+  const handleRelayDialogConfirm = useCallback(() => {
+    relayDialog.resolver?.(true);
+    setRelayDialog(prev => ({ ...prev, open: false, resolver: undefined }));
+  }, [relayDialog.resolver]);
+
+  const handleRelayDialogClose = useCallback(() => {
+    relayDialog.resolver?.(false);
+    setRelayDialog(prev => ({ ...prev, open: false, resolver: undefined }));
+    // P2P 已失败且用户拒绝中继，断开连接并提示
+    connection.disconnect();
+    showToast('连接已取消', 'error');
+  }, [relayDialog.resolver, connection, showToast]);
 
   // URL 参数处理
   const { updateMode, getCurrentRoomCode, clearURLParams } = useURLHandler({
@@ -705,6 +801,32 @@ export const WebRTCChat: React.FC = () => {
         accept="image/*"
         onChange={handleImageSelect}
         className="hidden"
+      />
+
+      {/* 中继降级确认弹窗：中继开启 + 自动降级关闭 */}
+      <ConfirmDialog
+        isOpen={relayDialog.open && relayDialog.type === 'confirm'}
+        onClose={handleRelayDialogClose}
+        onConfirm={handleRelayDialogConfirm}
+        title="P2P 连接失败"
+        message="P2P 直连失败，将要采用 WebSocket 传输。数据将以内存流式经过服务器进行传输，传输速度可能受限于服务器带宽。请确认是否继续传输？"
+        confirmText="确认传输"
+        cancelText="取消"
+        type="warning"
+      />
+
+      {/* 中继完全关闭弹窗 */}
+      <ConfirmDialog
+        isOpen={relayDialog.open && relayDialog.type === 'blocked'}
+        onClose={handleRelayDialogClose}
+        onConfirm={handleRelayDialogClose}
+        title="P2P 连接失败"
+        message="P2P 直连失败，请检查网络 NAT 类型或自行配置 STUN/TURN 服务，也可以联系管理员开启 WebSocket 中转功能。"
+        cancelText="关闭"
+        type="danger"
+        hideConfirm
+        linkHref="/help"
+        linkText="查看更多"
       />
     </div>
   );

@@ -100,5 +100,7 @@ export function useSharedWebRTCManager(): WebRTCConnection {
     registerTrackHandler,
     getPeerConnection: connectionCore.getPeerConnection,
     createOfferNow,
+    setRelayFallbackInterceptor: connectionCore.setRelayFallbackInterceptor,
+    setP2PFailedNotify: connectionCore.setP2PFailedNotify,
   };
 }

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"chuan/internal/database"
+
 	"github.com/gorilla/websocket"
 )
 
@@ -63,6 +65,13 @@ func NewRelayService(webrtcService *WebRTCService) *RelayService {
 // HandleRelayWebSocket 处理中继 WebSocket 连接
 func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[Relay] 收到中继 WebSocket 连接请求: %s", r.URL.String())
+
+	// 检查中继服务总开关
+	if relayEnabled, err := database.GetSiteConfig("relay_enabled"); err == nil && relayEnabled == "false" {
+		log.Printf("[Relay] 中继服务已关闭，拒绝连接")
+		http.Error(w, "WS 中继服务已关闭", http.StatusForbidden)
+		return
+	}
 
 	conn, err := rs.upgrader.Upgrade(w, r, nil)
 	if err != nil {

@@ -92,6 +92,16 @@ interface FeaturesResponse extends ApiResponse {
   features: Feature[];
 }
 
+interface SiteConfigItem {
+  key: string;
+  value: string;
+  description: string;
+}
+
+interface SiteConfigResponse extends ApiResponse {
+  configs: SiteConfigItem[];
+}
+
 interface StatsResponse extends ApiResponse {
   uptime: string;
   uptime_seconds: number;
@@ -133,6 +143,14 @@ export const dashboardApi = {
     apiRequest<ApiResponse>(`/api/dashboard/features/${encodeURIComponent(key)}`, {
       method: 'PUT',
       body: JSON.stringify({ enabled }),
+    }),
+
+  getSiteConfig: () => apiRequest<SiteConfigResponse>('/api/dashboard/config'),
+
+  updateSiteConfig: (configs: Record<string, string>) =>
+    apiRequest<ApiResponse>('/api/dashboard/config', {
+      method: 'PUT',
+      body: JSON.stringify({ configs }),
     }),
 
   getStats: () => apiRequest<StatsResponse>('/api/dashboard/stats'),

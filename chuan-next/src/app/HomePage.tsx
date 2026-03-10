@@ -15,10 +15,14 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useWebRTCSupport } from '@/hooks/connection';
 import { useTabNavigation, TabType } from '@/hooks/ui';
 import { useWebRTCConfigSync } from '@/hooks/settings';
+import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 
 export default function HomePage() {
   // WebRTC配置同步
   useWebRTCConfigSync();
+
+  // 获取远端功能开关和配置
+  const { features, config, loaded: featuresLoaded } = useSiteFeatures();
   
   // 使用tab导航hook
   const { 
@@ -91,7 +95,20 @@ export default function HomePage() {
             <Tabs value={activeTab} onValueChange={handleTabChangeWrapper} className="w-full">
               {/* Tabs Navigation - 横向布局 */}
               <div className="mb-4 sm:mb-6">
-                <TabsList className="grid w-full grid-cols-5 max-w-3xl mx-auto h-auto bg-white/90 backdrop-blur-sm shadow-lg rounded-xl p-1 sm:p-2 border border-slate-200">
+                <TabsList className="grid w-full grid-cols-5 max-w-3xl mx-auto h-auto bg-white/90 backdrop-blur-sm shadow-lg rounded-xl p-1 sm:p-2 border border-slate-200"
+                  style={{
+                    gridTemplateColumns: `repeat(${
+                      [
+                        isFeatureEnabled(features, 'file_transfer'),
+                        isFeatureEnabled(features, 'text_transfer'),
+                        isFeatureEnabled(features, 'desktop_share'),
+                        isFeatureEnabled(features, 'wechat_enabled', config),
+                        true, // settings always visible
+                      ].filter(Boolean).length
+                    }, minmax(0, 1fr))`,
+                  }}
+                >
+                  {isFeatureEnabled(features, 'file_transfer') && (
                   <TabsTrigger 
                     value="webrtc" 
                     className="flex items-center justify-center space-x-1 sm:space-x-2 px-1.5 sm:px-3 py-2 sm:py-3 text-xs sm:text-sm font-medium rounded-lg transition-all duration-200 hover:bg-slate-50 data-[state=active]:bg-blue-500 data-[state=active]:text-white data-[state=active]:shadow-md data-[state=active]:hover:bg-blue-600"
@@ -102,6 +119,8 @@ export default function HomePage() {
                     <span className="sm:hidden">文件</span>
                     {!isSupported && <span className="text-xs opacity-60">*</span>}
                   </TabsTrigger>
+                  )}
+                  {isFeatureEnabled(features, 'text_transfer') && (
                   <TabsTrigger 
                     value="message" 
                     className="flex items-center justify-center space-x-1 sm:space-x-2 px-1.5 sm:px-3 py-2 sm:py-3 text-xs sm:text-sm font-medium rounded-lg transition-all duration-200 hover:bg-slate-50 data-[state=active]:bg-emerald-500 data-[state=active]:text-white data-[state=active]:shadow-md data-[state=active]:hover:bg-emerald-600"
@@ -112,6 +131,8 @@ export default function HomePage() {
                     <span className="sm:hidden">消息</span>
                     {!isSupported && <span className="text-xs opacity-60">*</span>}
                   </TabsTrigger>
+                  )}
+                  {isFeatureEnabled(features, 'desktop_share') && (
                   <TabsTrigger 
                     value="desktop" 
                     className="flex items-center justify-center space-x-1 sm:space-x-2 px-1.5 sm:px-3 py-2 sm:py-3 text-xs sm:text-sm font-medium rounded-lg transition-all duration-200 hover:bg-slate-50 data-[state=active]:bg-purple-500 data-[state=active]:text-white data-[state=active]:shadow-md data-[state=active]:hover:bg-purple-600"
@@ -122,6 +143,8 @@ export default function HomePage() {
                     <span className="sm:hidden">桌面</span>
                     {!isSupported && <span className="text-xs opacity-60">*</span>}
                   </TabsTrigger>
+                  )}
+                  {isFeatureEnabled(features, 'wechat_enabled', config) && (
                   <TabsTrigger 
                     value="wechat" 
                     className="flex items-center justify-center space-x-1 sm:space-x-2 px-1.5 sm:px-3 py-2 sm:py-3 text-xs sm:text-sm font-medium rounded-lg transition-all duration-200 hover:bg-slate-50 data-[state=active]:bg-green-500 data-[state=active]:text-white data-[state=active]:shadow-md data-[state=active]:hover:bg-green-600"
@@ -130,6 +153,7 @@ export default function HomePage() {
                     <span className="hidden sm:inline">微信群</span>
                     <span className="sm:hidden">微信</span>
                   </TabsTrigger>
+                  )}
                   <TabsTrigger 
                     value="settings" 
                     className="flex items-center justify-center space-x-1 sm:space-x-2 px-1.5 sm:px-3 py-2 sm:py-3 text-xs sm:text-sm font-medium rounded-lg transition-all duration-200 hover:bg-slate-50 data-[state=active]:bg-orange-500 data-[state=active]:text-white data-[state=active]:shadow-md data-[state=active]:hover:bg-orange-600"
@@ -150,21 +174,33 @@ export default function HomePage() {
 
               {/* Tab Content */}
               <div>
+                {isFeatureEnabled(features, 'file_transfer') && (
                 <TabsContent value="webrtc" className="mt-0 animate-fade-in-up">
                   <WebRTCFileTransfer />
                 </TabsContent>
+                )}
 
+                {isFeatureEnabled(features, 'text_transfer') && (
                 <TabsContent value="message" className="mt-0 animate-fade-in-up">
                   <WebRTCTextImageTransfer />
                 </TabsContent>
+                )}
 
+                {isFeatureEnabled(features, 'desktop_share') && (
                 <TabsContent value="desktop" className="mt-0 animate-fade-in-up">
                   <DesktopShare />
                 </TabsContent>
+                )}
 
+                {isFeatureEnabled(features, 'wechat_enabled', config) && (
                 <TabsContent value="wechat" className="mt-0 animate-fade-in-up">
-                  <WeChatGroup />
+                  <WeChatGroup
+                    title={config.wechat_title}
+                    subtitle={config.wechat_subtitle}
+                    qrUrl={config.wechat_qr_url}
+                  />
                 </TabsContent>
+                )}
 
                 <TabsContent value="settings" className="mt-0 animate-fade-in-up">
                   <WebRTCSettings />
