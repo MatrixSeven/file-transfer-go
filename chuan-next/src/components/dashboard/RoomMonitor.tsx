@@ -90,7 +90,7 @@ export default function RoomMonitor() {
           {/* 数据行 */}
           {rooms.map((room) => (
             <div
-              key={room.code}
+              key={`${room.code}-${room.created_at}`}
               className="grid grid-cols-4 gap-4 px-5 py-3.5 border-b border-slate-100 last:border-0 hover:bg-slate-50/50 transition-colors"
             >
               {/* 房间号 */}

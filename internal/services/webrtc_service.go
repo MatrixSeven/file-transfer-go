@@ -461,6 +461,20 @@ type RoomInfo struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 }
 
+func maskRoomCode(code string) string {
+	if code == "" {
+		return ""
+	}
+	if len(code) <= 2 {
+		return strings.Repeat("*", len(code))
+	}
+	if len(code) <= 4 {
+		return code[:1] + strings.Repeat("*", len(code)-2) + code[len(code)-1:]
+	}
+
+	return code[:2] + strings.Repeat("*", len(code)-4) + code[len(code)-2:]
+}
+
 // GetActiveRoomStats 获取活跃房间统计
 func (ws *WebRTCService) GetActiveRoomStats() map[string]interface{} {
 	ws.roomsMux.RLock()
@@ -488,7 +502,7 @@ func (ws *WebRTCService) GetActiveRoomList() []RoomInfo {
 	rooms := make([]RoomInfo, 0, len(ws.rooms))
 	for code, room := range ws.rooms {
 		rooms = append(rooms, RoomInfo{
-			Code:        code,
+			Code:        maskRoomCode(code),
 			HasSender:   room.Sender != nil,
 			HasReceiver: room.Receiver != nil,
 			CreatedAt:   room.CreatedAt,

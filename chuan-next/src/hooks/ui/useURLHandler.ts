@@ -46,7 +46,6 @@ export const useURLHandler = <T = 'send' | 'receive'>({
     isConnected, 
     isConnecting, 
     isPeerConnected,
-    currentRoom,
     reset: resetWebRTCState 
   } = useWebRTCStore();
 

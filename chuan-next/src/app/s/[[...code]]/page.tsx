@@ -1,8 +1,11 @@
-"use client";
+import ShortCodeRedirectClient from './ShortCodeRedirectClient';
 
-import { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
-import { decodeShortCode } from '@/lib/short-code';
+// 静态导出要求：动态路由必须提供 generateStaticParams。
+// 对 optional catch-all 来说，返回空段即可生成 /s/ 入口页面，
+// 其余 /s/{shortCode} 由 Go 侧 SPA fallback 回退到该页面再由前端解析跳转。
+export function generateStaticParams() {
+  return [{ code: [] }];
+}
 
 /**
  * 短链接路由页面
@@ -13,36 +16,5 @@ import { decodeShortCode } from '@/lib/short-code';
  * - 开发模式下 Next.js 路由直接匹配 /s/xxx
  */
 export default function ShortCodeRedirect() {
-  const router = useRouter();
-
-  useEffect(() => {
-    // 从 pathname 提取短码（兼容 SSG SPA fallback 和 Next.js 路由两种模式）
-    const match = window.location.pathname.match(/^\/s\/([A-Za-z0-9]+)\/?$/);
-    if (!match) {
-      router.replace('/');
-      return;
-    }
-
-    const shortCode = match[1];
-    const decoded = decodeShortCode(shortCode);
-    if (decoded) {
-      const query = new URLSearchParams({
-        type: decoded.type,
-        mode: decoded.mode,
-        code: decoded.code,
-      });
-      router.replace(`/?${query.toString()}`);
-    } else {
-      router.replace('/');
-    }
-  }, [router]);
-
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-50 to-blue-50">
-      <div className="text-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500 mx-auto mb-4"></div>
-        <p className="text-slate-600">正在跳转...</p>
-      </div>
-    </div>
-  );
+  return <ShortCodeRedirectClient />;
 }

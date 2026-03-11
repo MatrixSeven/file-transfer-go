@@ -146,27 +146,6 @@ export default function Overview() {
         ))}
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200/60 p-6">
-        <h3 className="text-sm font-semibold text-slate-700 mb-4">
-          连接来源 IP 与地域
-        </h3>
-        {stats?.ip_regions?.length ? (
-          <div className="space-y-2">
-            {stats.ip_regions.map((row) => (
-              <div key={row.ip} className="flex items-center justify-between py-2 border-b border-slate-100 text-sm">
-                <div className="flex flex-col">
-                  <span className="font-mono text-slate-700">{row.ip}</span>
-                  <span className="text-xs text-slate-500">{row.region || '未知'}</span>
-                </div>
-                <span className="text-slate-600">{row.count} 次</span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="text-sm text-slate-400">暂无连接来源数据</div>
-        )}
-      </div>
-
       {/* 系统信息 */}
       <div className="bg-white rounded-xl border border-slate-200/60 p-6">
         <h3 className="text-sm font-semibold text-slate-700 mb-4">

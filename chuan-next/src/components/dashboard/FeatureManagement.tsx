@@ -15,13 +15,12 @@ import {
   Globe,
   Plus,
   Trash2,
-  FileSearch,
 } from "lucide-react";
 import { dashboardApi, Feature } from "@/lib/dashboard-api";
 import { useToast } from "@/components/ui/toast-simple";
 
 // === 子标签类型 ===
-type ConfigTab = "features" | "relay" | "ice" | "security" | "wechat" | "audit";
+type ConfigTab = "features" | "relay" | "ice" | "security" | "wechat";
 
 // === 图标/颜色映射 ===
 const featureIcons: Record<string, React.ReactNode> = {
@@ -182,7 +181,6 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
     { key: "relay", label: "中继设置", icon: <Wifi className="w-4 h-4" /> },
     { key: "ice", label: "ICE 服务器", icon: <Globe className="w-4 h-4" /> },
     { key: "security", label: "安全设置", icon: <Shield className="w-4 h-4" /> },
-    { key: "audit", label: "运行日志", icon: <FileSearch className="w-4 h-4" /> },
     { key: "wechat", label: "微信群配置", icon: <Users className="w-4 h-4" /> },
   ];
 
@@ -490,47 +488,6 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
         </div>
       )}
 
-      {/* 运行日志 */}
-      {tab === "audit" && (
-        <div className="space-y-4">
-          <p className="text-sm text-slate-500">
-            启用后将记录每次连接的 IP 地址、时间、使用功能等元数据
-          </p>
-
-          {/* 审计开关 */}
-          <div className="bg-white rounded-xl border border-slate-200/60 p-5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center text-blue-600">
-                  <FileSearch className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-800">
-                    运行日志
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    记录连接 IP、时间、功能类型、传输文件名和大小（不记录内容）
-                  </p>
-                </div>
-              </div>
-              <Toggle
-                checked={config.audit_enabled === "true"}
-                onChange={() => toggleConfig("audit_enabled")}
-              />
-            </div>
-            {config.audit_enabled === "true" && (
-              <div className="mt-3 ml-13 px-3 py-2 bg-blue-50 border border-blue-100 rounded-lg">
-                <p className="text-xs text-blue-700">
-                  运行日志已启用，每次 WebRTC/WS 中继连接将自动记录元数据。可在左侧「运行日志」页面查看。
-                </p>
-              </div>
-            )}
-          </div>
-
-          {/* 保存按钮 */}
-          <SaveButton saving={saving} dirty={configDirty} onSave={saveConfig} />
-        </div>
-      )}
     </div>
   );
 }

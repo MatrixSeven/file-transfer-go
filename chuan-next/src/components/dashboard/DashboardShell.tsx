@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
@@ -10,7 +11,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Menu,
-  FileSearch,
   KeyRound,
   ShieldCheck,
   X,
@@ -22,7 +22,7 @@ import {
 } from "@/lib/dashboard-api";
 import { useToast } from "@/components/ui/toast-simple";
 
-type NavItem = "overview" | "features" | "rooms" | "audit";
+type NavItem = "overview" | "features" | "rooms";
 
 const navItems: { key: NavItem; label: string; icon: React.ReactNode }[] = [
   {
@@ -40,11 +40,6 @@ const navItems: { key: NavItem; label: string; icon: React.ReactNode }[] = [
     label: "房间监控",
     icon: <Monitor className="w-5 h-5" />,
   },
-  {
-    key: "audit",
-    label: "运行日志",
-    icon: <FileSearch className="w-5 h-5" />,
-  },
 ];
 
 export default function DashboardShell({ children }: { children: React.ReactNode }) {
@@ -54,9 +49,9 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   const isLoginPage = pathname?.startsWith("/dashboard/login") ?? false;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const pathToNav = useCallback((path: string): NavItem => {
-      if (path.endsWith('/features')) return 'features';
-      if (path.endsWith('/rooms')) return 'rooms';
-      if (path.endsWith('/audit')) return 'audit';
+      const normalized = path.replace(/\/+$/, "");
+      if (normalized.endsWith('/features')) return 'features';
+      if (normalized.endsWith('/rooms')) return 'rooms';
       return 'overview';
     }, []);
 
@@ -100,6 +95,13 @@ export default function DashboardShell({ children }: { children: React.ReactNode
     }).catch(() => {
       router.replace("/dashboard/login");
     });
+  }, [isLoginPage, router]);
+
+  useEffect(() => {
+    if (isLoginPage) return;
+    router.prefetch("/dashboard/overview");
+    router.prefetch("/dashboard/features");
+    router.prefetch("/dashboard/rooms");
   }, [isLoginPage, router]);
 
   const handleLogout = useCallback(async () => {
@@ -216,10 +218,12 @@ export default function DashboardShell({ children }: { children: React.ReactNode
         {/* 导航 */}
         <nav className="flex-1 p-2 space-y-1 mt-2">
           {navItems.map((item) => (
-            <button
+            <Link
               key={item.key}
+              href={`/dashboard/${item.key}`}
+              prefetch
+              scroll={false}
               onClick={() => {
-                router.push(`/dashboard/${item.key}`);
                 setMobileMenuOpen(false);
               }}
               className={`
@@ -234,7 +238,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
             >
               {item.icon}
               {!sidebarCollapsed && <span>{item.label}</span>}
-            </button>
+            </Link>
           ))}
         </nav>
 
