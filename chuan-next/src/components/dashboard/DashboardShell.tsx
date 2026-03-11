@@ -51,6 +51,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   const router = useRouter();
   const pathname = usePathname();
   const { showToast } = useToast();
+  const isLoginPage = pathname?.startsWith("/dashboard/login") ?? false;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const pathToNav = useCallback((path: string): NavItem => {
       if (path.endsWith('/features')) return 'features';
@@ -75,6 +76,10 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   const [passwordError, setPasswordError] = useState("");
 
   useEffect(() => {
+    if (isLoginPage) {
+      return;
+    }
+
     if (!isAuthenticated()) {
       router.replace("/dashboard/login");
       return;
@@ -95,7 +100,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
     }).catch(() => {
       router.replace("/dashboard/login");
     });
-  }, [router]);
+  }, [isLoginPage, router]);
 
   const handleLogout = useCallback(async () => {
     await dashboardApi.logout();
@@ -163,6 +168,10 @@ export default function DashboardShell({ children }: { children: React.ReactNode
       setPasswordSubmitting(false);
     }
   }, [passwordForm, resetPasswordDialog, router, showToast]);
+
+  if (isLoginPage) {
+    return <>{children}</>;
+  }
 
   if (!authChecked) {
     return (
