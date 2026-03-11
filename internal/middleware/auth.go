@@ -57,3 +57,28 @@ func GetUserID(r *http.Request) int64 {
 	}
 	return 0
 }
+
+// DemoModeEnabled 全局演示模式标志
+var DemoModeEnabled bool
+
+// DemoGuard 演示模式中间件，拦截写操作
+func DemoGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if DemoModeEnabled && (r.Method == "PUT" || r.Method == "POST" || r.Method == "DELETE" || r.Method == "PATCH") {
+			// 允许登录和登出
+			if strings.HasSuffix(r.URL.Path, "/login") || strings.HasSuffix(r.URL.Path, "/logout") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"success":   false,
+				"message":   "当前为演示环境，不允许修改配置",
+				"demo_mode": true,
+			})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

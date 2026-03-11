@@ -1,6 +1,7 @@
 
 import { useRef, useCallback } from 'react';
 import { getWsUrl } from '@/lib/config';
+import { reportAudit } from '@/lib/audit-report';
 import { getIceServersConfig, fetchAndCacheIceServers } from '../settings/useIceServersConfig';
 import { WebRTCStateManager } from '../ui/webRTCStore';
 import { WebRTCDataChannelManager } from './useWebRTCDataChannelManager';
@@ -78,6 +79,20 @@ export function useWebRTCConnectionCore(
   const p2pFailureHandled = useRef<boolean>(false);
   // 全局保底超时：peer-joined 后 N 秒内 isPeerConnected 仍为 false 则降级
   const peerConnectedTimeout = useRef<NodeJS.Timeout | null>(null);
+  const p2pSuccessReported = useRef<boolean>(false);
+  const p2pFailedReported = useRef<boolean>(false);
+  const wsFallbackSuccessReported = useRef<boolean>(false);
+
+  const reportConnectionAudit = useCallback((action: string, featureType: string) => {
+    const room = currentRoom.current;
+    if (!room) return;
+    reportAudit({
+      room_code: room.code,
+      role: room.role,
+      feature_type: featureType,
+      action,
+    });
+  }, []);
 
   // 清理连接
   const cleanup = useCallback((shouldNotifyDisconnect: boolean = false) => {
@@ -143,6 +158,9 @@ export function useWebRTCConnectionCore(
     }
 
     currentRoom.current = null;
+    p2pSuccessReported.current = false;
+    p2pFailedReported.current = false;
+    wsFallbackSuccessReported.current = false;
     // 注意：不在此处重置 isUserDisconnecting，
     // 因为 ws.onclose 是异步触发的，需要保持标志直到 onclose 处理完毕
   }, [dataChannelManager]);
@@ -222,6 +240,10 @@ export function useWebRTCConnectionCore(
                   canRetry: false,
                   transportMode: 'relay',
                 });
+                if (!wsFallbackSuccessReported.current) {
+                  wsFallbackSuccessReported.current = true;
+                  reportConnectionAudit('ws_fallback_success', 'relay');
+                }
               }
               // peer_connected === false: 等待对方也连接到中继
               return;
@@ -239,6 +261,10 @@ export function useWebRTCConnectionCore(
                 canRetry: false,
                 transportMode: 'relay',
               });
+              if (!wsFallbackSuccessReported.current) {
+                wsFallbackSuccessReported.current = true;
+                reportConnectionAudit('ws_fallback_success', 'relay');
+              }
               return;
             }
 
@@ -312,7 +338,7 @@ export function useWebRTCConnectionCore(
         canRetry: true,
       });
     }
-  }, [stateManager, dataChannelManager]);
+  }, [stateManager, dataChannelManager, reportConnectionAudit]);
 
   // ===== 发起中继降级（通知对方 + 自己连接） =====
   const initiateRelayFallback = useCallback(() => {
@@ -383,6 +409,10 @@ export function useWebRTCConnectionCore(
 
     console.log('[ConnectionCore] 🔄 P2P 连接失败，通过信令通知对方切换中继...');
     relayRequestSent.current = true;
+    if (!p2pFailedReported.current) {
+      p2pFailedReported.current = true;
+      reportConnectionAudit('p2p_failed', 'webrtc');
+    }
 
     // 通过信令 WS 通知对方也连接到中继
     const ws = wsRef.current;
@@ -396,7 +426,7 @@ export function useWebRTCConnectionCore(
 
     // 自己也连接到中继
     connectToRelay();
-  }, [connectToRelay]);
+  }, [connectToRelay, reportConnectionAudit]);
 
   // 保持 ref 同步，避免闭包过时
   initiateRelayFallbackRef.current = initiateRelayFallback;
@@ -537,6 +567,10 @@ export function useWebRTCConnectionCore(
             canRetry: false,
             transportMode: 'p2p',
           });
+          if (!p2pSuccessReported.current) {
+            p2pSuccessReported.current = true;
+            reportConnectionAudit('p2p_success', 'webrtc');
+          }
           
           // 如果是重新连接，触发数据同步
           if (isReconnect) {

@@ -49,6 +49,10 @@ const nextConfig = {
           destination: `${goBackend}/api/security-config`,
         },
         {
+          source: '/api/audit/report',
+          destination: `${goBackend}/api/audit/report`,
+        },
+        {
           source: '/api/proxy/:path*',
           destination: `${goBackend}/api/:path*`,
         },

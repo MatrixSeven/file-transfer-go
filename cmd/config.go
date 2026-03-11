@@ -14,6 +14,7 @@ import (
 type Config struct {
 	Port        int
 	FrontendDir string
+	DemoMode    bool
 }
 
 // loadEnvFile 加载环境变量文件
@@ -64,6 +65,7 @@ func showHelp() {
 	fmt.Println("  环境变量:")
 	fmt.Println("    PORT=8080              - 服务器监听端口")
 	fmt.Println("    FRONTEND_DIR=/path     - 外部前端文件目录 (可选)")
+	fmt.Println("    DEMO_MODE=true         - 演示模式，管理后台只读 (可选)")
 	fmt.Println("  命令行参数:")
 	flag.PrintDefaults()
 	fmt.Println("")
@@ -104,6 +106,7 @@ func loadConfig() *Config {
 	config := &Config{
 		Port:        *port,
 		FrontendDir: os.Getenv("FRONTEND_DIR"),
+		DemoMode:    os.Getenv("DEMO_MODE") == "true",
 	}
 
 	return config

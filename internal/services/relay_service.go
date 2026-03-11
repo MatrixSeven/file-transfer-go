@@ -155,6 +155,12 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 
 	log.Printf("[Relay] 客户端加入中继房间: ID=%s, Role=%s, Room=%s, 对方是否在线=%v", client.ID, role, code, peerConnected)
 
+	// 运行日志记录
+	if database.IsAuditEnabled() {
+		clientIP := getClientIP(r)
+		go database.InsertAuditLog(code, clientIP, role, "relay", "", 0, "", "connect")
+	}
+
 	// 通知自己已就绪
 	conn.WriteJSON(map[string]interface{}{
 		"type":           "relay-ready",

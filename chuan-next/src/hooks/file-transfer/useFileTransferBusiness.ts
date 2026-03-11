@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import type { WebRTCConnection } from '../connection/types';
 import type { FileInfo } from '@/types';
+import { reportAudit } from '@/lib/audit-report';
 
 // 文件传输状态
 interface FileTransferState {
@@ -196,6 +197,20 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         if (fileInfo) {
           const finishReceive = (resultFile: File, streamed: boolean) => {
             console.log('文件接收完成:', fileInfo.metadata.name, streamed ? '(流式写入磁盘)' : '(内存模式)');
+
+            // 审计上报：文件接收完成
+            const room = connectionRef.current.currentRoom;
+            if (room) {
+              reportAudit({
+                room_code: room.code,
+                role: room.role,
+                feature_type: 'file_transfer',
+                file_name: fileInfo.metadata.name,
+                file_size: fileInfo.metadata.size,
+                file_type: fileInfo.metadata.type,
+                action: 'file_receive',
+              });
+            }
 
             setState(prev => ({
               ...prev,
@@ -565,6 +580,21 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       updateState({ isTransferring: false, progress: 100 });
       const totalTime = (Date.now() - status.speedWindowStart) / 1000 || 1;
       console.log(`文件发送完成: ${file.name}, 平均速度: ${(file.size / 1024 / totalTime).toFixed(0)} KB/s`);
+
+      // 审计上报：文件发送完成
+      const room = connectionRef.current.currentRoom;
+      if (room) {
+        reportAudit({
+          room_code: room.code,
+          role: room.role,
+          feature_type: 'file_transfer',
+          file_name: file.name,
+          file_size: file.size,
+          file_type: file.type,
+          action: 'file_send',
+        });
+      }
+
       transferStatus.current.delete(actualFileId);
       flowControl.current.delete(actualFileId);
 

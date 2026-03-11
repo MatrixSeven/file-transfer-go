@@ -2,8 +2,13 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"chuan/internal/database"
@@ -17,6 +22,8 @@ import (
 type DashboardHandler struct {
 	webrtcService *services.WebRTCService
 	startTime     time.Time
+	ipRegionCache map[string]string
+	ipRegionMu    sync.RWMutex
 }
 
 // NewDashboardHandler 创建管理后台处理器
@@ -24,6 +31,7 @@ func NewDashboardHandler(ws *services.WebRTCService) *DashboardHandler {
 	return &DashboardHandler{
 		webrtcService: ws,
 		startTime:     time.Now(),
+		ipRegionCache: make(map[string]string),
 	}
 }
 
@@ -117,6 +125,69 @@ func (dh *DashboardHandler) GetCurrentUser(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// ChangePassword 修改当前管理员密码
+func (dh *DashboardHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "请求格式错误",
+		})
+		return
+	}
+
+	req.CurrentPassword = strings.TrimSpace(req.CurrentPassword)
+	req.NewPassword = strings.TrimSpace(req.NewPassword)
+
+	if req.CurrentPassword == "" || req.NewPassword == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "当前密码和新密码不能为空",
+		})
+		return
+	}
+
+	if len(req.NewPassword) < 6 {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "新密码长度不能少于 6 位",
+		})
+		return
+	}
+
+	if req.CurrentPassword == req.NewPassword {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "新密码不能与当前密码相同",
+		})
+		return
+	}
+
+	userID := middleware.GetUserID(r)
+	if err := database.ChangeUserPassword(userID, req.CurrentPassword, req.NewPassword); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "当前密码错误或修改失败",
+		})
+		return
+	}
+
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"message": "密码修改成功，请重新登录",
+	})
+}
+
 // GetFeatures 获取所有功能设置
 func (dh *DashboardHandler) GetFeatures(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -184,13 +255,99 @@ func (dh *DashboardHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 
 	roomStats := dh.webrtcService.GetActiveRoomStats()
 	uptime := time.Since(dh.startTime)
+	qualityStats, _ := database.GetConnectionQualityStats()
+	topIPs, _ := database.GetTopClientIPs(8)
+
+	ipRegions := make([]map[string]interface{}, 0, len(topIPs))
+	for _, row := range topIPs {
+		ipRegions = append(ipRegions, map[string]interface{}{
+			"ip":     row.IP,
+			"count":  row.Count,
+			"region": dh.resolveIPRegion(row.IP),
+		})
+	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":        true,
-		"uptime":         uptime.String(),
-		"uptime_seconds": int(uptime.Seconds()),
-		"rooms":          roomStats,
+		"success":            true,
+		"uptime":             uptime.String(),
+		"uptime_seconds":     int(uptime.Seconds()),
+		"rooms":              roomStats,
+		"connection_quality": qualityStats,
+		"ip_regions":         ipRegions,
 	})
+}
+
+func (dh *DashboardHandler) resolveIPRegion(ip string) string {
+	if ip == "" {
+		return "未知"
+	}
+
+	dh.ipRegionMu.RLock()
+	if cached, ok := dh.ipRegionCache[ip]; ok {
+		dh.ipRegionMu.RUnlock()
+		return cached
+	}
+	dh.ipRegionMu.RUnlock()
+
+	parsed := net.ParseIP(ip)
+	region := "未知"
+	if parsed != nil {
+		if parsed.IsLoopback() {
+			region = "本机"
+		} else if parsed.IsPrivate() {
+			region = "内网"
+		} else {
+			region = dh.fetchIPRegionOnline(ip)
+		}
+	}
+
+	dh.ipRegionMu.Lock()
+	dh.ipRegionCache[ip] = region
+	dh.ipRegionMu.Unlock()
+	return region
+}
+
+func (dh *DashboardHandler) fetchIPRegionOnline(ip string) string {
+	client := &http.Client{Timeout: 1500 * time.Millisecond}
+	url := fmt.Sprintf("http://ip-api.com/json/%s?lang=zh-CN&fields=status,country,regionName,city", ip)
+	resp, err := client.Get(url)
+	if err != nil {
+		return "未知"
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "未知"
+	}
+
+	var data struct {
+		Status     string `json:"status"`
+		Country    string `json:"country"`
+		RegionName string `json:"regionName"`
+		City       string `json:"city"`
+	}
+	if err := json.Unmarshal(body, &data); err != nil {
+		return "未知"
+	}
+	if data.Status != "success" {
+		return "未知"
+	}
+
+	parts := make([]string, 0, 3)
+	if data.Country != "" {
+		parts = append(parts, data.Country)
+	}
+	if data.RegionName != "" {
+		parts = append(parts, data.RegionName)
+	}
+	if data.City != "" {
+		parts = append(parts, data.City)
+	}
+	if len(parts) == 0 {
+		return "未知"
+	}
+	return strings.Join(parts, " · ")
 }
 
 // GetActiveRooms 获取活跃房间列表
@@ -234,6 +391,69 @@ func (dh *DashboardHandler) GetPublicFeatures(w http.ResponseWriter, r *http.Req
 		"success":  true,
 		"features": result,
 		"config":   configMap,
+	})
+}
+
+// GetAuditLogs 获取运行日志列表
+func (dh *DashboardHandler) GetAuditLogs(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+
+	query := database.AuditLogQuery{
+		Page:      page,
+		PageSize:  pageSize,
+		RoomCode:  r.URL.Query().Get("room_code"),
+		Action:    r.URL.Query().Get("action"),
+		Feature:   r.URL.Query().Get("feature"),
+		ClientIP:  r.URL.Query().Get("client_ip"),
+		Keyword:   r.URL.Query().Get("keyword"),
+		StartTime: r.URL.Query().Get("start_time"),
+		EndTime:   r.URL.Query().Get("end_time"),
+	}
+
+	logs, total, err := database.GetAuditLogs(query)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "获取运行日志失败",
+		})
+		return
+	}
+
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":   true,
+		"logs":      logs,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+	})
+}
+
+// ClearAuditLogs 清空运行日志
+func (dh *DashboardHandler) ClearAuditLogs(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	if err := database.ClearAuditLogs(); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "清空运行日志失败",
+		})
+		return
+	}
+
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"message": "运行日志已清空",
 	})
 }
 

@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"chuan/internal/database"
+	authMw "chuan/internal/middleware"
 )
 
 func main() {
@@ -19,6 +20,12 @@ func main() {
 
 	// 记录配置信息
 	logConfig(config)
+
+	// 设置演示模式
+	authMw.DemoModeEnabled = config.DemoMode
+	if config.DemoMode {
+		log.Println("⚠️ 当前为演示环境，管理后台只读")
+	}
 
 	// 初始化数据库
 	if err := database.Init("data"); err != nil {

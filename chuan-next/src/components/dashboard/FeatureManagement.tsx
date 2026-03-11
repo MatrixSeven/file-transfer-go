@@ -15,11 +15,13 @@ import {
   Globe,
   Plus,
   Trash2,
+  FileSearch,
 } from "lucide-react";
 import { dashboardApi, Feature } from "@/lib/dashboard-api";
+import { useToast } from "@/components/ui/toast-simple";
 
 // === 子标签类型 ===
-type ConfigTab = "features" | "relay" | "ice" | "security" | "wechat";
+type ConfigTab = "features" | "relay" | "ice" | "security" | "wechat" | "audit";
 
 // === 图标/颜色映射 ===
 const featureIcons: Record<string, React.ReactNode> = {
@@ -31,7 +33,7 @@ const featureIcons: Record<string, React.ReactNode> = {
 
 const featureColors: Record<string, { bg: string; text: string }> = {
   file_transfer: { bg: "bg-blue-50", text: "text-blue-600" },
-  text_transfer: { bg: "bg-purple-50", text: "text-purple-600" },
+  text_transfer: { bg: "bg-teal-50", text: "text-teal-600" },
   desktop_share: { bg: "bg-green-50", text: "text-green-600" },
   voice_chat: { bg: "bg-orange-50", text: "text-orange-600" },
 };
@@ -51,7 +53,7 @@ function Toggle({
       onClick={onChange}
       disabled={disabled}
       className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors flex-shrink-0 ${
-        checked ? "bg-purple-600" : "bg-slate-300"
+        checked ? "bg-blue-600" : "bg-slate-300"
       } ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
     >
       <span
@@ -64,7 +66,8 @@ function Toggle({
 }
 
 // === 主组件 ===
-export default function FeatureManagement() {
+export default function FeatureManagement({ demoMode = false }: { demoMode?: boolean }) {
+  const { showToast } = useToast();
   const [tab, setTab] = useState<ConfigTab>("features");
   const [features, setFeatures] = useState<Feature[]>([]);
   const [config, setConfig] = useState<Record<string, string>>({});
@@ -97,6 +100,7 @@ export default function FeatureManagement() {
   }, [fetchAll]);
 
   const toggleFeature = async (key: string, currentEnabled: boolean) => {
+    if (demoMode) { showToast("当前为演示环境，不允许修改配置", "info"); return; }
     setUpdating(key);
     try {
       const res = await dashboardApi.updateFeature(key, !currentEnabled);
@@ -106,9 +110,15 @@ export default function FeatureManagement() {
             f.key === key ? { ...f, enabled: !currentEnabled } : f
           )
         );
+      } else {
+        showToast(res.message || "修改失败", "error");
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      if (error instanceof Error) {
+        showToast(error.message, "error");
+      } else {
+        showToast("修改失败", "error");
+      }
     } finally {
       setUpdating(null);
     }
@@ -125,14 +135,22 @@ export default function FeatureManagement() {
   };
 
   const saveConfig = async () => {
+    if (demoMode) { showToast("当前为演示环境，不允许修改配置", "info"); return; }
     setSaving(true);
     try {
       const res = await dashboardApi.updateSiteConfig(config);
       if (res.success) {
         setConfigDirty(false);
+        showToast("配置保存成功", "success");
+      } else {
+        showToast(res.message || "保存失败", "error");
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      if (error instanceof Error) {
+        showToast(error.message, "error");
+      } else {
+        showToast("保存失败", "error");
+      }
     } finally {
       setSaving(false);
     }
@@ -164,6 +182,7 @@ export default function FeatureManagement() {
     { key: "relay", label: "中继设置", icon: <Wifi className="w-4 h-4" /> },
     { key: "ice", label: "ICE 服务器", icon: <Globe className="w-4 h-4" /> },
     { key: "security", label: "安全设置", icon: <Shield className="w-4 h-4" /> },
+    { key: "audit", label: "运行日志", icon: <FileSearch className="w-4 h-4" /> },
     { key: "wechat", label: "微信群配置", icon: <Users className="w-4 h-4" /> },
   ];
 
@@ -171,18 +190,18 @@ export default function FeatureManagement() {
     <div className="space-y-4">
       {/* 子标签导航 */}
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1 bg-slate-100 rounded-lg p-1">
+        <div className="flex items-center gap-1 bg-slate-100/80 rounded-xl p-1 border border-slate-200/50">
           {tabs.map((t) => (
             <button
               key={t.key}
               onClick={() => setTab(t.key)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
+              className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg transition-all duration-200 ${
                 tab === t.key
-                  ? "bg-white text-slate-800 shadow-sm"
-                  : "text-slate-500 hover:text-slate-700"
+                  ? "bg-white text-slate-800 shadow-sm ring-1 ring-slate-200/50"
+                  : "text-slate-500 hover:text-slate-700 hover:bg-white/50"
               }`}
             >
-              {t.icon}
+              <span className={tab === t.key ? "text-blue-600" : ""}>{t.icon}</span>
               {t.label}
             </button>
           ))}
@@ -353,7 +372,7 @@ export default function FeatureManagement() {
                   updateConfig("relay_max_file_size", e.target.value)
                 }
                 disabled={config.relay_enabled !== "true"}
-                className="w-32 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-32 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               />
               <span className="text-sm text-slate-500">MB</span>
             </div>
@@ -470,6 +489,48 @@ export default function FeatureManagement() {
           <SaveButton saving={saving} dirty={configDirty} onSave={saveConfig} />
         </div>
       )}
+
+      {/* 运行日志 */}
+      {tab === "audit" && (
+        <div className="space-y-4">
+          <p className="text-sm text-slate-500">
+            启用后将记录每次连接的 IP 地址、时间、使用功能等元数据
+          </p>
+
+          {/* 审计开关 */}
+          <div className="bg-white rounded-xl border border-slate-200/60 p-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center text-blue-600">
+                  <FileSearch className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-800">
+                    运行日志
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    记录连接 IP、时间、功能类型、传输文件名和大小（不记录内容）
+                  </p>
+                </div>
+              </div>
+              <Toggle
+                checked={config.audit_enabled === "true"}
+                onChange={() => toggleConfig("audit_enabled")}
+              />
+            </div>
+            {config.audit_enabled === "true" && (
+              <div className="mt-3 ml-13 px-3 py-2 bg-blue-50 border border-blue-100 rounded-lg">
+                <p className="text-xs text-blue-700">
+                  运行日志已启用，每次 WebRTC/WS 中继连接将自动记录元数据。可在左侧「运行日志」页面查看。
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* 保存按钮 */}
+          <SaveButton saving={saving} dirty={configDirty} onSave={saveConfig} />
+        </div>
+      )}
     </div>
   );
 }
@@ -500,7 +561,7 @@ function ConfigInput({
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           rows={3}
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400 transition-all resize-none"
+          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all resize-none"
         />
       ) : (
         <input
@@ -508,7 +569,7 @@ function ConfigInput({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400 transition-all"
+          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all"
         />
       )}
     </div>
@@ -531,7 +592,7 @@ function SaveButton({
         disabled={saving || !dirty}
         className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg transition-all ${
           dirty
-            ? "bg-purple-600 text-white hover:bg-purple-700 shadow-sm"
+            ? "bg-blue-600 text-white hover:bg-blue-700 shadow-sm"
             : "bg-slate-100 text-slate-400 cursor-not-allowed"
         } ${saving ? "opacity-50 cursor-not-allowed" : ""}`}
       >
@@ -663,7 +724,7 @@ function IceServersPanel({
           <select
             value={newType}
             onChange={(e) => setNewType(e.target.value as "stun" | "turn")}
-            className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400"
+            className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
           >
             <option value="stun">STUN</option>
             <option value="turn">TURN</option>
@@ -673,7 +734,7 @@ function IceServersPanel({
             value={newUrl}
             onChange={(e) => setNewUrl(e.target.value)}
             placeholder={newType === "stun" ? "stun:stun.example.com:3478" : "turn:turn.example.com:3478"}
-            className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400 font-mono"
+            className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 font-mono"
           />
         </div>
         {newType === "turn" && (
@@ -683,7 +744,7 @@ function IceServersPanel({
               value={newUsername}
               onChange={(e) => setNewUsername(e.target.value)}
               placeholder="用户名"
-              className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400"
+              className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
             />
             <input
               type="password"
@@ -691,7 +752,7 @@ function IceServersPanel({
               onChange={(e) => setNewCredential(e.target.value)}
               placeholder="密码"
               autoComplete="off"
-              className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400"
+              className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
             />
           </div>
         )}
@@ -747,6 +808,12 @@ function SecurityPanel({
       <p className="text-sm text-slate-500">
         管理房间创建的安全策略，启用后用户需要输入密码才能创建传输房间
       </p>
+
+      <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+        <p className="text-sm text-amber-700">
+          🔐 建议 NAS / 家庭网络等自用场景开启密码验证，避免公网暴露后被未授权创建房间或占用带宽。
+        </p>
+      </div>
 
       {/* 总开关 */}
       <div className="bg-white rounded-xl border border-slate-200/60 p-5">
@@ -804,7 +871,7 @@ function SecurityPanel({
           placeholder="留空则不限制"
           disabled={!enabled}
           autoComplete="off"
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
         />
       </div>
 
@@ -829,7 +896,7 @@ function SecurityPanel({
             key: "security_password_text_transfer",
             label: "文本传输",
             icon: <MessageSquare className="w-4 h-4" />,
-            color: "bg-purple-50 text-purple-600",
+            color: "bg-teal-50 text-teal-600",
           },
           {
             key: "security_password_desktop_share",
@@ -859,7 +926,7 @@ function SecurityPanel({
               placeholder="留空则使用全局密码"
               disabled={!enabled}
               autoComplete="off"
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             />
           </div>
         ))}

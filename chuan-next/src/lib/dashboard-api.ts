@@ -79,6 +79,10 @@ interface ApiResponse {
   message?: string;
 }
 
+interface DemoModeResponse {
+  demo_mode: boolean;
+}
+
 interface LoginResponse extends ApiResponse {
   token?: string;
   username?: string;
@@ -106,10 +110,51 @@ interface StatsResponse extends ApiResponse {
   uptime: string;
   uptime_seconds: number;
   rooms: { total: number; active: number };
+  connection_quality: {
+    p2p_success: number;
+    p2p_failed: number;
+    ws_fallback_success: number;
+    p2p_success_rate: number;
+  };
+  ip_regions: Array<{
+    ip: string;
+    count: number;
+    region: string;
+  }>;
 }
 
 interface RoomsResponse extends ApiResponse {
   rooms: RoomInfo[];
+}
+
+export interface AuditLog {
+  id: number;
+  room_code: string;
+  client_ip: string;
+  role: string;
+  feature_type: string;
+  file_name?: string;
+  file_size?: number;
+  file_type?: string;
+  action: string;
+  created_at: string;
+}
+
+interface AuditLogsResponse extends ApiResponse {
+  logs: AuditLog[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface AuditLogsQuery {
+  room_code?: string;
+  action?: string;
+  feature?: string;
+  client_ip?: string;
+  keyword?: string;
+  start_time?: string;
+  end_time?: string;
 }
 
 // === API 方法 ===
@@ -137,6 +182,15 @@ export const dashboardApi = {
 
   getMe: () => apiRequest<UserResponse>('/api/dashboard/me'),
 
+  changePassword: (currentPassword: string, newPassword: string) =>
+    apiRequest<ApiResponse>('/api/dashboard/change-password', {
+      method: 'POST',
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }),
+    }),
+
   getFeatures: () => apiRequest<FeaturesResponse>('/api/dashboard/features'),
 
   updateFeature: (key: string, enabled: boolean) =>
@@ -156,6 +210,25 @@ export const dashboardApi = {
   getStats: () => apiRequest<StatsResponse>('/api/dashboard/stats'),
 
   getActiveRooms: () => apiRequest<RoomsResponse>('/api/dashboard/rooms'),
+
+  getAuditLogs: (page = 1, pageSize = 20, query: AuditLogsQuery = {}) => {
+    const params = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+    });
+    Object.entries(query).forEach(([key, value]) => {
+      if (value && String(value).trim()) {
+        params.set(key, String(value).trim());
+      }
+    });
+    return apiRequest<AuditLogsResponse>(`/api/dashboard/audit-logs?${params.toString()}`);
+  },
+
+  clearAuditLogs: () =>
+    apiRequest<ApiResponse>('/api/dashboard/audit-logs', { method: 'DELETE' }),
+
+  getDemoMode: () =>
+    apiRequest<DemoModeResponse>('/api/demo-mode'),
 };
 
 // === 工具方法 ===

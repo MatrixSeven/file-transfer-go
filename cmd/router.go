@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"chuan/internal/handlers"
@@ -72,12 +73,23 @@ func setupAPIRoutes(r *chi.Mux, h *handlers.Handler) {
 
 	// 安全配置（公共接口，仅返回是否需要密码）
 	r.Get("/api/security-config", h.GetSecurityConfigHandler)
+
+	// 审计上报（公共接口，前端上报传输元数据）
+	r.Post("/api/audit/report", h.ReportAuditHandler)
 }
 
 // setupDashboardRoutes 设置管理后台路由
 func setupDashboardRoutes(r *chi.Mux, dh *handlers.DashboardHandler) {
 	// 公共接口：获取功能开关状态（无需认证）
 	r.Get("/api/features", dh.GetPublicFeatures)
+
+	// 演示模式状态接口（公开）
+	r.Get("/api/demo-mode", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"demo_mode": authMw.DemoModeEnabled,
+		})
+	})
 
 	r.Route("/api/dashboard", func(r chi.Router) {
 		// 登录接口（无需认证）
@@ -86,14 +98,18 @@ func setupDashboardRoutes(r *chi.Mux, dh *handlers.DashboardHandler) {
 		// 需要认证的接口
 		r.Group(func(r chi.Router) {
 			r.Use(authMw.AuthMiddleware)
+			r.Use(authMw.DemoGuard)
 			r.Post("/logout", dh.Logout)
 			r.Get("/me", dh.GetCurrentUser)
+			r.Post("/change-password", dh.ChangePassword)
 			r.Get("/features", dh.GetFeatures)
 			r.Put("/features/{key}", dh.UpdateFeature)
 			r.Get("/config", dh.GetSiteConfig)
 			r.Put("/config", dh.UpdateSiteConfig)
 			r.Get("/stats", dh.GetStats)
 			r.Get("/rooms", dh.GetActiveRooms)
+			r.Get("/audit-logs", dh.GetAuditLogs)
+			r.Delete("/audit-logs", dh.ClearAuditLogs)
 		})
 	})
 }

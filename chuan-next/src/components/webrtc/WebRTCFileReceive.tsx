@@ -36,15 +36,14 @@ const formatSpeed = (bytesPerSecond: number): string => {
 
 const formatETA = (seconds: number): string => {
   if (seconds <= 0 || !isFinite(seconds)) return '--';
-  if (seconds < 60) return `${Math.ceil(seconds)}秒`;
-  if (seconds < 3600) {
-    const m = Math.floor(seconds / 60);
-    const s = Math.ceil(seconds % 60);
-    return `${m}分${s > 0 ? s + '秒' : ''}`;
+  const total = Math.max(0, Math.ceil(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
-  const h = Math.floor(seconds / 3600);
-  const m = Math.ceil((seconds % 3600) / 60);
-  return `${h}时${m > 0 ? m + '分' : ''}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 };
 
 interface WebRTCFileReceiveProps {
@@ -269,18 +268,12 @@ export function WebRTCFileReceive({
                   </div>
                   
                   {(isDownloading || isCompleted) && currentProgress > 0 && (
-                    <div className="mt-3 space-y-2">
-                      <div className="flex justify-between items-center text-sm text-slate-600">
+                    <div className="mt-3 space-y-1.5">
+                      <div className="flex justify-between items-center text-[11px] sm:text-xs text-slate-600">
                         <span>{hasDownloadedFile ? '传输完成' : '正在传输...'}</span>
-                        <div className="flex items-center space-x-3">
-                          {isDownloading && currentSpeed != null && currentSpeed > 0 && (
-                            <span className="text-xs text-blue-600 font-medium">{formatSpeed(currentSpeed)}</span>
-                          )}
-                          {isDownloading && currentEta != null && currentEta > 0 && (
-                            <span className="text-xs text-slate-500">剩余 {formatETA(currentEta)}</span>
-                          )}
-                          <span className="font-medium">{currentProgress.toFixed(1)}%</span>
-                        </div>
+                        <span className="inline-flex items-center justify-center tabular-nums font-mono text-[11px] sm:text-xs font-semibold text-slate-700 bg-slate-100 rounded-md px-2 py-0.5 min-w-[56px]">
+                          {currentProgress.toFixed(1)}%
+                        </span>
                       </div>
                       <div className="w-full bg-slate-200 rounded-full h-2">
                         <div 
@@ -292,6 +285,20 @@ export function WebRTCFileReceive({
                           style={{ width: `${currentProgress}%` }}
                         ></div>
                       </div>
+                      {isDownloading && (
+                        <div className="flex items-center gap-2 tabular-nums font-mono text-[11px] sm:text-xs">
+                          {currentSpeed != null && currentSpeed > 0 && (
+                            <span className="inline-flex items-center bg-blue-50 text-blue-600 px-2 py-0.5 rounded-md min-w-[78px] justify-center">
+                              {formatSpeed(currentSpeed)}
+                            </span>
+                          )}
+                          {currentEta != null && currentEta > 0 && (
+                            <span className="inline-flex items-center bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md min-w-[70px] justify-center">
+                              {formatETA(currentEta)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

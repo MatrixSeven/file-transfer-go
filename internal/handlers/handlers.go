@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"path/filepath"
+	"strings"
 
 	"chuan/internal/database"
 	"chuan/internal/services"
@@ -235,4 +237,108 @@ func (h *Handler) GetRoomStatusHandler(w http.ResponseWriter, r *http.Request) {
 	// 获取房间状态
 	status := h.webrtcService.GetRoomStatus(code)
 	json.NewEncoder(w).Encode(status)
+}
+
+// ReportAuditHandler 公共接口：前端上报传输审计元数据（无需认证）
+func (h *Handler) ReportAuditHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "message": "方法不允许"})
+		return
+	}
+
+	if !database.IsAuditEnabled() {
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
+		return
+	}
+
+	var req struct {
+		RoomCode    string `json:"room_code"`
+		Role        string `json:"role"`
+		FeatureType string `json:"feature_type"`
+		FileName    string `json:"file_name"`
+		FileSize    int64  `json:"file_size"`
+		FileType    string `json:"file_type"`
+		Action      string `json:"action"`
+	}
+
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "message": "请求格式错误"})
+		return
+	}
+
+	// 基本校验
+	if req.RoomCode == "" || req.Action == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "message": "参数不完整"})
+		return
+	}
+
+	// 验证 action 白名单
+	allowedActions := map[string]bool{
+		"file_send": true, "file_receive": true,
+		"text_send": true, "text_receive": true,
+		"desktop_share_start": true,
+		"p2p_success": true, "p2p_failed": true,
+		"ws_fallback_success": true,
+	}
+	if !allowedActions[req.Action] {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "message": "不允许的操作类型"})
+		return
+	}
+
+	if req.Role != "sender" && req.Role != "receiver" {
+		req.Role = "unknown"
+	}
+
+	if req.FeatureType == "" {
+		switch {
+		case req.Action == "desktop_share_start":
+			req.FeatureType = "desktop_share"
+		case req.Action == "connect":
+			req.FeatureType = "webrtc"
+		case strings.HasPrefix(req.Action, "file_"):
+			req.FeatureType = "file_transfer"
+		case strings.HasPrefix(req.Action, "text_"):
+			req.FeatureType = "text_transfer"
+		default:
+			req.FeatureType = "webrtc"
+		}
+	}
+
+	if req.FileType == "" && req.FileName != "" {
+		req.FileType = strings.TrimPrefix(filepath.Ext(req.FileName), ".")
+	}
+
+	// 提取客户端 IP
+	clientIP := extractClientIP(r)
+
+	go database.InsertAuditLog(
+		req.RoomCode, clientIP, req.Role, req.FeatureType,
+		req.FileName, req.FileSize, req.FileType, req.Action,
+	)
+
+	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
+}
+
+// extractClientIP 从请求中提取客户端真实 IP
+func extractClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.SplitN(xff, ",", 2)
+		if ip := strings.TrimSpace(parts[0]); ip != "" {
+			return ip
+		}
+	}
+	if xri := r.Header.Get("X-Real-IP"); xri != "" {
+		return xri
+	}
+	host := r.RemoteAddr
+	if idx := strings.LastIndex(host, ":"); idx != -1 {
+		return host[:idx]
+	}
+	return host
 }

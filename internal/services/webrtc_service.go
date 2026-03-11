@@ -5,8 +5,11 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+
+	"chuan/internal/database"
 
 	"github.com/gorilla/websocket"
 )
@@ -57,6 +60,24 @@ type WebRTCMessage struct {
 }
 
 // HandleWebSocket 处理WebRTC信令WebSocket连接
+// getClientIP 获取客户端真实 IP
+func getClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.SplitN(xff, ",", 2)
+		if ip := strings.TrimSpace(parts[0]); ip != "" {
+			return ip
+		}
+	}
+	if xri := r.Header.Get("X-Real-IP"); xri != "" {
+		return xri
+	}
+	host := r.RemoteAddr
+	if idx := strings.LastIndex(host, ":"); idx != -1 {
+		return host[:idx]
+	}
+	return host
+}
+
 func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	log.Printf("收到WebRTC WebSocket连接请求: %s", r.URL.String())
 
@@ -70,6 +91,8 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 	// 获取房间码和角色
 	code := r.URL.Query().Get("code")
 	role := r.URL.Query().Get("role")
+	channel := r.URL.Query().Get("channel")
+	clientIP := getClientIP(r)
 
 	log.Printf("WebRTC连接参数: code=%s, role=%s", code, role)
 
@@ -134,6 +157,25 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 	// 添加客户端到房间
 	ws.addClientToRoom(code, client)
 	log.Printf("WebRTC %s连接到房间: %s (客户端ID: %s)", role, code, clientID)
+
+	// 运行日志记录
+	if database.IsAuditEnabled() {
+		featureType := channel
+		switch featureType {
+		case "file-transfer", "file_transfer":
+			featureType = "file_transfer"
+		case "text-transfer", "text_transfer":
+			featureType = "text_transfer"
+		case "desktop-share", "desktop_share":
+			featureType = "desktop_share"
+		case "", "shared":
+			featureType = "webrtc"
+		}
+		if featureType == "" {
+			featureType = "webrtc"
+		}
+		go database.InsertAuditLog(code, clientIP, role, featureType, "", 0, "", "connect")
+	}
 
 	// 连接关闭时清理
 	defer func() {

@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -85,6 +86,20 @@ func createTables() error {
 			description TEXT DEFAULT '',
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		)`,
+		`CREATE TABLE IF NOT EXISTS audit_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			room_code TEXT NOT NULL,
+			client_ip TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL DEFAULT '',
+			feature_type TEXT NOT NULL DEFAULT '',
+			file_name TEXT DEFAULT '',
+			file_size INTEGER DEFAULT 0,
+			file_type TEXT DEFAULT '',
+			action TEXT NOT NULL DEFAULT 'connect',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_logs_room_code ON audit_logs(room_code)`,
 	}
 
 	for _, q := range queries {
@@ -92,6 +107,7 @@ func createTables() error {
 			return err
 		}
 	}
+
 	return nil
 }
 
@@ -148,6 +164,8 @@ func seedDefaultData() {
 		{"wechat_qr_url", "https://cdn-img.luxika.cc//i/2025/09/04/68b8f0d135edc.png", "微信群二维码图片 URL"},
 		{"wechat_title", "加入微信交流群", "微信群标题"},
 		{"wechat_subtitle", "佬们有意见/建议/bug反馈或者奇思妙想想来交流，可以扫码加入", "微信群副标题"},
+		// 审计设置
+		{"audit_enabled", "false", "是否启用运行日志记录"},
 	}
 
 	for _, c := range configs {
@@ -219,6 +237,42 @@ func GetUserByID(id int64) (string, error) {
 	var username string
 	err := DB.QueryRow("SELECT username FROM users WHERE id = ?", id).Scan(&username)
 	return username, err
+}
+
+// ChangeUserPassword 修改用户密码，并清理该用户的所有会话
+func ChangeUserPassword(userID int64, currentPassword, newPassword string) error {
+	var storedHash string
+	if err := DB.QueryRow("SELECT password FROM users WHERE id = ?", userID).Scan(&storedHash); err != nil {
+		return err
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(currentPassword)); err != nil {
+		return err
+	}
+
+	newHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+
+	tx, err := DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(
+		"UPDATE users SET password = ?, updated_at = ? WHERE id = ?",
+		string(newHash), time.Now(), userID,
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec("DELETE FROM sessions WHERE user_id = ?", userID); err != nil {
+		return err
+	}
+
+	return tx.Commit()
 }
 
 // === 功能管理 ===
@@ -361,4 +415,192 @@ func BatchUpdateSiteConfig(configs map[string]string) error {
 	}
 
 	return tx.Commit()
+}
+
+// === 运行日志 ===
+
+// AuditLog 运行日志记录
+type AuditLog struct {
+	ID          int64  `json:"id"`
+	RoomCode    string `json:"room_code"`
+	ClientIP    string `json:"client_ip"`
+	Role        string `json:"role"`
+	FeatureType string `json:"feature_type"`
+	FileName    string `json:"file_name,omitempty"`
+	FileSize    int64  `json:"file_size,omitempty"`
+	FileType    string `json:"file_type,omitempty"`
+	Action      string `json:"action"`
+	CreatedAt   string `json:"created_at"`
+}
+
+type AuditLogQuery struct {
+	Page      int
+	PageSize  int
+	RoomCode  string
+	Action    string
+	Feature   string
+	ClientIP  string
+	Keyword   string
+	StartTime string
+	EndTime   string
+}
+
+type ConnectionQualityStats struct {
+	P2PSuccess        int `json:"p2p_success"`
+	P2PFailed         int `json:"p2p_failed"`
+	WSFallbackSuccess int `json:"ws_fallback_success"`
+	P2PSuccessRate    int `json:"p2p_success_rate"`
+}
+
+type IPCountStat struct {
+	IP    string `json:"ip"`
+	Count int    `json:"count"`
+}
+
+// IsAuditEnabled 检查审计功能是否启用
+func IsAuditEnabled() bool {
+	val, err := GetSiteConfig("audit_enabled")
+	if err != nil {
+		return false
+	}
+	return val == "true"
+}
+
+// InsertAuditLog 插入运行日志
+func InsertAuditLog(roomCode, clientIP, role, featureType, fileName string, fileSize int64, fileType, action string) error {
+	_, err := DB.Exec(
+		`INSERT INTO audit_logs (room_code, client_ip, role, feature_type, file_name, file_size, file_type, action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		roomCode, clientIP, role, featureType, fileName, fileSize, fileType, action, time.Now(),
+	)
+	return err
+}
+
+// GetAuditLogs 分页查询运行日志
+func GetAuditLogs(q AuditLogQuery) ([]AuditLog, int, error) {
+	if q.Page < 1 {
+		q.Page = 1
+	}
+	if q.PageSize < 1 || q.PageSize > 100 {
+		q.PageSize = 20
+	}
+
+	whereParts := make([]string, 0, 8)
+	args := make([]interface{}, 0, 12)
+
+	if v := strings.TrimSpace(q.RoomCode); v != "" {
+		whereParts = append(whereParts, "room_code = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(q.Action); v != "" {
+		whereParts = append(whereParts, "action = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(q.Feature); v != "" {
+		whereParts = append(whereParts, "feature_type = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(q.ClientIP); v != "" {
+		whereParts = append(whereParts, "client_ip LIKE ?")
+		args = append(args, "%"+v+"%")
+	}
+	if v := strings.TrimSpace(q.Keyword); v != "" {
+		whereParts = append(whereParts, "(file_name LIKE ? OR room_code LIKE ?)")
+		args = append(args, "%"+v+"%", "%"+v+"%")
+	}
+	if v := strings.TrimSpace(q.StartTime); v != "" {
+		whereParts = append(whereParts, "created_at >= ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(q.EndTime); v != "" {
+		whereParts = append(whereParts, "created_at <= ?")
+		args = append(args, v)
+	}
+
+	whereSQL := ""
+	if len(whereParts) > 0 {
+		whereSQL = " WHERE " + strings.Join(whereParts, " AND ")
+	}
+
+	countSQL := "SELECT COUNT(*) FROM audit_logs" + whereSQL
+	var total int
+	if err := DB.QueryRow(countSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	offset := (q.Page - 1) * q.PageSize
+	querySQL := `SELECT id, room_code, client_ip, role, feature_type, file_name, file_size, file_type, action, created_at
+		FROM audit_logs` + whereSQL + ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
+	queryArgs := append(args, q.PageSize, offset)
+
+	rows, err := DB.Query(querySQL, queryArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	var logs []AuditLog
+	for rows.Next() {
+		var l AuditLog
+		if err := rows.Scan(&l.ID, &l.RoomCode, &l.ClientIP, &l.Role, &l.FeatureType, &l.FileName, &l.FileSize, &l.FileType, &l.Action, &l.CreatedAt); err != nil {
+			continue
+		}
+		logs = append(logs, l)
+	}
+	return logs, total, nil
+}
+
+// ClearAuditLogs 清空运行日志
+func ClearAuditLogs() error {
+	_, err := DB.Exec("DELETE FROM audit_logs")
+	return err
+}
+
+func GetConnectionQualityStats() (ConnectionQualityStats, error) {
+	stats := ConnectionQualityStats{}
+
+	if err := DB.QueryRow("SELECT COUNT(*) FROM audit_logs WHERE action = ?", "p2p_success").Scan(&stats.P2PSuccess); err != nil {
+		return stats, err
+	}
+	if err := DB.QueryRow("SELECT COUNT(*) FROM audit_logs WHERE action = ?", "p2p_failed").Scan(&stats.P2PFailed); err != nil {
+		return stats, err
+	}
+	if err := DB.QueryRow("SELECT COUNT(*) FROM audit_logs WHERE action = ?", "ws_fallback_success").Scan(&stats.WSFallbackSuccess); err != nil {
+		return stats, err
+	}
+
+	total := stats.P2PSuccess + stats.P2PFailed
+	if total > 0 {
+		stats.P2PSuccessRate = int(float64(stats.P2PSuccess) / float64(total) * 100)
+	}
+
+	return stats, nil
+}
+
+func GetTopClientIPs(limit int) ([]IPCountStat, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+
+	rows, err := DB.Query(`
+		SELECT client_ip, COUNT(*) as cnt
+		FROM audit_logs
+		WHERE client_ip != ''
+		GROUP BY client_ip
+		ORDER BY cnt DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make([]IPCountStat, 0, limit)
+	for rows.Next() {
+		var row IPCountStat
+		if err := rows.Scan(&row.IP, &row.Count); err != nil {
+			continue
+		}
+		result = append(result, row)
+	}
+	return result, nil
 }

@@ -8,6 +8,13 @@ interface Stats {
   uptime: string;
   uptime_seconds: number;
   rooms: { total: number; active: number };
+  connection_quality: {
+    p2p_success: number;
+    p2p_failed: number;
+    ws_fallback_success: number;
+    p2p_success_rate: number;
+  };
+  ip_regions: Array<{ ip: string; count: number; region: string }>;
 }
 
 export default function Overview() {
@@ -71,9 +78,9 @@ export default function Overview() {
       label: "总房间数",
       value: stats?.rooms.total ?? 0,
       icon: <Server className="w-5 h-5" />,
-      color: "from-purple-500 to-indigo-500",
-      bgColor: "bg-purple-50",
-      textColor: "text-purple-600",
+      color: "from-blue-500 to-cyan-500",
+      bgColor: "bg-blue-50",
+      textColor: "text-blue-600",
     },
     {
       label: "活跃房间",
@@ -92,12 +99,30 @@ export default function Overview() {
       bgColor: "bg-orange-50",
       textColor: "text-orange-600",
     },
+    {
+      label: "P2P 成功率",
+      value: stats ? `${stats.connection_quality?.p2p_success_rate ?? 0}%` : "0%",
+      subtext: `成功 ${stats?.connection_quality?.p2p_success ?? 0} / 失败 ${stats?.connection_quality?.p2p_failed ?? 0}`,
+      icon: <Activity className="w-5 h-5" />,
+      color: "from-indigo-500 to-blue-500",
+      bgColor: "bg-indigo-50",
+      textColor: "text-indigo-600",
+    },
+    {
+      label: "WS 降级成功",
+      value: stats?.connection_quality?.ws_fallback_success ?? 0,
+      subtext: "P2P 失败后的可用性保障",
+      icon: <Server className="w-5 h-5" />,
+      color: "from-amber-500 to-orange-500",
+      bgColor: "bg-amber-50",
+      textColor: "text-amber-600",
+    },
   ];
 
   return (
     <div className="space-y-6">
       {/* 统计卡片 */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {cards.map((card) => (
           <div
             key={card.label}
@@ -119,6 +144,27 @@ export default function Overview() {
             )}
           </div>
         ))}
+      </div>
+
+      <div className="bg-white rounded-xl border border-slate-200/60 p-6">
+        <h3 className="text-sm font-semibold text-slate-700 mb-4">
+          连接来源 IP 与地域
+        </h3>
+        {stats?.ip_regions?.length ? (
+          <div className="space-y-2">
+            {stats.ip_regions.map((row) => (
+              <div key={row.ip} className="flex items-center justify-between py-2 border-b border-slate-100 text-sm">
+                <div className="flex flex-col">
+                  <span className="font-mono text-slate-700">{row.ip}</span>
+                  <span className="text-xs text-slate-500">{row.region || '未知'}</span>
+                </div>
+                <span className="text-slate-600">{row.count} 次</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="text-sm text-slate-400">暂无连接来源数据</div>
+        )}
       </div>
 
       {/* 系统信息 */}

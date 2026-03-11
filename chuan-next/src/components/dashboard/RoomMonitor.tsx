@@ -95,7 +95,7 @@ export default function RoomMonitor() {
             >
               {/* 房间号 */}
               <div className="flex items-center gap-2">
-                <Radio className="w-4 h-4 text-purple-500" />
+                <Radio className="w-4 h-4 text-blue-500" />
                 <span className="font-mono text-sm font-medium text-slate-800">
                   {room.code}
                 </span>

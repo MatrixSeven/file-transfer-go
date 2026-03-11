@@ -20,6 +20,10 @@ const nextConfig: NextConfig = {
         source: '/api/security-config',
         destination: 'http://localhost:8080/api/security-config',
       },
+      {
+        source: '/api/audit/report',
+        destination: 'http://localhost:8080/api/audit/report',
+      },
     ];
   },
 };
