@@ -47,6 +47,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   const pathname = usePathname();
   const { showToast } = useToast();
   const isLoginPage = pathname?.startsWith("/dashboard/login") ?? false;
+  const [mounted, setMounted] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const pathToNav = useCallback((path: string): NavItem => {
       const normalized = path.replace(/\/+$/, "");
@@ -58,8 +59,11 @@ export default function DashboardShell({ children }: { children: React.ReactNode
     const activeNav = pathToNav(pathname || '/dashboard/overview');
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [username, setUsername] = useState("");
-  const [authChecked, setAuthChecked] = useState(false);
+  const [username, setUsername] = useState(() => getUsername());
+  const [authChecked, setAuthChecked] = useState(() => {
+    if (isLoginPage) return true;
+    return isAuthenticated();
+  });
   const [demoMode, setDemoMode] = useState(false);
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
   const [passwordSubmitting, setPasswordSubmitting] = useState(false);
@@ -71,15 +75,29 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   const [passwordError, setPasswordError] = useState("");
 
   useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!mounted) {
+      return;
+    }
+
     if (isLoginPage) {
+      setAuthChecked(true);
       return;
     }
 
     if (!isAuthenticated()) {
+      setAuthChecked(false);
       router.replace("/dashboard/login");
       return;
     }
+
+    // 有 token 时先渲染，后台再校验，避免 SSG 跳转时闪“验证登录状态”。
+    setAuthChecked(true);
     setUsername(getUsername());
+
     // 验证 token 有效性 + 获取演示模式状态
     Promise.all([
       dashboardApi.getMe(),
@@ -87,22 +105,23 @@ export default function DashboardShell({ children }: { children: React.ReactNode
     ]).then(([meRes, demoRes]) => {
       if (meRes.success) {
         setUsername(meRes.username);
-        setAuthChecked(true);
         setDemoMode(demoRes.demo_mode);
       } else {
+        setAuthChecked(false);
         router.replace("/dashboard/login");
       }
     }).catch(() => {
+      setAuthChecked(false);
       router.replace("/dashboard/login");
     });
-  }, [isLoginPage, router]);
+  }, [isLoginPage, mounted, router]);
 
   useEffect(() => {
-    if (isLoginPage) return;
-    router.prefetch("/dashboard/overview");
-    router.prefetch("/dashboard/features");
-    router.prefetch("/dashboard/rooms");
-  }, [isLoginPage, router]);
+    if (!mounted || isLoginPage) return;
+    router.prefetch("/dashboard/overview/");
+    router.prefetch("/dashboard/features/");
+    router.prefetch("/dashboard/rooms/");
+  }, [isLoginPage, mounted, router]);
 
   const handleLogout = useCallback(async () => {
     await dashboardApi.logout();
@@ -171,6 +190,10 @@ export default function DashboardShell({ children }: { children: React.ReactNode
     }
   }, [passwordForm, resetPasswordDialog, router, showToast]);
 
+  if (!mounted) {
+    return null;
+  }
+
   if (isLoginPage) {
     return <>{children}</>;
   }
@@ -220,7 +243,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
           {navItems.map((item) => (
             <Link
               key={item.key}
-              href={`/dashboard/${item.key}`}
+              href={`/dashboard/${item.key}/`}
               prefetch
               scroll={false}
               onClick={() => {
