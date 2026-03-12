@@ -25,20 +25,20 @@ import {
 } from "@/lib/dashboard-api";
 
 const featureLabels: Record<string, { label: string; icon: React.ReactNode; color: string }> = {
-  webrtc: { label: "WebRTC", icon: <Globe className="w-3.5 h-3.5" />, color: "bg-blue-50 text-blue-600" },
-  relay: { label: "WS 中继", icon: <Wifi className="w-3.5 h-3.5" />, color: "bg-amber-50 text-amber-600" },
-  file_transfer: { label: "文件传输", icon: <Upload className="w-3.5 h-3.5" />, color: "bg-cyan-50 text-cyan-600" },
-  text_transfer: { label: "文本传输", icon: <MessageSquare className="w-3.5 h-3.5" />, color: "bg-teal-50 text-teal-600" },
-  desktop_share: { label: "桌面共享", icon: <Monitor className="w-3.5 h-3.5" />, color: "bg-green-50 text-green-600" },
+  webrtc: { label: "WebRTC", icon: <Globe className="w-3.5 h-3.5" />, color: "bg-slate-100 text-slate-700" },
+  relay: { label: "WS 中继", icon: <Wifi className="w-3.5 h-3.5" />, color: "bg-blue-50 text-blue-700" },
+  file_transfer: { label: "文件传输", icon: <Upload className="w-3.5 h-3.5" />, color: "bg-blue-50 text-blue-700" },
+  text_transfer: { label: "文本传输", icon: <MessageSquare className="w-3.5 h-3.5" />, color: "bg-slate-100 text-slate-700" },
+  desktop_share: { label: "桌面共享", icon: <Monitor className="w-3.5 h-3.5" />, color: "bg-blue-50 text-blue-700" },
 };
 
 const actionLabels: Record<string, { label: string; icon: React.ReactNode; color: string }> = {
-  connect: { label: "连接", icon: <Link className="w-3 h-3" />, color: "text-slate-500 bg-slate-50" },
-  file_send: { label: "发送文件", icon: <ArrowUpCircle className="w-3 h-3" />, color: "text-blue-600 bg-blue-50" },
-  file_receive: { label: "接收文件", icon: <ArrowDownCircle className="w-3 h-3" />, color: "text-green-600 bg-green-50" },
-  text_send: { label: "发送文本", icon: <ArrowUpCircle className="w-3 h-3" />, color: "text-teal-600 bg-teal-50" },
-  text_receive: { label: "接收文本", icon: <ArrowDownCircle className="w-3 h-3" />, color: "text-emerald-600 bg-emerald-50" },
-  desktop_share_start: { label: "桌面共享", icon: <Monitor className="w-3 h-3" />, color: "text-violet-600 bg-violet-50" },
+  connect: { label: "连接", icon: <Link className="w-3 h-3" />, color: "text-blue-700 bg-blue-50" },
+  file_send: { label: "发送文件", icon: <ArrowUpCircle className="w-3 h-3" />, color: "text-blue-700 bg-blue-50" },
+  file_receive: { label: "接收文件", icon: <ArrowDownCircle className="w-3 h-3" />, color: "text-blue-700 bg-blue-50" },
+  text_send: { label: "发送文本", icon: <ArrowUpCircle className="w-3 h-3" />, color: "text-slate-700 bg-slate-100" },
+  text_receive: { label: "接收文本", icon: <ArrowDownCircle className="w-3 h-3" />, color: "text-slate-700 bg-slate-100" },
+  desktop_share_start: { label: "桌面共享", icon: <Monitor className="w-3 h-3" />, color: "text-blue-700 bg-blue-50" },
 };
 
 const roleLabels: Record<string, string> = {
@@ -132,10 +132,10 @@ export default function AuditLog() {
         {[...Array(5)].map((_, i) => (
           <div
             key={i}
-            className="bg-white rounded-xl border border-slate-200/60 p-4 animate-pulse"
+            className="rounded-lg bg-gray-50 p-4 animate-pulse"
           >
-            <div className="h-4 bg-slate-200 rounded w-48 mb-2" />
-            <div className="h-3 bg-slate-200 rounded w-64" />
+            <div className="h-3 bg-gray-200 rounded w-48 mb-2" />
+            <div className="h-3 bg-gray-200 rounded w-64" />
           </div>
         ))}
       </div>
@@ -144,10 +144,14 @@ export default function AuditLog() {
 
   return (
     <div className="flex min-h-0 flex-col space-y-4">
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h3 className="text-sm font-semibold text-slate-800">运行日志</h3>
+        <p className="mt-0.5 text-xs text-slate-500">审计连接、传输与会话行为，支持按房间、IP、功能类型快速筛选定位。</p>
+      </div>
       {/* 头部 */}
-      <div className="bg-white rounded-xl border border-slate-200/70 p-4 shadow-sm">
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
         <div className="flex items-center justify-between gap-3 mb-3">
-          <div className="flex items-center gap-2 text-slate-700">
+          <div className="flex items-center gap-2 text-gray-700">
             <Filter className="w-4 h-4" />
             <span className="text-sm font-medium">查询筛选</span>
           </div>
@@ -161,30 +165,30 @@ export default function AuditLog() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
           <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               placeholder="文件名/房间号"
               value={filters.keyword || ""}
               onChange={(e) => updateFilter("keyword", e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
             />
           </div>
           <input
             placeholder="房间号"
             value={filters.room_code || ""}
             onChange={(e) => updateFilter("room_code", e.target.value)}
-            className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-200"
+            className="w-full px-3 py-2 text-sm rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
           />
           <input
             placeholder="IP"
             value={filters.client_ip || ""}
             onChange={(e) => updateFilter("client_ip", e.target.value)}
-            className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-200"
+            className="w-full px-3 py-2 text-sm rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
           />
           <select
             value={filters.feature || ""}
             onChange={(e) => updateFilter("feature", e.target.value)}
-            className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-200"
+            className="w-full px-3 py-2 text-sm rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
           >
             <option value="">全部功能</option>
             <option value="webrtc">WebRTC</option>
@@ -196,7 +200,7 @@ export default function AuditLog() {
           <select
             value={filters.action || ""}
             onChange={(e) => updateFilter("action", e.target.value)}
-            className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-200"
+            className="w-full px-3 py-2 text-sm rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
           >
             <option value="">全部操作</option>
             <option value="connect">连接</option>
@@ -218,7 +222,7 @@ export default function AuditLog() {
             <button
               onClick={handleClear}
               disabled={clearing}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-red-500 hover:text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-600 hover:text-red-700 bg-gray-50 border border-red-200 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
               清空
@@ -226,7 +230,7 @@ export default function AuditLog() {
           )}
           <button
             onClick={fetchLogs}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-500 hover:text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-600 hover:text-gray-900 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             刷新
@@ -236,9 +240,9 @@ export default function AuditLog() {
 
       {/* 日志列表 */}
       {logs.length > 0 ? (
-        <div className="min-h-0 bg-white rounded-xl border border-slate-200/70 overflow-hidden shadow-sm">
+        <div className="min-h-0 rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-sm">
           {/* 表头 */}
-          <div className="grid grid-cols-[140px_100px_80px_100px_100px_1fr_130px] gap-3 px-5 py-3 bg-slate-50 border-b border-slate-200/60 text-xs font-medium text-slate-500 uppercase tracking-wider">
+          <div className="grid grid-cols-[140px_100px_80px_100px_100px_1fr_130px] gap-3 px-5 py-3 bg-slate-50 border-b border-slate-200/60 text-xs font-semibold text-slate-500 uppercase tracking-wider">
             <div>时间</div>
             <div>房间号</div>
             <div>角色</div>
@@ -254,17 +258,17 @@ export default function AuditLog() {
             const ft = featureLabels[log.feature_type] || {
               label: log.feature_type,
               icon: <Globe className="w-3.5 h-3.5" />,
-              color: "bg-slate-50 text-slate-600",
+              color: "bg-gray-100 text-gray-600",
             };
             const act = actionLabels[log.action] || {
               label: log.action,
               icon: <Link className="w-3 h-3" />,
-              color: "text-slate-500 bg-slate-50",
+              color: "text-gray-500 bg-gray-100",
             };
             return (
               <div
                 key={log.id}
-                className="grid grid-cols-[140px_100px_80px_100px_100px_1fr_130px] gap-3 px-5 py-3 border-b border-slate-100 last:border-0 hover:bg-slate-50/50 transition-colors text-sm"
+                className="grid grid-cols-[140px_100px_80px_100px_100px_1fr_130px] gap-3 px-5 py-3 border-b border-slate-100 last:border-0 hover:bg-slate-50/70 transition-colors text-sm"
               >
                 {/* 时间 */}
                 <div className="text-slate-600 tabular-nums">
@@ -281,8 +285,8 @@ export default function AuditLog() {
                   <span
                     className={`inline-flex items-center px-2 py-0.5 text-xs rounded-full ${
                       log.role === "sender"
-                        ? "bg-blue-50 text-blue-600"
-                        : "bg-green-50 text-green-600"
+                        ? "bg-blue-50 text-blue-700"
+                        : "bg-fuchsia-50 text-fuchsia-700"
                     }`}
                   >
                     {roleLabels[log.role] || log.role}
@@ -345,10 +349,10 @@ export default function AuditLog() {
           </div>
         </div>
       ) : (
-        <div className="bg-white rounded-xl border border-slate-200/60 p-12 text-center">
-          <FileText className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-          <p className="text-sm text-slate-400">暂无运行日志</p>
-          <p className="text-xs text-slate-300 mt-1">
+        <div className="rounded-2xl border border-dashed border-blue-200 bg-white p-12 text-center">
+          <FileText className="w-10 h-10 text-gray-300 mx-auto mb-3" />
+          <p className="text-sm text-gray-400">暂无运行日志</p>
+          <p className="text-xs text-gray-300 mt-1">
             在功能管理中启用审计功能后，连接和文件传输记录将展示在这里
           </p>
         </div>

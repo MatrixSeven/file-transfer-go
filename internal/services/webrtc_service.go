@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -33,6 +34,14 @@ type WebRTCClient struct {
 	Role       string // "sender" or "receiver"
 	Connection *websocket.Conn
 	Room       string
+	IP         string
+}
+
+type NetworkHint struct {
+	SameLAN      bool   `json:"same_lan"`
+	LocalOnlyCap bool   `json:"local_only_cap"`
+	ClientIPType string `json:"client_ip_type"`
+	PeerIPType   string `json:"peer_ip_type"`
 }
 
 func NewWebRTCService() *WebRTCService {
@@ -76,6 +85,67 @@ func getClientIP(r *http.Request) string {
 		return host[:idx]
 	}
 	return host
+}
+
+func classifyIP(ipStr string) string {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return "unknown"
+	}
+	if ip.IsLoopback() {
+		return "loopback"
+	}
+	if ip.IsPrivate() {
+		return "private"
+	}
+	if ip.IsGlobalUnicast() {
+		return "public"
+	}
+	return "other"
+}
+
+func sameLANHint(a, b string) bool {
+	aIP := net.ParseIP(strings.TrimSpace(a))
+	bIP := net.ParseIP(strings.TrimSpace(b))
+	if aIP == nil || bIP == nil {
+		return false
+	}
+
+	// 仅在双方均为私网地址时判断同网段
+	if !aIP.IsPrivate() || !bIP.IsPrivate() {
+		return false
+	}
+
+	if a4 := aIP.To4(); a4 != nil {
+		b4 := bIP.To4()
+		if b4 == nil {
+			return false
+		}
+		// /24 粗粒度判断，避免误判为公网优先
+		return a4[0] == b4[0] && a4[1] == b4[1] && a4[2] == b4[2]
+	}
+
+	// IPv6 私网场景：使用 /64 前缀近似
+	for i := 0; i < 8; i++ {
+		if aIP[i] != bIP[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func buildNetworkHint(clientIP, peerIP string) NetworkHint {
+	clientType := classifyIP(clientIP)
+	peerType := classifyIP(peerIP)
+	sameLAN := sameLANHint(clientIP, peerIP)
+	localOnlyCap := clientType == "private" && peerType == "private"
+
+	return NetworkHint{
+		SameLAN:      sameLAN,
+		LocalOnlyCap: localOnlyCap,
+		ClientIPType: clientType,
+		PeerIPType:   peerType,
+	}
 }
 
 func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +220,7 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 		Role:       role,
 		Connection: conn,
 		Room:       code,
+		IP:         clientIP,
 	}
 
 	log.Printf("WebRTC客户端已创建: ID=%s, Role=%s, Room=%s", clientID, role, code)
@@ -219,11 +290,13 @@ func (ws *WebRTCService) addClientToRoom(code string, client *WebRTCClient) {
 		// 如果发送方连接，检查是否有接收方在等待，通知接收方
 		if room.Receiver != nil {
 			log.Printf("通知接收方：发送方已连接")
+			hint := buildNetworkHint(room.Receiver.IP, client.IP)
 			peerJoinedMsg := &WebRTCMessage{
 				Type: "peer-joined",
 				From: client.ID,
 				Payload: map[string]interface{}{
 					"role": "sender",
+					"network_hint": hint,
 				},
 			}
 			room.Receiver.Connection.WriteJSON(peerJoinedMsg)
@@ -233,11 +306,13 @@ func (ws *WebRTCService) addClientToRoom(code string, client *WebRTCClient) {
 		// 如果接收方连接，通知发送方可以开始建立P2P连接
 		if room.Sender != nil {
 			log.Printf("通知发送方：接收方已连接，可以开始建立P2P连接")
+			hint := buildNetworkHint(room.Sender.IP, client.IP)
 			peerJoinedMsg := &WebRTCMessage{
 				Type: "peer-joined",
 				From: client.ID,
 				Payload: map[string]interface{}{
 					"role": "receiver",
+					"network_hint": hint,
 				},
 			}
 			room.Sender.Connection.WriteJSON(peerJoinedMsg)

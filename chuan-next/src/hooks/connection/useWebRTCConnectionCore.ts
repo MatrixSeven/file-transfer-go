@@ -82,6 +82,30 @@ export function useWebRTCConnectionCore(
   const p2pSuccessReported = useRef<boolean>(false);
   const p2pFailedReported = useRef<boolean>(false);
   const wsFallbackSuccessReported = useRef<boolean>(false);
+  const preferLanRef = useRef<boolean>(false);
+  const delayedRemoteCandidatesRef = useRef<RTCIceCandidate[]>([]);
+  const delayedCandidateTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const extractCandidateType = useCallback((candidate: RTCIceCandidate): 'host' | 'srflx' | 'prflx' | 'relay' | 'unknown' => {
+    const raw = candidate.candidate || '';
+    const m = raw.match(/ typ (host|srflx|prflx|relay)(?:\s|$)/i);
+    if (!m) return 'unknown';
+    return m[1].toLowerCase() as 'host' | 'srflx' | 'prflx' | 'relay';
+  }, []);
+
+  const flushDelayedCandidates = useCallback((ws: WebSocket) => {
+    const queued = delayedRemoteCandidatesRef.current;
+    if (!queued.length) return;
+    if (ws.readyState !== WebSocket.OPEN) return;
+    console.log(`[ConnectionCore] 📤 发送延迟候选数量: ${queued.length}`);
+    for (const c of queued) {
+      ws.send(JSON.stringify({
+        type: 'ice-candidate',
+        payload: c,
+      }));
+    }
+    delayedRemoteCandidatesRef.current = [];
+  }, []);
 
   const reportConnectionAudit = useCallback((action: string, featureType: string) => {
     const room = currentRoom.current;
@@ -117,6 +141,13 @@ export function useWebRTCConnectionCore(
       clearTimeout(peerConnectedTimeout.current);
       peerConnectedTimeout.current = null;
     }
+
+    if (delayedCandidateTimerRef.current) {
+      clearTimeout(delayedCandidateTimerRef.current);
+      delayedCandidateTimerRef.current = null;
+    }
+    delayedRemoteCandidatesRef.current = [];
+    preferLanRef.current = false;
 
     // 先清除降级回调，防止后续 PC.close() 触发旧 DataChannel 的 onclose 误触发降级
     dataChannelManager.setFallbackCallback(null);
@@ -469,13 +500,22 @@ export function useWebRTCConnectionCore(
     // PeerConnection 事件处理
     pc.onicecandidate = (event) => {
       if (event.candidate && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({
-          type: 'ice-candidate',
-          payload: event.candidate
-        }));
-        console.log('[ConnectionCore] 📤 发送 ICE 候选:', event.candidate.candidate.substring(0, 50) + '...');
+        const candidateType = extractCandidateType(event.candidate);
+        const shouldDelayRemoteCandidate = preferLanRef.current && candidateType !== 'host';
+
+        if (shouldDelayRemoteCandidate) {
+          delayedRemoteCandidatesRef.current.push(event.candidate);
+          console.log(`[ConnectionCore] ⏸️ 延迟发送 ${candidateType} 候选，优先尝试局域网 host`);
+        } else {
+          ws.send(JSON.stringify({
+            type: 'ice-candidate',
+            payload: event.candidate
+          }));
+          console.log(`[ConnectionCore] 📤 发送 ${candidateType} ICE 候选:`, event.candidate.candidate.substring(0, 50) + '...');
+        }
       } else if (!event.candidate) {
         console.log('[ConnectionCore] 🏁 ICE 收集完成');
+        flushDelayedCandidates(ws);
       }
     };
 
@@ -497,6 +537,7 @@ export function useWebRTCConnectionCore(
             clearTimeout(iceDisconnectedTimeout.current);
             iceDisconnectedTimeout.current = null;
           }
+          flushDelayedCandidates(ws);
           break;
         case 'failed':
           console.error('[ConnectionCore] ❌ ICE连接失败，启动中继降级');
@@ -696,6 +737,30 @@ export function useWebRTCConnectionCore(
               console.log('[ConnectionCore] 👥 对方已加入房间，角色:', message.payload?.role);
               // 对方（重新）加入，重置断开标志，确保新连接生命周期正常
               isUserDisconnecting.current = false;
+
+              const networkHint = message.payload?.network_hint;
+              preferLanRef.current = Boolean(networkHint?.same_lan || networkHint?.local_only_cap);
+              if (preferLanRef.current) {
+                console.log('[ConnectionCore] 🏠 检测到同局域网/私网能力，优先尝试 host 候选');
+                delayedRemoteCandidatesRef.current = [];
+                if (delayedCandidateTimerRef.current) {
+                  clearTimeout(delayedCandidateTimerRef.current);
+                }
+                delayedCandidateTimerRef.current = setTimeout(() => {
+                  const w = wsRef.current;
+                  if (w && w.readyState === WebSocket.OPEN) {
+                    console.log('[ConnectionCore] ⏰ 局域网优先窗口结束，释放非 host 候选');
+                    flushDelayedCandidates(w);
+                  }
+                }, 1200);
+              } else {
+                preferLanRef.current = false;
+                delayedRemoteCandidatesRef.current = [];
+                if (delayedCandidateTimerRef.current) {
+                  clearTimeout(delayedCandidateTimerRef.current);
+                  delayedCandidateTimerRef.current = null;
+                }
+              }
 
               if (role === 'sender' && message.payload?.role === 'receiver') {
                 console.log('[ConnectionCore] 🚀 接收方已连接，发送方开始建立P2P连接');
@@ -1033,7 +1098,7 @@ export function useWebRTCConnectionCore(
         canRetry: true
       });
     }
-  }, [stateManager, cleanup, createPeerConnection, connectToRelay]);
+  }, [stateManager, cleanup, createPeerConnection, connectToRelay, flushDelayedCandidates]);
 
   // 断开连接
   const disconnect = useCallback((shouldNotifyDisconnect: boolean = false) => {

@@ -6,7 +6,7 @@ export default function DashboardLayout({
   children: React.ReactNode;
 }) {
   return (
-    <div className="h-screen overflow-hidden bg-gradient-to-br from-slate-50 to-blue-50">
+    <div className="h-screen overflow-hidden bg-white">
       <DashboardShell>{children}</DashboardShell>
     </div>
   );

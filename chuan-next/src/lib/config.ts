@@ -26,19 +26,31 @@ const getCurrentBaseUrl = () => {
 
 // 动态获取 WebSocket URL - 总是在客户端运行时计算
 const getCurrentWsUrl = () => {
-    // return `ws://${window.location.hostname}:8080`;
   if (typeof window !== 'undefined') {
-    // 检查是否是 Next.js 开发服务器（端口 3000 或 3001）
-    const isNextDevServer = window.location.hostname === 'localhost' && 
-                           (window.location.port === '3000' || window.location.port === '3001');
-    
-    if (isNextDevServer) {
-      // 开发模式：通过 Next.js 开发服务器访问，连接到后端 WebSocket
-      return 'ws://localhost:8080';
-    }
-    
-    // 生产模式或通过 Go 服务器访问：使用当前域名和端口
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const { hostname, port } = window.location;
+
+    // 优先使用后端地址环境变量（可覆盖开发和生产）
+    const backendUrl = getEnv('NEXT_PUBLIC_BACKEND_URL') || getEnv('GO_BACKEND_URL');
+    if (backendUrl) {
+      try {
+        const backend = new URL(backendUrl);
+        const backendWsProtocol = backend.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${backendWsProtocol}//${backend.host}`;
+      } catch {
+        // ignore invalid backend url and continue with runtime inference
+      }
+    }
+
+    // 开发模式判定：只要页面跑在 Next.js 常用开发端口上，就认为是 dev frontend
+    // 注意：这里不限定 hostname，支持局域网 IP（如 192.168.x.x:3000）
+    const isNextDevServer = port === '3000' || port === '3001';
+    if (isNextDevServer) {
+      // 开发模式默认后端端口 8080，沿用当前 hostname，避免 localhost 造成跨设备失败
+      return `${protocol}//${hostname}:8080`;
+    }
+
+    // 生产模式或通过 Go 服务器访问：使用当前域名和端口同源
     return `${protocol}//${window.location.host}`;
   }
   // 服务器端返回空字符串，强制在客户端计算

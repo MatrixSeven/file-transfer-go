@@ -134,7 +134,7 @@ export default function LoginForm() {
                   登录中...
                 </span>
               ) : (
-                "登 录"
+                "登录"
               )}
             </button>
           </form>

@@ -13,16 +13,14 @@ import (
 
 // 前端文件嵌入 - 这个路径会在构建脚本中被替换
 //
-//go:embed frontend/*
+//go:embed all:frontend
 var FrontendFiles embed.FS
 
 // hasFrontendFiles 检查是否有前端文件
 func hasFrontendFiles() bool {
-	entries, err := FrontendFiles.ReadDir("frontend")
-	if err != nil {
-		return false
-	}
-	return len(entries) > 0
+	// 以 index.html 是否存在作为前端是否可用的判定，避免仅有目录或占位文件时误判
+	_, err := FrontendFiles.Open("frontend/index.html")
+	return err == nil
 }
 
 // CreateFrontendHandler 创建前端文件处理器
@@ -62,15 +60,84 @@ func (h *placeholderHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 20px; background: #f5f5f5; }
-        .container { max-width: 800px; margin: 0 auto; background: white; padding: 40px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
-        h1 { color: #333; margin-bottom: 20px; }
-        .status { padding: 15px; background: #fff3cd; border: 1px solid #ffeaa7; border-radius: 4px; margin: 20px 0; }
-        .commands { background: #f8f9fa; padding: 15px; border-radius: 4px; margin: 20px 0; }
-        pre { margin: 0; overflow-x: auto; }
-        .api-list { margin: 20px 0; }
-        .api-item { margin: 10px 0; padding: 10px; background: #e3f2fd; border-radius: 4px; }
-        .env-config { background: #e8f5e8; padding: 15px; border-radius: 4px; margin: 20px 0; }
+		:root {
+			--bg-1: #f3f8ff;
+			--bg-2: #fff7fb;
+			--text: #22324a;
+			--muted: #4f5f7a;
+			--card: rgba(255,255,255,0.9);
+			--primary: #5b8cff;
+			--accent: #ff6ea9;
+			--ok-bg: #e9fff3;
+			--warn-bg: #fff7de;
+			--api-bg: #edf3ff;
+		}
+		* { box-sizing: border-box; }
+		body {
+			font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+			margin: 0;
+			padding: 24px;
+			color: var(--text);
+			background:
+				radial-gradient(circle at 10% 10%, rgba(91,140,255,0.20), transparent 38%),
+				radial-gradient(circle at 90% 0%, rgba(255,110,169,0.20), transparent 32%),
+				linear-gradient(135deg, var(--bg-1), var(--bg-2));
+		}
+		.container {
+			max-width: 860px;
+			margin: 0 auto;
+			background: var(--card);
+			backdrop-filter: blur(6px);
+			padding: 36px;
+			border-radius: 18px;
+			border: 1px solid rgba(91,140,255,0.18);
+			box-shadow: 0 10px 28px rgba(46,73,138,0.16);
+		}
+		h1 {
+			margin: 0 0 18px;
+			font-size: 30px;
+			background: linear-gradient(90deg, var(--primary), var(--accent));
+			-webkit-background-clip: text;
+			background-clip: text;
+			color: transparent;
+		}
+		h2 {
+			margin-top: 24px;
+			color: #2f3f63;
+		}
+		.status, .commands, .env-config, .api-item {
+			border-radius: 12px;
+			border: 1px solid rgba(91,140,255,0.16);
+		}
+		.status {
+			padding: 14px 16px;
+			background: var(--warn-bg);
+			margin: 18px 0;
+			color: #7b5b1d;
+		}
+		.commands {
+			background: #f7faff;
+			padding: 16px;
+			margin: 18px 0;
+		}
+		pre {
+			margin: 0;
+			overflow-x: auto;
+			color: #30425f;
+			line-height: 1.5;
+		}
+		.api-list { margin: 18px 0; }
+		.api-item {
+			margin: 10px 0;
+			padding: 12px;
+			background: var(--api-bg);
+		}
+		.env-config {
+			background: var(--ok-bg);
+			padding: 14px 16px;
+			margin: 18px 0;
+		}
+		p { color: var(--muted); }
     </style>
 </head>
 <body>
@@ -81,7 +148,7 @@ func (h *placeholderHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
             ⚠️ 前端界面未构建，当前显示的是后端 API 服务。
         </div>
         
-        <h2>� 环境变量配置</h2>
+		<h2>⚙️ 环境变量配置</h2>
         <div class="env-config">
             <strong>FRONTEND_DIR</strong> - 指定外部前端文件目录<br>
             <strong>PORT</strong> - 自定义服务端口 (默认: 8080)<br><br>
@@ -91,7 +158,7 @@ export PORT=3000
 ./file-transfer-server</pre>
         </div>
         
-        <h2>�📋 可用的 API 接口</h2>
+		<h2>📋 可用的 API 接口</h2>
         <div class="api-list">
             <div class="api-item"><strong>POST</strong> /api/create-room - 创建WebRTC房间</div>
             <div class="api-item"><strong>GET</strong> /api/room-info - 获取房间信息</div>

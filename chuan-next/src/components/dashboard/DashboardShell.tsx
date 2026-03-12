@@ -207,11 +207,11 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   }
 
   return (
-    <div className="flex h-full min-h-0 overflow-hidden">
+    <div className="flex h-full min-h-0 overflow-hidden bg-transparent text-slate-800">
       {/* 移动端遮罩 */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 bg-black/30 z-30 lg:hidden"
+          className="fixed inset-0 bg-slate-950/35 z-30 lg:hidden"
           onClick={() => setMobileMenuOpen(false)}
         />
       )}
@@ -227,14 +227,12 @@ export default function DashboardShell({ children }: { children: React.ReactNode
         `}
       >
         {/* Logo */}
-        <div className="flex items-center gap-3 px-4 h-16 border-b border-white/10 flex-shrink-0">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-cyan-600 flex items-center justify-center flex-shrink-0">
+        <div className="flex items-center gap-3 px-4 h-16 border-b border-white/20 flex-shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-white/20 backdrop-blur-sm flex items-center justify-center flex-shrink-0">
             <span className="text-sm font-bold">传</span>
           </div>
           {!sidebarCollapsed && (
-            <span className="font-semibold text-sm whitespace-nowrap">
-              文件快传 管理
-            </span>
+            <span className="font-semibold text-sm whitespace-nowrap">文件快传 管理</span>
           )}
         </div>
 
@@ -250,7 +248,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
                 setMobileMenuOpen(false);
               }}
               className={`
-                w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-all
+                w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all
                 ${
                   activeNav === item.key
                     ? "bg-white/15 text-white font-medium"
@@ -266,15 +264,15 @@ export default function DashboardShell({ children }: { children: React.ReactNode
         </nav>
 
         {/* 底部：用户信息和折叠按钮 */}
-        <div className="border-t border-white/10 p-2 space-y-1">
+        <div className="border-t border-white/20 p-2 space-y-1">
           {/* 用户 */}
           <div
             className={`flex items-center gap-3 px-3 py-2 text-sm text-slate-300 ${
               sidebarCollapsed ? "justify-center" : ""
             }`}
           >
-            <div className="w-7 h-7 rounded-full bg-blue-500/30 flex items-center justify-center flex-shrink-0">
-              <span className="text-xs font-medium text-blue-200">
+            <div className="w-7 h-7 rounded-full bg-white/25 flex items-center justify-center flex-shrink-0">
+              <span className="text-xs font-medium text-white">
                 {username.charAt(0).toUpperCase()}
               </span>
             </div>
@@ -285,7 +283,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
 
           <button
             onClick={() => setPasswordDialogOpen(true)}
-            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-slate-300 hover:text-blue-100 hover:bg-white/5 transition-all"
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-slate-300 hover:text-blue-100 hover:bg-white/5 transition-all"
             title="修改密码"
           >
             <KeyRound className="w-5 h-5" />
@@ -295,7 +293,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
           {/* 退出登录 */}
           <button
             onClick={handleLogout}
-            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-slate-400 hover:text-red-300 hover:bg-white/5 transition-all"
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-slate-400 hover:text-red-300 hover:bg-white/5 transition-all"
             title="退出登录"
           >
             <LogOut className="w-5 h-5" />
@@ -305,7 +303,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
           {/* 折叠按钮（桌面端） */}
           <button
             onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-            className="hidden lg:flex w-full items-center justify-center py-2 rounded-lg text-slate-500 hover:text-slate-300 hover:bg-white/5 transition-all"
+            className="hidden lg:flex w-full items-center justify-center py-2 rounded-xl text-slate-500 hover:text-slate-300 hover:bg-white/5 transition-all"
           >
             {sidebarCollapsed ? (
               <ChevronRight className="w-4 h-4" />
@@ -319,23 +317,26 @@ export default function DashboardShell({ children }: { children: React.ReactNode
       {/* 主内容区 */}
       <div className="flex-1 flex min-w-0 min-h-0 flex-col overflow-hidden">
         {/* 顶栏 */}
-        <header className="h-16 flex items-center justify-between px-4 lg:px-6 border-b border-slate-200/60 bg-white/60 backdrop-blur-sm flex-shrink-0">
+        <header className="h-16 flex items-center justify-between px-4 lg:px-6 border-b border-white/70 bg-white/80 backdrop-blur-sm flex-shrink-0">
           {/* 移动端菜单按钮 */}
           <button
             onClick={() => setMobileMenuOpen(true)}
-            className="lg:hidden p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+            className="lg:hidden p-2 rounded-xl text-slate-500 hover:bg-slate-100"
           >
             <Menu className="w-5 h-5" />
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3">
             <h2 className="text-lg font-semibold text-slate-800">
               {navItems.find((n) => n.key === activeNav)?.label}
             </h2>
+            <span className="hidden md:inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+              运维面板
+            </span>
           </div>
 
-          <div className="text-xs text-slate-400">
-            文件快传 管理系统
+          <div className="text-xs text-slate-500 font-medium">
+            CHUAN ADMIN
           </div>
         </header>
 
@@ -350,7 +351,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
 
         {/* 内容 */}
         <main className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto p-4 lg:p-6">
-          <div className="min-h-full">
+          <div className="min-h-full mx-auto w-full max-w-[1200px]">
             {children}
           </div>
         </main>

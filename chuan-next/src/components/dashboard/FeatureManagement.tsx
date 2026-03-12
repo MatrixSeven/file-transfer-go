@@ -31,10 +31,10 @@ const featureIcons: Record<string, React.ReactNode> = {
 };
 
 const featureColors: Record<string, { bg: string; text: string }> = {
-  file_transfer: { bg: "bg-blue-50", text: "text-blue-600" },
-  text_transfer: { bg: "bg-teal-50", text: "text-teal-600" },
-  desktop_share: { bg: "bg-green-50", text: "text-green-600" },
-  voice_chat: { bg: "bg-orange-50", text: "text-orange-600" },
+  file_transfer: { bg: "bg-blue-50", text: "text-blue-700" },
+  text_transfer: { bg: "bg-slate-100", text: "text-slate-700" },
+  desktop_share: { bg: "bg-blue-50", text: "text-blue-700" },
+  voice_chat: { bg: "bg-slate-100", text: "text-slate-700" },
 };
 
 // === Toggle 开关组件 ===
@@ -161,13 +161,13 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
         {[...Array(4)].map((_, i) => (
           <div
             key={i}
-            className="bg-white rounded-xl border border-slate-200/60 p-5 animate-pulse"
+            className="rounded-lg bg-gray-50 p-4 animate-pulse"
           >
             <div className="flex items-center gap-4">
-              <div className="w-12 h-12 bg-slate-200 rounded-xl" />
+              <div className="w-10 h-10 bg-gray-200 rounded-lg" />
               <div className="flex-1">
-                <div className="h-4 bg-slate-200 rounded w-24 mb-2" />
-                <div className="h-3 bg-slate-200 rounded w-48" />
+                <div className="h-3 bg-gray-200 rounded w-24 mb-2" />
+                <div className="h-3 bg-gray-200 rounded w-48" />
               </div>
             </div>
           </div>
@@ -186,27 +186,31 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
 
   return (
     <div className="space-y-4">
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h3 className="text-sm font-semibold text-slate-800">功能与策略配置</h3>
+        <p className="mt-0.5 text-xs text-slate-500">集中管理传输功能、中继策略、ICE 服务器与安全设置，变更需点击保存后生效。</p>
+      </div>
       {/* 子标签导航 */}
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1 bg-slate-100/80 rounded-xl p-1 border border-slate-200/50">
+        <div className="flex items-center gap-1 rounded-2xl border border-slate-200/80 bg-white p-1 shadow-sm">
           {tabs.map((t) => (
             <button
               key={t.key}
               onClick={() => setTab(t.key)}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg transition-all duration-200 ${
+              className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-md transition-all duration-200 ${
                 tab === t.key
-                  ? "bg-white text-slate-800 shadow-sm ring-1 ring-slate-200/50"
-                  : "text-slate-500 hover:text-slate-700 hover:bg-white/50"
+                  ? "bg-primary text-primary-foreground shadow-md"
+                  : "text-slate-500 hover:text-slate-900 hover:bg-slate-100"
               }`}
             >
-              <span className={tab === t.key ? "text-blue-600" : ""}>{t.icon}</span>
+              <span>{t.icon}</span>
               {t.label}
             </button>
           ))}
         </div>
         <button
           onClick={fetchAll}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-500 hover:text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors"
         >
           <RefreshCw className="w-3.5 h-3.5" />
           刷新
@@ -230,23 +234,23 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
             return (
               <div
                 key={feature.key}
-                className="bg-white rounded-xl border border-slate-200/60 p-5 hover:shadow-md transition-shadow"
+                className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm hover:shadow-md transition-shadow"
               >
                 <div className="flex items-center gap-4">
                   <div
-                    className={`w-12 h-12 rounded-xl ${colors.bg} flex items-center justify-center ${colors.text} flex-shrink-0`}
+                    className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center text-gray-600 flex-shrink-0"
                   >
                     {icon}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-semibold text-slate-800">
+                      <h3 className="text-sm font-semibold text-slate-900">
                         {feature.name}
                       </h3>
                       <span
                         className={`inline-flex items-center px-2 py-0.5 text-xs rounded-full ${
                           feature.enabled
-                            ? "bg-green-50 text-green-600"
+                            ? "bg-blue-100 text-blue-700"
                             : "bg-slate-100 text-slate-500"
                         }`}
                       >
@@ -277,17 +281,17 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
           </p>
 
           {/* 中继服务总开关 */}
-          <div className="bg-white rounded-xl border border-slate-200/60 p-5">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center text-blue-600">
+                <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center text-gray-600">
                   <Wifi className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold text-slate-800">
+                  <h3 className="text-sm font-semibold text-gray-800">
                     中继服务
                   </h3>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-gray-500">
                     WebSocket 中继服务总开关
                   </p>
                 </div>
@@ -299,7 +303,7 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
             </div>
             {/* 总开关关闭时的行为说明 */}
             {config.relay_enabled !== "true" && (
-              <div className="mt-3 ml-13 px-3 py-2 bg-red-50 border border-red-100 rounded-lg">
+              <div className="mt-3 ml-12 px-3 py-2 bg-red-50 border border-red-100 rounded-lg">
                 <p className="text-xs text-red-600">
                   总开关关闭后，前端 P2P 连接失败时将<strong>完全无法</strong>通过 WS 中继传输数据，用户会收到弹窗提示需要检查网络或配置 STUN/TURN。
                 </p>
@@ -308,17 +312,17 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
           </div>
 
           {/* 自动降级 */}
-          <div className={`bg-white rounded-xl border border-slate-200/60 p-5 transition-opacity ${config.relay_enabled !== "true" ? "opacity-50 pointer-events-none" : ""}`}>
+          <div className={`rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm transition-opacity ${config.relay_enabled !== "true" ? "opacity-50 pointer-events-none" : ""}`}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-indigo-50 flex items-center justify-center text-indigo-600">
+                <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center text-gray-600">
                   <RefreshCw className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold text-slate-800">
+                  <h3 className="text-sm font-semibold text-gray-800">
                     自动 WS 降级
                   </h3>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-gray-500">
                     文件/文本传输支持自动 WebSocket 降级
                   </p>
                 </div>
@@ -331,14 +335,14 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
             </div>
             {/* 自动降级关闭时的行为说明 */}
             {config.relay_enabled === "true" && config.relay_auto_fallback !== "true" && (
-              <div className="mt-3 ml-13 px-3 py-2 bg-amber-50 border border-amber-100 rounded-lg">
+              <div className="mt-3 ml-12 px-3 py-2 bg-amber-50 border border-amber-100 rounded-lg">
                 <p className="text-xs text-amber-700">
                   关闭自动降级后，P2P 失败时前端会弹窗提示用户「将通过 WS 中转数据」，需要用户手动确认后才降级。
                 </p>
               </div>
             )}
             {config.relay_enabled === "true" && config.relay_auto_fallback === "true" && (
-              <div className="mt-3 ml-13 px-3 py-2 bg-green-50 border border-green-100 rounded-lg">
+              <div className="mt-3 ml-12 px-3 py-2 bg-green-50 border border-green-100 rounded-lg">
                 <p className="text-xs text-green-700">
                   开启自动降级后，P2P 失败时前端将<strong>自动</strong>切换到 WS 中继传输，用户无感知。
                 </p>
@@ -347,21 +351,21 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
           </div>
 
           {/* 降级最大文件大小 */}
-          <div className={`bg-white rounded-xl border border-slate-200/60 p-5 transition-opacity ${config.relay_enabled !== "true" ? "opacity-50 pointer-events-none" : ""}`}>
+          <div className={`rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm transition-opacity ${config.relay_enabled !== "true" ? "opacity-50 pointer-events-none" : ""}`}>
             <div className="flex items-center gap-3 mb-3">
-              <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center text-amber-600">
+              <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center text-gray-600">
                 <Upload className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold text-slate-800">
+                <h3 className="text-sm font-semibold text-gray-800">
                   降级传输最大文件大小
                 </h3>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-gray-500">
                   WS 降级时单文件大小上限，0 表示不限制
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-3 ml-13">
+            <div className="flex items-center gap-3 ml-12">
               <input
                 type="number"
                 min="0"
@@ -370,26 +374,26 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
                   updateConfig("relay_max_file_size", e.target.value)
                 }
                 disabled={config.relay_enabled !== "true"}
-                className="w-32 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-32 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-200 focus:border-slate-300 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               />
               <span className="text-sm text-slate-500">MB</span>
             </div>
           </div>
 
           {/* 当前生效状态总结 */}
-          <div className="bg-slate-50 rounded-xl border border-slate-200/60 p-4">
-            <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">当前行为预览</h4>
+          <div className="rounded-lg bg-gray-50 p-4">
+            <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">当前行为预览</h4>
             {config.relay_enabled !== "true" ? (
-              <p className="text-sm text-slate-700">
-                🚫 P2P 失败时 → <strong className="text-red-600">完全阻止 WS 传输</strong>，提示用户检查网络或联系管理员
+              <p className="text-sm text-gray-700">
+                P2P 失败时 → <strong className="text-red-600">完全阻止 WS 传输</strong>，提示用户检查网络或联系管理员
               </p>
             ) : config.relay_auto_fallback !== "true" ? (
-              <p className="text-sm text-slate-700">
-                ⚠️ P2P 失败时 → <strong className="text-amber-600">弹窗确认</strong> 后通过 WS 中继传输
+              <p className="text-sm text-gray-700">
+                P2P 失败时 → <strong className="text-amber-600">弹窗确认</strong> 后通过 WS 中继传输
               </p>
             ) : (
-              <p className="text-sm text-slate-700">
-                ✅ P2P 失败时 → <strong className="text-green-600">自动切换</strong> WS 中继传输（用户无感知）
+              <p className="text-sm text-gray-700">
+                P2P 失败时 → <strong className="text-gray-900">自动切换</strong> WS 中继传输（用户无感知）
               </p>
             )}
           </div>
@@ -412,22 +416,22 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
       {/* 微信群配置 */}
       {tab === "wechat" && (
         <div className="space-y-4">
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-gray-500">
             配置首页微信群 Tab 的显示内容
           </p>
 
           {/* 微信群开关 */}
-          <div className="bg-white rounded-xl border border-slate-200/60 p-5">
+          <div className="rounded-lg bg-gray-50 p-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-green-50 flex items-center justify-center text-green-600">
+                <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center text-gray-600">
                   <Users className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold text-slate-800">
+                  <h3 className="text-sm font-semibold text-gray-800">
                     显示微信群
                   </h3>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-gray-500">
                     是否在首页显示微信群 Tab
                   </p>
                 </div>
@@ -466,15 +470,15 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
 
           {/* 二维码预览 */}
           {config.wechat_qr_url && (
-            <div className="bg-white rounded-xl border border-slate-200/60 p-5">
-              <h4 className="text-xs font-medium text-slate-500 mb-3">
+            <div className="rounded-lg bg-gray-50 p-4">
+              <h4 className="text-xs font-medium text-gray-500 mb-3">
                 二维码预览
               </h4>
               <div className="flex justify-center">
                 <img
                   src={config.wechat_qr_url}
                   alt="微信群二维码预览"
-                  className="w-40 h-40 rounded-lg border border-slate-200 object-cover"
+                  className="w-40 h-40 rounded-lg border border-gray-200 object-cover"
                   onError={(e) => {
                     (e.target as HTMLImageElement).style.display = "none";
                   }}
@@ -508,8 +512,8 @@ function ConfigInput({
   multiline?: boolean;
 }) {
   return (
-    <div className="bg-white rounded-xl border border-slate-200/60 p-5">
-      <label className="block text-sm font-medium text-slate-700 mb-2">
+    <div className="rounded-lg bg-gray-50 p-4">
+      <label className="block text-sm font-medium text-gray-700 mb-2">
         {label}
       </label>
       {multiline ? (
@@ -518,7 +522,7 @@ function ConfigInput({
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           rows={3}
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all resize-none"
+          className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all resize-none"
         />
       ) : (
         <input
@@ -526,7 +530,7 @@ function ConfigInput({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all"
+          className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all"
         />
       )}
     </div>
@@ -547,10 +551,10 @@ function SaveButton({
       <button
         onClick={onSave}
         disabled={saving || !dirty}
-        className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg transition-all ${
+            className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg transition-all ${
           dirty
-            ? "bg-blue-600 text-white hover:bg-blue-700 shadow-sm"
-            : "bg-slate-100 text-slate-400 cursor-not-allowed"
+            ? "bg-blue-600 text-white hover:bg-blue-700"
+            : "bg-gray-200 text-gray-400 cursor-not-allowed"
         } ${saving ? "opacity-50 cursor-not-allowed" : ""}`}
       >
         <Save className="w-4 h-4" />
@@ -623,7 +627,7 @@ function IceServersPanel({
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-slate-500">
+      <p className="text-sm text-gray-500">
         配置默认的 STUN/TURN 服务器列表，前端每次加载时会自动获取此配置。用户也可以在本地添加自定义服务器。
       </p>
 
@@ -632,48 +636,48 @@ function IceServersPanel({
         {servers.map((server, index) => (
           <div
             key={index}
-            className="bg-white rounded-xl border border-slate-200/60 p-4 flex items-center justify-between"
+            className="rounded-lg bg-gray-50 p-3 flex items-center justify-between"
           >
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
                 <span
                   className={`inline-flex items-center px-2 py-0.5 text-xs rounded-full font-medium ${
                     server.type === "turn"
-                      ? "bg-orange-50 text-orange-600"
-                      : "bg-blue-50 text-blue-600"
+                      ? "bg-gray-200 text-gray-700"
+                      : "bg-blue-50 text-blue-700"
                   }`}
                 >
                   {server.type?.toUpperCase() || "STUN"}
                 </span>
-                <span className="text-sm font-mono text-slate-700 truncate">
+                <span className="text-sm font-mono text-gray-700 truncate">
                   {server.urls}
                 </span>
               </div>
               {server.username && (
-                <p className="text-xs text-slate-400 mt-1 ml-14">
+                <p className="text-xs text-gray-400 mt-1 ml-14">
                   用户: {server.username}
                 </p>
               )}
             </div>
             <button
               onClick={() => removeServer(index)}
-              className="ml-3 p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors flex-shrink-0"
+              className="ml-3 p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors flex-shrink-0"
             >
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
         ))}
         {servers.length === 0 && (
-          <div className="bg-slate-50 rounded-xl border border-slate-200/60 p-6 text-center">
-            <Globe className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-            <p className="text-sm text-slate-400">暂无 ICE 服务器配置</p>
+          <div className="rounded-lg bg-gray-50 p-6 text-center">
+            <Globe className="w-8 h-8 text-gray-300 mx-auto mb-2" />
+            <p className="text-sm text-gray-400">暂无 ICE 服务器配置</p>
           </div>
         )}
       </div>
 
       {/* 添加新服务器 */}
-      <div className="bg-white rounded-xl border border-slate-200/60 p-5 space-y-3">
-        <h4 className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+      <div className="rounded-lg bg-gray-50 p-4 space-y-3">
+        <h4 className="text-sm font-semibold text-gray-700 flex items-center gap-2">
           <Plus className="w-4 h-4" />
           添加服务器
         </h4>
@@ -681,7 +685,7 @@ function IceServersPanel({
           <select
             value={newType}
             onChange={(e) => setNewType(e.target.value as "stun" | "turn")}
-            className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
+            className="px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
           >
             <option value="stun">STUN</option>
             <option value="turn">TURN</option>
@@ -691,7 +695,7 @@ function IceServersPanel({
             value={newUrl}
             onChange={(e) => setNewUrl(e.target.value)}
             placeholder={newType === "stun" ? "stun:stun.example.com:3478" : "turn:turn.example.com:3478"}
-            className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 font-mono"
+            className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 font-mono"
           />
         </div>
         {newType === "turn" && (
@@ -701,7 +705,7 @@ function IceServersPanel({
               value={newUsername}
               onChange={(e) => setNewUsername(e.target.value)}
               placeholder="用户名"
-              className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
+              className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
             />
             <input
               type="password"
@@ -709,7 +713,7 @@ function IceServersPanel({
               onChange={(e) => setNewCredential(e.target.value)}
               placeholder="密码"
               autoComplete="off"
-              className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
+              className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
             />
           </div>
         )}
@@ -724,11 +728,11 @@ function IceServersPanel({
       </div>
 
       {/* 说明 */}
-      <div className="bg-slate-50 rounded-xl border border-slate-200/60 p-4">
-        <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">
+      <div className="rounded-lg bg-gray-50 p-4">
+        <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
           说明
         </h4>
-        <ul className="text-sm text-slate-600 space-y-1 list-disc list-inside">
+        <ul className="text-sm text-gray-600 space-y-1 list-disc list-inside">
           <li>STUN 服务器用于 NAT 穿透发现公网地址，通常免费</li>
           <li>TURN 服务器用于 P2P 直连失败时的数据中继，需要自行部署</li>
           <li>此配置为全局默认，用户可在本地额外添加自定义服务器</li>
@@ -762,28 +766,28 @@ function SecurityPanel({
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-slate-500">
+      <p className="text-sm text-gray-500">
         管理房间创建的安全策略，启用后用户需要输入密码才能创建传输房间
       </p>
 
-      <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
-        <p className="text-sm text-amber-700">
-          🔐 建议 NAS / 家庭网络等自用场景开启密码验证，避免公网暴露后被未授权创建房间或占用带宽。
+      <div className="rounded-lg bg-gray-50 p-4">
+        <p className="text-sm text-gray-700">
+          建议 NAS / 家庭网络等自用场景开启密码验证，避免公网暴露后被未授权创建房间或占用带宽。
         </p>
       </div>
 
       {/* 总开关 */}
-      <div className="bg-white rounded-xl border border-slate-200/60 p-5">
+      <div className="rounded-lg bg-gray-50 p-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-red-50 flex items-center justify-center text-red-600">
+            <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center text-gray-600">
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-slate-800">
+              <h3 className="text-sm font-semibold text-gray-800">
                 密码验证
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-gray-500">
                 创建房间时需要输入密码验证身份
               </p>
             </div>
@@ -794,7 +798,7 @@ function SecurityPanel({
           />
         </div>
         {!enabled && (
-          <div className="mt-3 ml-13 px-3 py-2 bg-green-50 border border-green-100 rounded-lg">
+          <div className="mt-3 ml-12 px-3 py-2 bg-green-50 border border-green-100 rounded-lg">
             <p className="text-xs text-green-700">
               当前未启用密码验证，任何人都可以自由创建传输房间。
             </p>
@@ -804,17 +808,17 @@ function SecurityPanel({
 
       {/* 全局密码 */}
       <div
-        className={`bg-white rounded-xl border border-slate-200/60 p-5 transition-opacity ${
+        className={`rounded-lg bg-gray-50 p-4 transition-opacity ${
           !enabled ? "opacity-50 pointer-events-none" : ""
         }`}
       >
         <div className="flex items-center gap-3 mb-3">
-          <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center text-amber-600">
+          <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center text-gray-600">
             <Shield className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="text-sm font-semibold text-slate-800">全局密码</h3>
-            <p className="text-xs text-slate-500">
+            <h3 className="text-sm font-semibold text-gray-800">全局密码</h3>
+            <p className="text-xs text-gray-500">
               对所有类型的房间创建生效，各类型单独密码优先级更高
             </p>
           </div>
@@ -828,7 +832,7 @@ function SecurityPanel({
           placeholder="留空则不限制"
           disabled={!enabled}
           autoComplete="off"
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+          className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
         />
       </div>
 
@@ -838,7 +842,7 @@ function SecurityPanel({
           !enabled ? "opacity-50 pointer-events-none" : ""
         }`}
       >
-        <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
+        <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
           按类型单独设置（留空则使用全局密码）
         </h4>
 
@@ -847,32 +851,32 @@ function SecurityPanel({
             key: "security_password_file_transfer",
             label: "文件传输",
             icon: <Upload className="w-4 h-4" />,
-            color: "bg-blue-50 text-blue-600",
+            color: "bg-slate-100 text-slate-700",
           },
           {
             key: "security_password_text_transfer",
             label: "文本传输",
             icon: <MessageSquare className="w-4 h-4" />,
-            color: "bg-teal-50 text-teal-600",
+            color: "bg-slate-100 text-slate-700",
           },
           {
             key: "security_password_desktop_share",
             label: "桌面共享",
             icon: <Monitor className="w-4 h-4" />,
-            color: "bg-green-50 text-green-600",
+            color: "bg-slate-100 text-slate-700",
           },
         ].map((item) => (
           <div
             key={item.key}
-            className="bg-white rounded-xl border border-slate-200/60 p-4"
+            className="rounded-lg bg-gray-50 p-3"
           >
             <div className="flex items-center gap-3 mb-2">
               <div
-                className={`w-8 h-8 rounded-lg ${item.color} flex items-center justify-center flex-shrink-0`}
+                className="w-8 h-8 rounded-lg bg-gray-100 text-gray-600 flex items-center justify-center flex-shrink-0"
               >
                 {item.icon}
               </div>
-              <span className="text-sm font-medium text-slate-700">
+              <span className="text-sm font-medium text-gray-700">
                 {item.label}
               </span>
             </div>
@@ -883,7 +887,7 @@ function SecurityPanel({
               placeholder="留空则使用全局密码"
               disabled={!enabled}
               autoComplete="off"
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             />
           </div>
         ))}
@@ -891,8 +895,8 @@ function SecurityPanel({
 
       {/* 当前生效状态总结 */}
       {enabled && (
-        <div className="bg-slate-50 rounded-xl border border-slate-200/60 p-4">
-          <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">
+        <div className="rounded-lg bg-gray-50 p-4">
+          <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
             当前策略预览
           </h4>
           <div className="space-y-1.5 text-sm text-slate-700">
@@ -908,13 +912,13 @@ function SecurityPanel({
               const hasPassword = typePw || globalPw;
               return (
                 <p key={type}>
-                  {hasPassword ? "🔒" : "🔓"} {typeLabel}：
+                  {hasPassword ? "已保护" : "未保护"} · {typeLabel}：
                   {typePw ? (
                     <span className="text-amber-600 font-medium">
                       使用独立密码
                     </span>
                   ) : globalPw ? (
-                    <span className="text-blue-600 font-medium">
+                      <span className="text-slate-900 font-medium">
                       使用全局密码
                     </span>
                   ) : (

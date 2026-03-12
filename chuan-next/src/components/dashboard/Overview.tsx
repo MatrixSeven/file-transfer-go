@@ -55,10 +55,10 @@ export default function Overview() {
         {[...Array(4)].map((_, i) => (
           <div
             key={i}
-            className="bg-white rounded-xl border border-slate-200/60 p-5 animate-pulse"
+            className="rounded-lg bg-gray-50 p-4 animate-pulse"
           >
-            <div className="h-4 bg-slate-200 rounded w-20 mb-3" />
-            <div className="h-8 bg-slate-200 rounded w-16" />
+            <div className="h-3 bg-gray-200 rounded w-20 mb-3" />
+            <div className="h-7 bg-gray-200 rounded w-16" />
           </div>
         ))}
       </div>
@@ -70,106 +70,102 @@ export default function Overview() {
       label: "服务运行时间",
       value: stats ? formatUptime(stats.uptime_seconds) : "-",
       icon: <Clock className="w-5 h-5" />,
-      color: "from-blue-500 to-cyan-500",
       bgColor: "bg-blue-50",
-      textColor: "text-blue-600",
+      textColor: "text-blue-700",
     },
     {
       label: "总房间数",
       value: stats?.rooms.total ?? 0,
       icon: <Server className="w-5 h-5" />,
-      color: "from-blue-500 to-cyan-500",
-      bgColor: "bg-blue-50",
-      textColor: "text-blue-600",
+      bgColor: "bg-slate-100",
+      textColor: "text-slate-700",
     },
     {
       label: "活跃房间",
       value: stats?.rooms.active ?? 0,
       icon: <Activity className="w-5 h-5" />,
-      color: "from-green-500 to-emerald-500",
-      bgColor: "bg-green-50",
-      textColor: "text-green-600",
+      bgColor: "bg-blue-50",
+      textColor: "text-blue-700",
     },
     {
       label: "在线连接",
       value: stats ? (stats.rooms.active * 2) : 0,
       subtext: "估算值",
       icon: <Users className="w-5 h-5" />,
-      color: "from-orange-500 to-amber-500",
-      bgColor: "bg-orange-50",
-      textColor: "text-orange-600",
+      bgColor: "bg-blue-50",
+      textColor: "text-blue-700",
     },
     {
       label: "P2P 成功率",
       value: stats ? `${stats.connection_quality?.p2p_success_rate ?? 0}%` : "0%",
       subtext: `成功 ${stats?.connection_quality?.p2p_success ?? 0} / 失败 ${stats?.connection_quality?.p2p_failed ?? 0}`,
       icon: <Activity className="w-5 h-5" />,
-      color: "from-indigo-500 to-blue-500",
-      bgColor: "bg-indigo-50",
-      textColor: "text-indigo-600",
+      bgColor: "bg-blue-50",
+      textColor: "text-blue-700",
     },
     {
       label: "WS 降级成功",
       value: stats?.connection_quality?.ws_fallback_success ?? 0,
       subtext: "P2P 失败后的可用性保障",
       icon: <Server className="w-5 h-5" />,
-      color: "from-amber-500 to-orange-500",
-      bgColor: "bg-amber-50",
-      textColor: "text-amber-600",
+      bgColor: "bg-slate-100",
+      textColor: "text-slate-700",
     },
   ];
 
   return (
     <div className="space-y-6">
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h3 className="text-sm font-semibold text-slate-800">运行概览</h3>
+        <p className="mt-0.5 text-xs text-slate-500">核心运行指标每 10 秒自动更新，用于快速判断系统健康状态。</p>
+      </div>
       {/* 统计卡片 */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {cards.map((card) => (
           <div
             key={card.label}
-            className="bg-white rounded-xl border border-slate-200/60 p-5 hover:shadow-md transition-shadow"
+            className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm hover:shadow-md transition-shadow"
           >
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-sm text-slate-500">{card.label}</span>
-              <div
-                className={`w-9 h-9 rounded-lg ${card.bgColor} flex items-center justify-center ${card.textColor}`}
-              >
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs text-slate-500">{card.label}</span>
+              <div className={`w-9 h-9 rounded-xl ${card.bgColor} ${card.textColor} flex items-center justify-center`}>
                 {card.icon}
               </div>
             </div>
-            <div className="text-2xl font-bold text-slate-800">
+            <div className="text-2xl font-bold text-slate-900">
               {card.value}
             </div>
             {card.subtext && (
-              <div className="text-xs text-slate-400 mt-1">{card.subtext}</div>
+              <div className="text-xs text-slate-500 mt-1">{card.subtext}</div>
             )}
           </div>
         ))}
       </div>
 
       {/* 系统信息 */}
-      <div className="bg-white rounded-xl border border-slate-200/60 p-6">
-        <h3 className="text-sm font-semibold text-slate-700 mb-4">
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+        <h3 className="text-xs font-semibold text-slate-600 uppercase tracking-wide mb-4">
           系统信息
         </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-          <div className="flex items-center justify-between py-2 border-b border-slate-100">
-            <span className="text-slate-500">服务状态</span>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-0 text-sm">
+          <div className="flex items-center justify-between py-2 border-b border-gray-200">
+            <span className="text-gray-500 text-xs">服务状态</span>
             <span className="flex items-center gap-1.5">
               <span className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
-              <span className="text-green-600 font-medium">运行中</span>
+              <span className="text-green-600 text-xs font-medium">运行中</span>
             </span>
           </div>
-          <div className="flex items-center justify-between py-2 border-b border-slate-100">
-            <span className="text-slate-500">协议</span>
-            <span className="text-slate-700 font-medium">WebRTC P2P</span>
+          <div className="flex items-center justify-between py-2 border-b border-gray-200">
+            <span className="text-gray-500 text-xs">协议</span>
+            <span className="text-gray-700 text-xs font-medium">WebRTC P2P</span>
           </div>
-          <div className="flex items-center justify-between py-2 border-b border-slate-100">
-            <span className="text-slate-500">信令服务</span>
-            <span className="text-slate-700 font-medium">WebSocket</span>
+          <div className="flex items-center justify-between py-2 border-b border-gray-200">
+            <span className="text-gray-500 text-xs">信令服务</span>
+            <span className="text-gray-700 text-xs font-medium">WebSocket</span>
           </div>
-          <div className="flex items-center justify-between py-2 border-b border-slate-100">
-            <span className="text-slate-500">数据存储</span>
-            <span className="text-slate-700 font-medium">SQLite</span>
+          <div className="flex items-center justify-between py-2 border-b border-gray-200">
+            <span className="text-gray-500 text-xs">数据存储</span>
+            <span className="text-gray-700 text-xs font-medium">SQLite</span>
           </div>
         </div>
       </div>
