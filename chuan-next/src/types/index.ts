@@ -11,6 +11,18 @@ export interface FileInfo {
   lastModified?: number;
 }
 
+export interface FolderNode {
+  path: string;
+  name: string;
+  fileCount: number;
+  totalSize: number;
+}
+
+export interface FolderSyncPayload {
+  folders: FolderNode[];
+  files: FileInfo[];
+}
+
 export interface TransferProgress {
   fileId: string;
   originalFileId?: string; // 原始文件ID，用于UI匹配

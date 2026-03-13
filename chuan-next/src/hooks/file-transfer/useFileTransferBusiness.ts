@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import type { WebRTCConnection } from '../connection/types';
-import type { FileInfo } from '@/types';
+import type { FileInfo, FolderSyncPayload } from '@/types';
 import { reportAudit } from '@/lib/audit-report';
 
 // 文件传输状态
@@ -68,6 +68,9 @@ type FileReceivedCallback = (fileData: { id: string; file: File; streamed?: bool
 type FileRequestedCallback = (fileId: string, fileName: string) => void;
 type FileProgressCallback = (progressInfo: { fileId: string; fileName: string; progress: number; speed?: number; eta?: number }) => void;
 type FileListReceivedCallback = (fileList: FileInfo[]) => void;
+type FolderListReceivedCallback = (payload: FolderSyncPayload) => void;
+type TransferKindCallback = (kind: 'file' | 'folder') => void;
+type FolderListRequestedCallback = () => void;
 
 const CHANNEL_NAME = 'file-transfer';
 const CHUNK_SIZE = 256 * 1024; // 256KB — WebRTC DataChannel 单次发送上限
@@ -125,6 +128,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   const fileRequestedCallbacks = useRef<Set<FileRequestedCallback>>(new Set());
   const fileProgressCallbacks = useRef<Set<FileProgressCallback>>(new Set());
   const fileListCallbacks = useRef<Set<FileListReceivedCallback>>(new Set());
+  const folderListCallbacks = useRef<Set<FolderListReceivedCallback>>(new Set());
+  const transferKindCallbacks = useRef<Set<TransferKindCallback>>(new Set());
+  const folderListRequestedCallbacks = useRef<Set<FolderListRequestedCallback>>(new Set());
 
   // 传输状态管理
   const transferStatus = useRef<Map<string, TransferStatus>>(new Map());
@@ -139,7 +145,11 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
   // 消息处理器
   const handleMessage = useCallback((message: any) => {
-    if (!message.type.startsWith('file-')) return;
+    const msgType = message?.type;
+    const isFileMessage = typeof msgType === 'string' && msgType.startsWith('file-');
+    const isFolderMessage = msgType === 'folder-list' || msgType === 'folder-list-request';
+    const isTransferKindMessage = msgType === 'transfer-kind';
+    if (!isFileMessage && !isFolderMessage && !isTransferKindMessage) return;
 
     console.log('文件传输收到消息:', message.type); switch (message.type) {
       case 'file-metadata':
@@ -256,6 +266,20 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       case 'file-list':
         console.log('收到文件列表:', message.payload);
         fileListCallbacks.current.forEach(cb => cb(message.payload));
+        break;
+
+      case 'folder-list':
+        folderListCallbacks.current.forEach(cb => cb(message.payload));
+        break;
+
+      case 'folder-list-request':
+        folderListRequestedCallbacks.current.forEach(cb => cb());
+        break;
+
+      case 'transfer-kind':
+        if (message.payload === 'file' || message.payload === 'folder') {
+          transferKindCallbacks.current.forEach(cb => cb(message.payload));
+        }
         break;
 
       case 'file-request':
@@ -641,6 +665,33 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     }
   }, []);
 
+  const sendFolderList = useCallback((payload: FolderSyncPayload) => {
+    const conn = connectionRef.current;
+    const channelState = conn.getChannelState();
+    const peerConnected = conn.isPeerConnected;
+    if (channelState === 'open' || peerConnected) {
+      conn.sendMessage({ type: 'folder-list', payload }, CHANNEL_NAME);
+    }
+  }, []);
+
+  const sendTransferKind = useCallback((kind: 'file' | 'folder') => {
+    const conn = connectionRef.current;
+    const channelState = conn.getChannelState();
+    const peerConnected = conn.isPeerConnected;
+    if (channelState === 'open' || peerConnected) {
+      conn.sendMessage({ type: 'transfer-kind', payload: kind }, CHANNEL_NAME);
+    }
+  }, []);
+
+  const requestFolderList = useCallback(() => {
+    const conn = connectionRef.current;
+    const channelState = conn.getChannelState();
+    const peerConnected = conn.isPeerConnected;
+    if (channelState === 'open' || peerConnected) {
+      conn.sendMessage({ type: 'folder-list-request', payload: {} }, CHANNEL_NAME);
+    }
+  }, []);
+
   // 请求文件
   const requestFile = useCallback((fileId: string, fileName: string) => {
     const conn = connectionRef.current;
@@ -684,6 +735,21 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     return () => { fileListCallbacks.current.delete(callback); };
   }, []);
 
+  const onFolderListReceived = useCallback((callback: FolderListReceivedCallback) => {
+    folderListCallbacks.current.add(callback);
+    return () => { folderListCallbacks.current.delete(callback); };
+  }, []);
+
+  const onTransferKind = useCallback((callback: TransferKindCallback) => {
+    transferKindCallbacks.current.add(callback);
+    return () => { transferKindCallbacks.current.delete(callback); };
+  }, []);
+
+  const onFolderListRequested = useCallback((callback: FolderListRequestedCallback) => {
+    folderListRequestedCallbacks.current.add(callback);
+    return () => { folderListRequestedCallbacks.current.delete(callback); };
+  }, []);
+
   return {
     // 文件传输状态（包括连接状态）
     ...state,
@@ -693,6 +759,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     disconnect: connectionRef.current.disconnect,
     sendFile,
     sendFileList,
+    sendFolderList,
+    sendTransferKind,
+    requestFolderList,
     requestFile,
     registerStreamWriter,
 
@@ -701,5 +770,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     onFileRequested,
     onFileProgress,
     onFileListReceived,
+    onFolderListReceived,
+    onTransferKind,
+    onFolderListRequested,
   };
 }

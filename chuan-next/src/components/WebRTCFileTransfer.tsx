@@ -7,14 +7,16 @@ import { useURLHandler } from '@/hooks/ui';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast-simple';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { Upload, Download } from 'lucide-react';
+import { Upload, Download, FolderSync } from 'lucide-react';
 import { WebRTCFileUpload } from '@/components/webrtc/WebRTCFileUpload';
 import { WebRTCFileReceive } from '@/components/webrtc/WebRTCFileReceive';
+import { WebRTCFolderSend } from '@/components/webrtc/WebRTCFolderSend';
+import { WebRTCFolderReceive } from '@/components/webrtc/WebRTCFolderReceive';
 import { generateShortUrl } from '@/lib/short-code';
 import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
 import PasswordDialog from '@/components/ui/password-dialog';
-import type { FileInfo } from '@/types';
+import type { FileInfo, FolderSyncPayload } from '@/types';
 
 const formatFileSize = (bytes: number): string => {
   if (bytes === 0) return '0 Bytes';
@@ -40,6 +42,8 @@ export const WebRTCFileTransfer: React.FC = () => {
   
   // 基础状态
   const [mode, setMode] = useState<'send' | 'receive'>('send');
+  const [sendMode, setSendMode] = useState<'file' | 'folder'>('file');
+  const [receiveType, setReceiveType] = useState<'unknown' | 'file' | 'folder'>('unknown');
   const [pickupCode, setPickupCode] = useState('');
   const [currentTransferFile, setCurrentTransferFile] = useState<{
     fileId: string;
@@ -63,7 +67,17 @@ export const WebRTCFileTransfer: React.FC = () => {
   }>({ open: false, fileName: '', fileSize: 0, maxSize: 0 });
   
   const fileInputRef = useRef<HTMLInputElement>(null);
-  
+  const folderFileMapRef = useRef<Map<string, File>>(new Map());
+  const [folderPayload, setFolderPayload] = useState<FolderSyncPayload>({ folders: [], files: [] });
+  const [receivedFolderPayload, setReceivedFolderPayload] = useState<FolderSyncPayload>({ folders: [], files: [] });
+  const [selectedFolderPath, setSelectedFolderPath] = useState<string>('');
+  const [folderFileProgress, setFolderFileProgress] = useState<Map<string, {
+    fileName: string;
+    progress: number;
+    speed?: number;
+    eta?: number;
+  }>>(new Map());
+
   // 创建共享连接
   const connection = useSharedWebRTCManager();
   const stableConnection = useMemo(() => connection, [connection.isConnected, connection.isConnecting, connection.isWebSocketConnected, connection.isPeerConnected, connection.transportMode, connection.error]);
@@ -78,10 +92,16 @@ export const WebRTCFileTransfer: React.FC = () => {
     disconnect,
     sendFile,
     sendFileList,
+    sendFolderList,
+    sendTransferKind,
+    requestFolderList,
     requestFile: requestFileFromHook,
     registerStreamWriter,
     onFileReceived,
     onFileListReceived,
+    onFolderListReceived,
+    onTransferKind,
+    onFolderListRequested,
     onFileRequested,
     onFileProgress
   } = useFileTransferBusiness(stableConnection);
@@ -127,6 +147,9 @@ export const WebRTCFileTransfer: React.FC = () => {
   // 包装joinRoom函数以便设置pickupCode
   const joinRoom = useCallback(async (code: string) => {
     setPickupCode(code);
+    setReceiveType('unknown');
+    setReceivedFolderPayload({ folders: [], files: [] });
+    setSelectedFolderPath('');
     await originalJoinRoom(code);
   }, [originalJoinRoom]);
 
@@ -284,8 +307,9 @@ export const WebRTCFileTransfer: React.FC = () => {
 
   // 创建房间 (入口)
   const generateCode = async () => {
-    if (selectedFiles.length === 0) {
-      showToast("需要选择文件才能创建传输房间", "error");
+    const hasFiles = sendMode === 'folder' ? folderPayload.files.length > 0 : selectedFiles.length > 0;
+    if (!hasFiles) {
+      showToast(sendMode === 'folder' ? '需要选择目录才能创建同步房间' : '需要选择文件才能创建传输房间', "error");
       return;
     }
 
@@ -314,7 +338,12 @@ export const WebRTCFileTransfer: React.FC = () => {
     // 清空状态
     setPickupCode('');
     resetFiles();
-    
+    setFolderPayload({ folders: [], files: [] });
+    setReceivedFolderPayload({ folders: [], files: [] });
+    setSelectedFolderPath('');
+    setReceiveType('unknown');
+    setFolderFileProgress(new Map());
+
     // 如果是接收模式，需要手动更新URL
     // URL处理逻辑已经移到 hook 中
   };
@@ -323,7 +352,16 @@ export const WebRTCFileTransfer: React.FC = () => {
   useEffect(() => {
     const cleanups = [
       onFileListReceived((fileInfos: FileInfo[]) => {
-        if (mode === 'receive') setFileList(fileInfos);
+        if (mode !== 'receive') return;
+        if (receiveType === 'folder') return;
+        setReceiveType('file');
+        setFileList(fileInfos);
+      }),
+      onFolderListReceived((payload: FolderSyncPayload) => {
+        if (mode !== 'receive') return;
+        setReceiveType('folder');
+        setReceivedFolderPayload(payload);
+        setSelectedFolderPath(payload.folders[0]?.path || '');
       }),
       onFileReceived((fileData) => {
         if (fileData.streamed) {
@@ -336,13 +374,26 @@ export const WebRTCFileTransfer: React.FC = () => {
         updateFileStatus(fileData.id, 'completed', 100);
       }),
       onFileProgress((progressInfo) => {
-        if (!isConnected || error) return;
+        if (error) return;
         setCurrentTransferFile({
           fileId: progressInfo.fileId,
           fileName: progressInfo.fileName,
           progress: progressInfo.progress
         });
         updateFileProgress(progressInfo.fileId, progressInfo.fileName, progressInfo.progress, progressInfo.speed, progressInfo.eta);
+        if (sendMode === 'folder' || receiveType === 'folder') {
+          setFolderFileProgress(prev => {
+            const next = new Map(prev);
+            const existing = prev.get(progressInfo.fileId);
+            next.set(progressInfo.fileId, {
+              fileName: progressInfo.fileName,
+              progress: progressInfo.progress,
+              speed: progressInfo.speed ?? existing?.speed,
+              eta: progressInfo.eta ?? existing?.eta,
+            });
+            return next;
+          });
+        }
         if (progressInfo.progress >= 100 && mode === 'send') {
           setCurrentTransferFile(null);
         }
@@ -354,7 +405,9 @@ export const WebRTCFileTransfer: React.FC = () => {
           showToast('连接未就绪，请稍后重试', "error");
           return;
         }
-        const file = selectedFiles.find(f => f.name === fileName);
+        const file = sendMode === 'folder'
+          ? folderFileMapRef.current.get(fileId)
+          : selectedFiles.find(f => f.name === fileName);
         if (!file) {
           showToast(`无法找到文件: ${fileName}`, "error");
           return;
@@ -375,12 +428,31 @@ export const WebRTCFileTransfer: React.FC = () => {
           showToast(`发送文件失败: ${fileName}`, "error");
           updateFileStatus(fileId, 'ready', 0);
         }
+      }),
+      onTransferKind((kind) => {
+        if (mode !== 'receive') return;
+        setReceiveType(kind);
+        if (kind === 'folder') requestFolderList();
+      }),
+      onFolderListRequested(() => {
+        if (mode !== 'send' || sendMode !== 'folder') return;
+        if (folderPayload.files.length === 0) return;
+        sendFolderList(folderPayload);
       })
     ];
     return () => cleanups.forEach(cleanup => cleanup());
-  }, [onFileListReceived, onFileReceived, onFileProgress, onFileRequested,
-      mode, isConnected, error, selectedFiles, sendFile, showToast,
-      updateFileStatus, updateFileProgress]);
+  }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onFileRequested, onTransferKind, onFolderListRequested,
+      mode, receiveType, selectedFiles, sendMode, sendFile, showToast, updateFileStatus, updateFileProgress,
+      folderPayload, sendFolderList, requestFolderList, error, receivedFolderPayload.files]);
+
+  useEffect(() => {
+    if (mode !== 'send') return;
+    if (!pickupCode || !isConnected || !connection.isPeerConnected) return;
+    sendTransferKind(sendMode === 'folder' ? 'folder' : 'file');
+    if (sendMode === 'folder' && folderPayload.files.length > 0) {
+      sendFolderList(folderPayload);
+    }
+  }, [mode, pickupCode, isConnected, connection.isPeerConnected, sendMode, sendTransferKind, sendFolderList, folderPayload]);
 
   // === 错误处理和连接状态清理 ===
   const lastErrorRef = useRef<string>('');
@@ -429,7 +501,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       return;
     }
 
-    const fileInfo = fileList.find(f => f.id === fileId);
+    const fileInfo = fileList.find(f => f.id === fileId) || receivedFolderPayload.files.find(f => f.id === fileId);
     if (!fileInfo) {
       console.error('找不到文件信息:', fileId);
       showToast('找不到文件信息', "error");
@@ -452,6 +524,9 @@ export const WebRTCFileTransfer: React.FC = () => {
     
     // 更新文件状态为下载中
     setFileList(prev => {
+      if (!prev.some(item => item.id === fileId)) {
+        return prev;
+      }
       const updated = prev.map(item => 
         item.id === fileId 
           ? { ...item, status: 'downloading' as const, progress: 0 }
@@ -508,6 +583,15 @@ export const WebRTCFileTransfer: React.FC = () => {
     fileInputRef.current?.click();
   };
 
+  const handleFolderPayloadChange = (payload: FolderSyncPayload, fileMap: Map<string, File>) => {
+    folderFileMapRef.current = fileMap;
+    setFolderPayload(payload);
+    if (mode === 'send' && pickupCode && isConnected && connection.isPeerConnected) {
+      sendTransferKind('folder');
+      sendFolderList(payload);
+    }
+  };
+
   // 下载文件到本地（内存模式回退方案）
   const downloadFile = (fileId: string) => {
     const file = downloadedFiles.get(fileId);
@@ -550,7 +634,7 @@ export const WebRTCFileTransfer: React.FC = () => {
 
     // 尝试使用 File System Access API 流式下载（Chrome/Edge）
     if (typeof window !== 'undefined' && window.showSaveFilePicker) {
-      const fileInfo = fileList.find(f => f.id === fileId);
+      const fileInfo = fileList.find(f => f.id === fileId) || receivedFolderPayload.files.find(f => f.id === fileId);
       if (fileInfo) {
         try {
           const handle = await window.showSaveFilePicker({
@@ -572,6 +656,50 @@ export const WebRTCFileTransfer: React.FC = () => {
     requestFile(fileId);
   };
 
+  const ensureNestedDirectory = async (root: FileSystemDirectoryHandle, segments: string[]) => {
+    let current = root;
+    for (const seg of segments) {
+      if (!seg || seg === '(根目录)') continue;
+      current = await current.getDirectoryHandle(seg, { create: true });
+    }
+    return current;
+  };
+
+  const handleSyncFolderAll = async (folderPath: string) => {
+    const targetFiles = receivedFolderPayload.files.filter(file =>
+      folderPath === '(根目录)' ? !file.name.includes('/') : file.name.startsWith(`${folderPath}/`)
+    );
+    if (targetFiles.length === 0) {
+      showToast('该目录下无文件可同步', 'error');
+      return;
+    }
+
+    if (typeof window !== 'undefined' && window.showDirectoryPicker) {
+      try {
+        const rootHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        const basePrefix = folderPath === '(根目录)' ? '' : `${folderPath}/`;
+        for (const fileInfo of targetFiles) {
+          const relativePath = basePrefix && fileInfo.name.startsWith(basePrefix)
+            ? fileInfo.name.slice(basePrefix.length)
+            : fileInfo.name;
+          const parts = relativePath.split('/');
+          const filename = parts.pop() || relativePath;
+          const dir = await ensureNestedDirectory(rootHandle, parts);
+          const handle = await dir.getFileHandle(filename, { create: true });
+          const writable = await handle.createWritable();
+          registerStreamWriter(fileInfo.id, writable);
+          requestFile(fileInfo.id);
+        }
+        showToast(`已发起 ${targetFiles.length} 个文件同步`, 'success');
+        return;
+      } catch (e: unknown) {
+        if (e instanceof DOMException && e.name === 'AbortError') return;
+      }
+    }
+
+    targetFiles.forEach(file => requestFile(file.id));
+  };
+
   const pickupLink = pickupCode ? generateShortUrl(typeof window !== 'undefined' ? window.location.origin : '', { type: 'webrtc', mode: 'receive', code: pickupCode }) : '';
 
   return (
@@ -580,25 +708,39 @@ export const WebRTCFileTransfer: React.FC = () => {
       <div className="flex justify-center mb-4 sm:mb-6">
         <div className="bg-white/80 backdrop-blur-sm rounded-xl p-1 shadow-lg">
           <Button
-            variant={mode === 'send' ? 'default' : 'ghost'}
-            onClick={() => updateMode('send')}
+            variant={mode === 'send' && sendMode === 'file' ? 'default' : 'ghost'}
+            onClick={() => {
+              setSendMode('file');
+              updateMode('send');
+            }}
             className="px-4 sm:px-6 py-2 rounded-lg text-sm"
           >
             <Upload className="w-4 h-4 mr-1.5 sm:mr-2" />
             发送文件
           </Button>
           <Button
-            variant={mode === 'receive' ? 'default' : 'ghost'}
+            variant={mode === 'receive' && receiveType !== 'folder' ? 'default' : 'ghost'}
             onClick={() => updateMode('receive')}
             className="px-4 sm:px-6 py-2 rounded-lg text-sm"
           >
             <Download className="w-4 h-4 mr-1.5 sm:mr-2" />
             接收文件
           </Button>
+          <Button
+            variant={(mode === 'send' && sendMode === 'folder') || (mode === 'receive' && receiveType === 'folder') ? 'default' : 'ghost'}
+            onClick={() => {
+              setSendMode('folder');
+              updateMode('send');
+            }}
+            className="px-4 sm:px-6 py-2 rounded-lg text-sm"
+          >
+            <FolderSync className="w-4 h-4 mr-1.5 sm:mr-2" />
+            同步目录
+          </Button>
         </div>
       </div>
 
-      {mode === 'send' ? (
+      {mode === 'send' && sendMode === 'file' ? (
         <div className="bg-white/80 backdrop-blur-sm rounded-xl p-4 sm:p-6 shadow-lg border border-white/20 animate-fade-in-up">
           {/* 连接状态显示 */}
 
@@ -618,22 +760,46 @@ export const WebRTCFileTransfer: React.FC = () => {
             disabled={!!currentTransferFile}
           />
         </div>
+      ) : mode === 'send' && sendMode === 'folder' ? (
+        <div className="bg-white/80 backdrop-blur-sm rounded-xl p-4 sm:p-6 shadow-lg border border-white/20 animate-fade-in-up">
+          <WebRTCFolderSend
+            pickupCode={pickupCode}
+            pickupLink={pickupLink}
+            payload={folderPayload}
+            onPayloadChange={handleFolderPayloadChange}
+            onGenerateCode={generateCode}
+            onReset={resetRoom}
+            onCopyCode={copyCode}
+            onCopyLink={copyLink}
+            fileProgress={folderFileProgress}
+          />
+        </div>
       ) : (
         <div className="bg-white/80 backdrop-blur-sm rounded-xl p-4 sm:p-6 shadow-lg border border-white/20 animate-fade-in-up">
-         
-          
-          <WebRTCFileReceive
-            onJoinRoom={joinRoom}
-            files={fileList}
-            onDownloadFile={handleDownloadRequest}
-            isConnected={isConnected}
-            isConnecting={isConnecting}
-            isWebSocketConnected={isWebSocketConnected}
-            downloadedFiles={downloadedFiles}
-            error={error}
-            onReset={resetConnection}
-            pickupCode={pickupCode}
-          />
+          {receiveType === 'folder' ? (
+            <WebRTCFolderReceive
+              pickupCode={pickupCode}
+              payload={receivedFolderPayload}
+              selectedFolderPath={selectedFolderPath}
+              onSelectFolderPath={setSelectedFolderPath}
+              onSyncFolderAll={handleSyncFolderAll}
+              onDownloadSingle={handleDownloadRequest}
+              fileProgress={folderFileProgress}
+            />
+          ) : (
+            <WebRTCFileReceive
+              onJoinRoom={joinRoom}
+              files={fileList}
+              onDownloadFile={handleDownloadRequest}
+              isConnected={isConnected}
+              isConnecting={isConnecting}
+              isWebSocketConnected={isWebSocketConnected}
+              downloadedFiles={downloadedFiles}
+              error={error}
+              onReset={resetConnection}
+              pickupCode={pickupCode}
+            />
+          )}
         </div>
       )}
 

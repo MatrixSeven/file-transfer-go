@@ -224,6 +224,8 @@ export function WebRTCFileReceive({
               const isDownloading = file.status === 'downloading';
               const isCompleted = file.status === 'completed';
               const hasDownloadedFile = downloadedFiles?.has(file.id);
+              const canSaveLocally = !!hasDownloadedFile;
+              const isTransferDone = isCompleted || hasDownloadedFile;
               const currentProgress = file.progress;
               const currentSpeed = file.speed;
               const currentEta = file.eta;
@@ -246,31 +248,33 @@ export function WebRTCFileReceive({
                       <div className="flex-1 min-w-0">
                         <p className="font-medium text-slate-800 truncate text-sm sm:text-base">{file.name}</p>
                         <p className="text-sm text-slate-500">{formatFileSize(file.size)}</p>
-                        {hasDownloadedFile && (
-                          <p className="text-xs text-emerald-600 font-medium">✅ 传输完成，点击保存</p>
+                        {isTransferDone && (
+                          <p className="text-xs text-emerald-600 font-medium">✅ {canSaveLocally ? '传输完成，点击保存' : '传输完成，已写入目标位置'}</p>
                         )}
                       </div>
                     </div>
                     <Button
                       onClick={() => onDownloadFile(file.id)}
-                      disabled={!isConnected || isDownloading}
+                      disabled={!isConnected || isDownloading || (isCompleted && !canSaveLocally)}
                       className={`px-6 py-2 rounded-lg font-medium shadow-lg transition-all duration-200 hover:shadow-xl ${
-                        hasDownloadedFile 
+                        canSaveLocally 
                           ? 'bg-gradient-to-r from-blue-500 to-indigo-500 hover:from-blue-600 hover:to-indigo-600 text-white'
+                          : isTransferDone
+                          ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
                           : isDownloading
                           ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
                           : 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white'
                       }`}
                     >
                       <Download className="w-4 h-4 mr-2" />
-                      {isDownloading ? '传输中...' : hasDownloadedFile ? '保存文件' : '开始传输'}
+                      {isDownloading ? '传输中...' : canSaveLocally ? '保存文件' : isTransferDone ? '已完成' : '开始传输'}
                     </Button>
                   </div>
                   
                   {(isDownloading || isCompleted) && currentProgress > 0 && (
                     <div className="mt-3 space-y-1.5">
                       <div className="flex justify-between items-center text-[11px] sm:text-xs text-slate-600">
-                        <span>{hasDownloadedFile ? '传输完成' : '正在传输...'}</span>
+                        <span>{isTransferDone ? '传输完成' : '正在传输...'}</span>
                         <span className="inline-flex items-center justify-center tabular-nums font-mono text-[11px] sm:text-xs font-semibold text-slate-700 bg-slate-100 rounded-md px-2 py-0.5 min-w-[56px]">
                           {currentProgress.toFixed(1)}%
                         </span>
@@ -278,7 +282,7 @@ export function WebRTCFileReceive({
                       <div className="w-full bg-slate-200 rounded-full h-2">
                         <div 
                           className={`h-2 rounded-full transition-all duration-300 ${
-                            hasDownloadedFile
+                            isTransferDone
                               ? 'bg-gradient-to-r from-emerald-500 to-emerald-600' 
                               : 'bg-gradient-to-r from-emerald-500 to-teal-500'
                           }`}
