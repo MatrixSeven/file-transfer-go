@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { ChevronDown, ChevronRight, File as FileIcon, Folder, FolderOpen, FolderSync } from 'lucide-react';
+import { ChevronDown, ChevronRight, File as FileIcon, Folder, FolderOpen, FolderSync, Upload } from 'lucide-react';
 import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
 import type { FileInfo, FolderNode, FolderSyncPayload } from '@/types';
@@ -38,7 +38,20 @@ export function WebRTCFolderSend({
   fileProgress,
 }: WebRTCFolderSendProps) {
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [supportsDirectoryDrop, setSupportsDirectoryDrop] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set(['']));
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hasWebkitEntry =
+      typeof DataTransferItem !== 'undefined' &&
+      typeof DataTransferItem.prototype.webkitGetAsEntry === 'function';
+    const hasFsHandle =
+      typeof DataTransferItem !== 'undefined' &&
+      typeof (DataTransferItem.prototype as DataTransferItem & { getAsFileSystemHandle?: unknown }).getAsFileSystemHandle === 'function';
+    setSupportsDirectoryDrop(hasWebkitEntry || hasFsHandle);
+  }, []);
 
   const formatFileSize = (bytes: number): string => {
     if (bytes === 0) return '0 Bytes';
@@ -110,6 +123,30 @@ export function WebRTCFolderSend({
 
   const handleFolderInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    const built = buildPayload(files);
+    onPayloadChange(built.payload, built.map);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!supportsDirectoryDrop) return;
+    e.preventDefault();
+    setIsDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!supportsDirectoryDrop) return;
+    e.preventDefault();
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    if (!supportsDirectoryDrop) return;
+    e.preventDefault();
+    setIsDragOver(false);
+    const files = Array.from(e.dataTransfer.files || []);
     if (files.length === 0) return;
     const built = buildPayload(files);
     onPayloadChange(built.payload, built.map);
@@ -197,6 +234,7 @@ export function WebRTCFolderSend({
     let latestSpeed = 0;
     let latestEta = 0;
     let hasActive = false;
+    let currentFileName = '';
     payload.files.forEach(file => {
       const prog = fileProgress.get(file.id);
       if (prog) {
@@ -204,6 +242,7 @@ export function WebRTCFolderSend({
         completedBytes += (prog.progress / 100) * file.size;
         if (prog.progress < 100) {
           hasActive = true;
+          currentFileName = prog.fileName;
           if (prog.speed) latestSpeed = prog.speed;
           if (prog.eta) latestEta = prog.eta;
         }
@@ -214,7 +253,7 @@ export function WebRTCFolderSend({
     // 平滑到 100KB 步长，避免显示疯狂抖动
     const SMOOTH = 100 * 1024;
     const smoothedCompleted = Math.round(completedBytes / SMOOTH) * SMOOTH;
-    return { pct, completedBytes: smoothedCompleted, totalBytes, speed: latestSpeed, eta: latestEta, hasActive };
+    return { pct, completedBytes: smoothedCompleted, totalBytes, speed: latestSpeed, eta: latestEta, hasActive, currentFileName };
   }, [fileProgress, payload.files]);
 
   const renderNodes = (nodes: TreeNode[], depth: number): React.ReactNode => {
@@ -278,36 +317,161 @@ export function WebRTCFolderSend({
 
   return (
     <div className="space-y-4 sm:space-y-6">
-      <div className="flex items-center justify-between mb-4 sm:mb-6">
-        <div className="flex items-center space-x-3">
-          <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
-            <FolderSync className="w-5 h-5 text-white" />
+      {payload.files.length === 0 && !pickupCode ? (
+        <>
+          <div className="flex items-center justify-between mb-4 sm:mb-6">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
+                <FolderSync className="w-5 h-5 text-white" />
+              </div>
+              <div>
+                <h2 className="text-lg font-semibold text-slate-800">选择目录</h2>
+                <p className="text-sm text-slate-600">拖拽目录到下方区域或点击选择目录</p>
+              </div>
+            </div>
+            <ConnectionStatus currentRoom={null} />
           </div>
-          <div>
-            <h3 className="text-lg font-semibold text-slate-800">目录同步（发送）</h3>
-            <p className="text-sm text-slate-600">选择目录后分享同步码</p>
-          </div>
-        </div>
-        <ConnectionStatus currentRoom={pickupCode ? { code: pickupCode, role: 'sender' } : null} />
-      </div>
 
-      <div className="flex flex-col sm:flex-row gap-3">
-        <Button
-          variant="outline"
-          onClick={() => folderInputRef.current?.click()}
-          className="px-6 py-3 rounded-xl border-slate-300 text-slate-600 hover:bg-slate-50 flex-1"
-        >
-          <FolderOpen className="w-4 h-4 mr-2" />
-          选择目录
-        </Button>
-        <Button
-          variant="outline"
-          onClick={onReset}
-          className="px-6 py-3 rounded-xl border-red-300 text-red-600 hover:bg-red-50"
-        >
-          关闭房间
-        </Button>
-      </div>
+          <div
+            className={`upload-area rounded-xl p-6 sm:p-8 md:p-12 text-center cursor-pointer ${
+              supportsDirectoryDrop && isDragOver ? 'drag-active' : ''
+            }`}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            onClick={() => folderInputRef.current?.click()}
+          >
+            <div className={`transition-all duration-300 ${supportsDirectoryDrop && isDragOver ? 'scale-110' : ''}`}>
+              <div className="w-12 h-12 sm:w-16 sm:h-16 md:w-20 md:h-20 mx-auto mb-3 sm:mb-4 md:mb-6 bg-gradient-to-br from-emerald-100 to-teal-100 rounded-full flex items-center justify-center">
+                <Upload className={`w-6 h-6 sm:w-8 sm:h-8 md:w-10 md:h-10 transition-colors duration-300 ${
+                  supportsDirectoryDrop && isDragOver ? 'text-emerald-600' : 'text-slate-400'
+                }`} />
+              </div>
+              <div className="space-y-2">
+                <p className="text-lg sm:text-xl font-medium text-slate-700">
+                  {supportsDirectoryDrop
+                    ? (isDragOver ? '释放目录' : '拖拽目录到这里')
+                    : '点击选择目录'}
+                </p>
+                {supportsDirectoryDrop && (
+                  <p className="text-sm sm:text-base text-slate-500">
+                    或者 <span className="text-emerald-600 font-medium underline">点击选择目录</span>
+                  </p>
+                )}
+                <p className="text-xs sm:text-sm text-slate-400 mt-4">
+                  支持目录结构同步，WebRTC 点对点传输
+                </p>
+              </div>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="flex items-center justify-between mb-4 sm:mb-6">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
+                <FolderSync className="w-5 h-5 text-white" />
+              </div>
+              <div>
+                <h3 className="text-lg font-semibold text-slate-800">已选择目录</h3>
+                <p className="text-sm text-slate-600">{summary.folderCount} 个目录，{summary.fileCount} 个文件准备同步</p>
+              </div>
+            </div>
+            <ConnectionStatus currentRoom={pickupCode ? { code: pickupCode, role: 'sender' } : null} />
+          </div>
+
+          <div className="bg-gradient-to-r from-slate-50 to-blue-50 border border-slate-200 rounded-xl p-4 space-y-3">
+            <div className="text-sm text-slate-700">
+              已选择 <span className="font-semibold">{summary.folderCount}</span> 个目录，
+              <span className="font-semibold"> {summary.fileCount} </span>个文件，
+              总大小 <span className="font-semibold">{formatFileSize(summary.totalSize)}</span>
+            </div>
+            {totalProgress && (
+              <div className={`border rounded-lg px-3 py-2.5 ${totalProgress.hasActive ? 'bg-blue-50 border-blue-200' : 'bg-emerald-50 border-emerald-200'}`}>
+                {totalProgress.hasActive && totalProgress.currentFileName && (
+                  <div className="mb-2 text-xs text-slate-600 truncate">
+                    当前文件: <span className="font-medium text-slate-800">{totalProgress.currentFileName}</span>
+                  </div>
+                )}
+                <div className="flex justify-between items-center text-xs mb-1.5">
+                  <span className={totalProgress.hasActive ? 'text-blue-700 font-medium' : 'text-emerald-700 font-medium'}>
+                    {totalProgress.hasActive ? '正在发送...' : '发送完成'}
+                  </span>
+                  <div className="flex items-center gap-2 tabular-nums font-mono">
+                    {totalProgress.hasActive && totalProgress.speed > 0 && (
+                      <span className="text-slate-500">{formatSpeed(totalProgress.speed)}</span>
+                    )}
+                    {totalProgress.hasActive && totalProgress.eta > 0 && (
+                      <span className="text-slate-500">{formatETA(totalProgress.eta)}</span>
+                    )}
+                    <span className={`font-semibold ${totalProgress.hasActive ? 'text-blue-600' : 'text-emerald-600'}`}>
+                      {totalProgress.pct.toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+                <div className={`rounded-full h-2 ${totalProgress.hasActive ? 'bg-blue-200' : 'bg-emerald-200'}`}>
+                  <div
+                    className={`h-2 rounded-full transition-all duration-300 ${totalProgress.hasActive ? 'bg-blue-500' : 'bg-emerald-500'}`}
+                    style={{ width: `${Math.min(totalProgress.pct, 100)}%` }}
+                  />
+                </div>
+                <div className="text-[10px] text-slate-400 mt-1 tabular-nums font-mono">
+                  {formatFileSize(totalProgress.completedBytes)} / {formatFileSize(totalProgress.totalBytes)}
+                </div>
+              </div>
+            )}
+            <div className="max-h-64 overflow-auto border border-slate-200 bg-white rounded-lg py-2">
+              {renderNodes(fileTree.sortNode(fileTree.root), 0)}
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-3">
+            {!pickupCode ? (
+              <>
+                <Button
+                  onClick={onGenerateCode}
+                  disabled={payload.files.length === 0}
+                  className="button-primary text-white px-6 sm:px-8 py-3 rounded-xl font-medium flex-1 min-w-0 shadow-lg"
+                >
+                  <FolderSync className="w-4 h-4 mr-2" />
+                  生成同步码
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => folderInputRef.current?.click()}
+                  className="px-6 sm:px-8 py-3 rounded-xl font-medium"
+                >
+                  重新选择目录
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={onReset}
+                  className="text-red-600 hover:bg-red-50 px-6 sm:px-8 py-3 rounded-xl font-medium"
+                >
+                  重新选择
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => folderInputRef.current?.click()}
+                  className="px-6 py-3 rounded-xl border-slate-300 text-slate-600 hover:bg-slate-50 flex-1"
+                >
+                  重新选择目录
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={onReset}
+                  className="px-6 py-3 rounded-xl border-red-300 text-red-600 hover:bg-red-50"
+                >
+                  关闭房间
+                </Button>
+              </>
+            )}
+          </div>
+        </>
+      )}
 
       <input
         ref={folderInputRef}
@@ -317,57 +481,6 @@ export function WebRTCFolderSend({
         onChange={handleFolderInput}
         {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
       />
-
-      {payload.files.length === 0 ? (
-        <div className="text-sm text-slate-500">尚未选择目录</div>
-      ) : (
-        <div className="bg-gradient-to-r from-slate-50 to-blue-50 border border-slate-200 rounded-xl p-4 space-y-3">
-          <div className="text-sm text-slate-700">
-            已选择 <span className="font-semibold">{summary.folderCount}</span> 个目录，
-            <span className="font-semibold"> {summary.fileCount} </span>个文件，
-            总大小 <span className="font-semibold">{formatFileSize(summary.totalSize)}</span>
-          </div>
-          {totalProgress && (
-            <div className={`border rounded-lg px-3 py-2.5 ${totalProgress.hasActive ? 'bg-blue-50 border-blue-200' : 'bg-emerald-50 border-emerald-200'}`}>
-              <div className="flex justify-between items-center text-xs mb-1.5">
-                <span className={totalProgress.hasActive ? 'text-blue-700 font-medium' : 'text-emerald-700 font-medium'}>
-                  {totalProgress.hasActive ? '正在发送...' : '发送完成'}
-                </span>
-                <div className="flex items-center gap-2 tabular-nums font-mono">
-                  {totalProgress.hasActive && totalProgress.speed > 0 && (
-                    <span className="text-slate-500">{formatSpeed(totalProgress.speed)}</span>
-                  )}
-                  {totalProgress.hasActive && totalProgress.eta > 0 && (
-                    <span className="text-slate-500">{formatETA(totalProgress.eta)}</span>
-                  )}
-                  <span className={`font-semibold ${totalProgress.hasActive ? 'text-blue-600' : 'text-emerald-600'}`}>
-                    {totalProgress.pct.toFixed(1)}%
-                  </span>
-                </div>
-              </div>
-              <div className={`rounded-full h-2 ${totalProgress.hasActive ? 'bg-blue-200' : 'bg-emerald-200'}`}>
-                <div
-                  className={`h-2 rounded-full transition-all duration-300 ${totalProgress.hasActive ? 'bg-blue-500' : 'bg-emerald-500'}`}
-                  style={{ width: `${Math.min(totalProgress.pct, 100)}%` }}
-                />
-              </div>
-              <div className="text-[10px] text-slate-400 mt-1 tabular-nums font-mono">
-                {formatFileSize(totalProgress.completedBytes)} / {formatFileSize(totalProgress.totalBytes)}
-              </div>
-            </div>
-          )}
-          <div className="max-h-64 overflow-auto border border-slate-200 bg-white rounded-lg py-2">
-            {renderNodes(fileTree.sortNode(fileTree.root), 0)}
-          </div>
-        </div>
-      )}
-
-      {!pickupCode && (
-        <Button onClick={onGenerateCode} className="w-full" disabled={payload.files.length === 0}>
-          <FolderSync className="w-4 h-4 mr-2" />
-          生成同步码
-        </Button>
-      )}
 
       {pickupCode && pickupLink && (
         <RoomInfoDisplay

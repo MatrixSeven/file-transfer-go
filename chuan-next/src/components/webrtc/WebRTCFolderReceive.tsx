@@ -132,6 +132,7 @@ export function WebRTCFolderReceive({
     let latestSpeed = 0;
     let latestEta = 0;
     let hasActive = false;
+    let currentFileName = '';
     payload.files.forEach(file => {
       const prog = fileProgress.get(file.id);
       if (prog) {
@@ -139,6 +140,7 @@ export function WebRTCFolderReceive({
         completedBytes += (prog.progress / 100) * file.size;
         if (prog.progress < 100) {
           hasActive = true;
+          currentFileName = prog.fileName;
           if (prog.speed) latestSpeed = prog.speed;
           if (prog.eta) latestEta = prog.eta;
         }
@@ -149,7 +151,7 @@ export function WebRTCFolderReceive({
     // 平滑到 100KB 步长，避免显示疯狂抖动
     const SMOOTH = 100 * 1024;
     const smoothedCompleted = Math.round(completedBytes / SMOOTH) * SMOOTH;
-    return { pct, completedBytes: smoothedCompleted, totalBytes, speed: latestSpeed, eta: latestEta, hasActive };
+    return { pct, completedBytes: smoothedCompleted, totalBytes, speed: latestSpeed, eta: latestEta, hasActive, currentFileName };
   }, [fileProgress, payload.files]);
 
   const renderNodes = (nodes: TreeNode[], depth: number): React.ReactNode => {
@@ -252,6 +254,11 @@ export function WebRTCFolderReceive({
       {/* 总进度条 */}
       {totalProgress && (
         <div className={`border rounded-lg px-4 py-3 ${totalProgress.hasActive ? 'bg-blue-50 border-blue-200' : 'bg-emerald-50 border-emerald-200'}`}>
+          {totalProgress.hasActive && totalProgress.currentFileName && (
+            <div className="mb-2 text-xs text-slate-600 truncate">
+              当前文件: <span className="font-medium text-slate-800">{totalProgress.currentFileName}</span>
+            </div>
+          )}
           <div className="flex justify-between items-center text-xs mb-1.5">
             <span className={totalProgress.hasActive ? 'text-blue-700 font-medium' : 'text-emerald-700 font-medium'}>
               {totalProgress.hasActive ? '正在传输...' : '传输完成'}

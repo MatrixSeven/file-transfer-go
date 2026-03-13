@@ -28,6 +28,11 @@ const formatFileSize = (bytes: number): string => {
 
 export const WebRTCFileTransfer: React.FC = () => {
   const { showToast } = useToast();
+
+  type TabTarget = {
+    mode: 'send' | 'receive';
+    sendMode?: 'file' | 'folder';
+  };
   
   // 站点功能配置
   const { features, config } = useSiteFeatures();
@@ -65,6 +70,10 @@ export const WebRTCFileTransfer: React.FC = () => {
     fileSize: number;
     maxSize: number;
   }>({ open: false, fileName: '', fileSize: 0, maxSize: 0 });
+  const [tabSwitchDialog, setTabSwitchDialog] = useState<{
+    open: boolean;
+    target: TabTarget | null;
+  }>({ open: false, target: null });
   
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderFileMapRef = useRef<Map<string, File>>(new Map());
@@ -77,6 +86,9 @@ export const WebRTCFileTransfer: React.FC = () => {
     speed?: number;
     eta?: number;
   }>>(new Map());
+  const folderDownloadQueueRef = useRef<string[]>([]);
+  const folderQueuedSetRef = useRef<Set<string>>(new Set());
+  const activeFolderDownloadRef = useRef<string | null>(null);
 
   // 创建共享连接
   const connection = useSharedWebRTCManager();
@@ -128,7 +140,6 @@ export const WebRTCFileTransfer: React.FC = () => {
     setDownloadedFiles,
     handleFileSelect,
     clearFiles,
-    resetFiles,
     updateFileStatus,
     updateFileProgress
   } = useFileStateManager({
@@ -158,6 +169,16 @@ export const WebRTCFileTransfer: React.FC = () => {
     onModeChange: setMode,
     onAutoJoinRoom: joinRoom
   });
+
+  const applyTabTarget = useCallback((target: TabTarget) => {
+    if (target.mode === 'receive') {
+      updateMode('receive');
+      return;
+    }
+
+    setSendMode(target.sendMode || 'file');
+    updateMode('send');
+  }, [updateMode]);
 
   // === 中继降级拦截器：根据站点配置决定 P2P 失败后的行为 ===
   const configRef = useRef(config);
@@ -329,24 +350,130 @@ export const WebRTCFileTransfer: React.FC = () => {
   };
 
   // 重置连接状态 (用于连接失败后重新输入)
-  const resetConnection = () => {
-    console.log('=== 重置连接状态 ===');
-    
-    // 断开当前连接
-    disconnect();
-    
-    // 清空状态
+  const clearTransferState = useCallback(() => {
     setPickupCode('');
-    resetFiles();
+    setCurrentTransferFile(null);
+    setSelectedFiles([]);
+    setFileList([]);
+    setDownloadedFiles(new Map());
+    setStreamedFiles(new Set());
     setFolderPayload({ folders: [], files: [] });
     setReceivedFolderPayload({ folders: [], files: [] });
     setSelectedFolderPath('');
     setReceiveType('unknown');
     setFolderFileProgress(new Map());
+    folderFileMapRef.current = new Map();
+    folderDownloadQueueRef.current = [];
+    folderQueuedSetRef.current.clear();
+    activeFolderDownloadRef.current = null;
+  }, [setSelectedFiles, setFileList, setDownloadedFiles]);
+
+  const leaveCurrentRoom = useCallback(() => {
+    disconnect();
+    clearTransferState();
+  }, [disconnect, clearTransferState]);
+
+  const resetConnection = () => {
+    console.log('=== 重置连接状态 ===');
+    leaveCurrentRoom();
 
     // 如果是接收模式，需要手动更新URL
     // URL处理逻辑已经移到 hook 中
   };
+
+  const requestFile = useCallback((fileId: string): boolean => {
+    if (mode !== 'receive') {
+      console.error('requestFile只能在接收模式下调用');
+      return false;
+    }
+
+    if (!isConnected || error) {
+      showToast('连接已断开，请重新连接后再试', "error");
+      return false;
+    }
+
+    const fileInfo = fileList.find(f => f.id === fileId) || receivedFolderPayload.files.find(f => f.id === fileId);
+    if (!fileInfo) {
+      console.error('找不到文件信息:', fileId);
+      showToast('找不到文件信息', "error");
+      return false;
+    }
+
+    if (connection.transportMode === 'relay') {
+      const maxMB = parseInt(configRef.current.relay_max_file_size || '0', 10);
+      if (maxMB > 0 && fileInfo.size > maxMB * 1024 * 1024) {
+        setFileSizeDialog({ open: true, fileName: fileInfo.name, fileSize: fileInfo.size, maxSize: maxMB * 1024 * 1024 });
+        return false;
+      }
+    }
+
+    console.log('=== 开始请求文件 ===');
+    console.log('文件信息:', { name: fileInfo.name, id: fileId, size: fileInfo.size });
+    console.log('当前文件状态:', fileInfo.status);
+    console.log('WebRTC连接状态:', { isConnected, isTransferring: !!currentTransferFile });
+
+    setFileList(prev => {
+      if (!prev.some(item => item.id === fileId)) {
+        return prev;
+      }
+      const updated = prev.map(item =>
+        item.id === fileId
+          ? { ...item, status: 'downloading' as const, progress: 0 }
+          : item
+      );
+      console.log('更新后的文件列表:', updated.find(f => f.id === fileId));
+      return updated;
+    });
+
+    console.log('调用hook的requestFile...');
+    try {
+      requestFileFromHook(fileId, fileInfo.name);
+      return true;
+    } catch (requestError) {
+      console.error('请求文件失败:', requestError);
+      showToast(`请求文件失败: ${fileInfo.name}`, "error");
+
+      setFileList(prev => prev.map(item =>
+        item.id === fileId
+          ? { ...item, status: 'ready' as const, progress: 0 }
+          : item
+      ));
+      return false;
+    }
+  }, [mode, isConnected, error, fileList, receivedFolderPayload.files, connection.transportMode, currentTransferFile, requestFileFromHook, showToast, setFileList]);
+
+  const startNextFolderDownload = useCallback(() => {
+    if (mode !== 'receive') return;
+    if (activeFolderDownloadRef.current) return;
+
+    while (folderDownloadQueueRef.current.length > 0) {
+      const nextFileId = folderDownloadQueueRef.current.shift();
+      if (!nextFileId) break;
+      folderQueuedSetRef.current.delete(nextFileId);
+      activeFolderDownloadRef.current = nextFileId;
+
+      const started = requestFile(nextFileId);
+      if (started) {
+        return;
+      }
+
+      activeFolderDownloadRef.current = null;
+    }
+  }, [mode, requestFile]);
+
+  const enqueueFolderDownloads = useCallback((fileIds: string[]) => {
+    const validIds = fileIds.filter(Boolean);
+    if (validIds.length === 0) return;
+
+    validIds.forEach(fileId => {
+      if (fileId === activeFolderDownloadRef.current) return;
+      if (folderQueuedSetRef.current.has(fileId)) return;
+      folderDownloadQueueRef.current.push(fileId);
+      folderQueuedSetRef.current.add(fileId);
+    });
+
+    startNextFolderDownload();
+  }, [startNextFolderDownload]);
 
   // === 注册所有数据通道回调 ===
   useEffect(() => {
@@ -372,6 +499,10 @@ export const WebRTCFileTransfer: React.FC = () => {
           setDownloadedFiles(prev => new Map(prev.set(fileData.id, fileData.file)));
         }
         updateFileStatus(fileData.id, 'completed', 100);
+        if (activeFolderDownloadRef.current === fileData.id) {
+          activeFolderDownloadRef.current = null;
+          startNextFolderDownload();
+        }
       }),
       onFileProgress((progressInfo) => {
         if (error) return;
@@ -443,7 +574,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     return () => cleanups.forEach(cleanup => cleanup());
   }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onFileRequested, onTransferKind, onFolderListRequested,
       mode, receiveType, selectedFiles, sendMode, sendFile, showToast, updateFileStatus, updateFileProgress,
-      folderPayload, sendFolderList, requestFolderList, error, receivedFolderPayload.files]);
+      folderPayload, sendFolderList, requestFolderList, error, receivedFolderPayload.files, startNextFolderDownload]);
 
   useEffect(() => {
     if (mode !== 'send') return;
@@ -479,6 +610,9 @@ export const WebRTCFileTransfer: React.FC = () => {
         showToast('与服务器的连接已断开，请重新连接', "error");
       }
       setCurrentTransferFile(null);
+      folderDownloadQueueRef.current = [];
+      folderQueuedSetRef.current.clear();
+      activeFolderDownloadRef.current = null;
       setFileList(prev => {
         const hasDownloading = prev.some(item => item.status === 'downloading');
         return hasDownloading
@@ -487,72 +621,6 @@ export const WebRTCFileTransfer: React.FC = () => {
       });
     }
   }, [error, isConnected, isConnecting, isWebSocketConnected, pickupCode, showToast, currentTransferFile, fileList.length]);
-
-  // 请求下载文件（接收方调用）
-  const requestFile = (fileId: string) => {
-    if (mode !== 'receive') {
-      console.error('requestFile只能在接收模式下调用');
-      return;
-    }
-
-    // 检查连接状态
-    if (!isConnected || error) {
-      showToast('连接已断开，请重新连接后再试', "error");
-      return;
-    }
-
-    const fileInfo = fileList.find(f => f.id === fileId) || receivedFolderPayload.files.find(f => f.id === fileId);
-    if (!fileInfo) {
-      console.error('找不到文件信息:', fileId);
-      showToast('找不到文件信息', "error");
-      return;
-    }
-
-    // 中继模式下检查文件大小限制
-    if (connection.transportMode === 'relay') {
-      const maxMB = parseInt(configRef.current.relay_max_file_size || '0', 10);
-      if (maxMB > 0 && fileInfo.size > maxMB * 1024 * 1024) {
-        setFileSizeDialog({ open: true, fileName: fileInfo.name, fileSize: fileInfo.size, maxSize: maxMB * 1024 * 1024 });
-        return;
-      }
-    }
-    
-    console.log('=== 开始请求文件 ===');
-    console.log('文件信息:', { name: fileInfo.name, id: fileId, size: fileInfo.size });
-    console.log('当前文件状态:', fileInfo.status);
-    console.log('WebRTC连接状态:', { isConnected, isTransferring: !!currentTransferFile });
-    
-    // 更新文件状态为下载中
-    setFileList(prev => {
-      if (!prev.some(item => item.id === fileId)) {
-        return prev;
-      }
-      const updated = prev.map(item => 
-        item.id === fileId 
-          ? { ...item, status: 'downloading' as const, progress: 0 }
-          : item
-      );
-      console.log('更新后的文件列表:', updated.find(f => f.id === fileId));
-      return updated;
-    });
-    
-    // 使用hook的requestFile功能
-    console.log('调用hook的requestFile...');
-    try {
-      requestFileFromHook(fileId, fileInfo.name);
-      // 移除不必要的Toast - 请求状态在UI中已经显示
-    } catch (requestError) {
-      console.error('请求文件失败:', requestError);
-      showToast(`请求文件失败: ${fileInfo.name}`, "error");
-      
-      // 重置文件状态
-      setFileList(prev => prev.map(item => 
-        item.id === fileId 
-          ? { ...item, status: 'ready' as const, progress: 0 }
-          : item
-      ));
-    }
-  };
 
   // 复制取件码
   const copyCode = () => {
@@ -570,13 +638,37 @@ export const WebRTCFileTransfer: React.FC = () => {
   // 重置状态
   const resetRoom = () => {
     console.log('=== 重置房间 ===');
-    disconnect();
-    setPickupCode('');
-    setSelectedFiles([]);
-    setFileList([]);
-    setDownloadedFiles(new Map());
-    setStreamedFiles(new Set());
+    leaveCurrentRoom();
   };
+
+  const handleTabChange = useCallback((target: TabTarget) => {
+    const isSameTab = target.mode === mode && (target.mode === 'receive' || target.sendMode === sendMode);
+    if (isSameTab) return;
+
+    const hasActiveRoom = Boolean(pickupCode);
+    if (hasActiveRoom) {
+      setTabSwitchDialog({ open: true, target });
+      return;
+    }
+
+    applyTabTarget(target);
+  }, [mode, sendMode, pickupCode, applyTabTarget]);
+
+  const handleTabSwitchConfirm = useCallback(() => {
+    const target = tabSwitchDialog.target;
+    if (!target) {
+      setTabSwitchDialog({ open: false, target: null });
+      return;
+    }
+
+    leaveCurrentRoom();
+    applyTabTarget(target);
+    setTabSwitchDialog({ open: false, target: null });
+  }, [tabSwitchDialog.target, leaveCurrentRoom, applyTabTarget]);
+
+  const handleTabSwitchCancel = useCallback(() => {
+    setTabSwitchDialog({ open: false, target: null });
+  }, []);
 
   // 添加更多文件
   const addMoreFiles = () => {
@@ -642,7 +734,11 @@ export const WebRTCFileTransfer: React.FC = () => {
           });
           const writable = await handle.createWritable();
           registerStreamWriter(fileId, writable);
-          requestFile(fileId);
+          if (receiveType === 'folder') {
+            enqueueFolderDownloads([fileId]);
+          } else {
+            requestFile(fileId);
+          }
           return;
         } catch (e: unknown) {
           // 用户取消文件保存对话框
@@ -653,6 +749,11 @@ export const WebRTCFileTransfer: React.FC = () => {
     }
 
     // 回退：内存模式（Firefox/Safari）
+    if (receiveType === 'folder') {
+      enqueueFolderDownloads([fileId]);
+      return;
+    }
+
     requestFile(fileId);
   };
 
@@ -688,8 +789,8 @@ export const WebRTCFileTransfer: React.FC = () => {
           const handle = await dir.getFileHandle(filename, { create: true });
           const writable = await handle.createWritable();
           registerStreamWriter(fileInfo.id, writable);
-          requestFile(fileInfo.id);
         }
+        enqueueFolderDownloads(targetFiles.map(file => file.id));
         showToast(`已发起 ${targetFiles.length} 个文件同步`, 'success');
         return;
       } catch (e: unknown) {
@@ -697,7 +798,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       }
     }
 
-    targetFiles.forEach(file => requestFile(file.id));
+    enqueueFolderDownloads(targetFiles.map(file => file.id));
   };
 
   const pickupLink = pickupCode ? generateShortUrl(typeof window !== 'undefined' ? window.location.origin : '', { type: 'webrtc', mode: 'receive', code: pickupCode }) : '';
@@ -708,11 +809,16 @@ export const WebRTCFileTransfer: React.FC = () => {
       <div className="flex justify-center mb-4 sm:mb-6">
         <div className="bg-white/80 backdrop-blur-sm rounded-xl p-1 shadow-lg">
           <Button
+            variant={(mode === 'send' && sendMode === 'folder') || (mode === 'receive' && receiveType === 'folder') ? 'default' : 'ghost'}
+            onClick={() => handleTabChange({ mode: 'send', sendMode: 'folder' })}
+            className="px-4 sm:px-6 py-2 rounded-lg text-sm"
+          >
+            <FolderSync className="w-4 h-4 mr-1.5 sm:mr-2" />
+            同步目录
+          </Button>
+          <Button
             variant={mode === 'send' && sendMode === 'file' ? 'default' : 'ghost'}
-            onClick={() => {
-              setSendMode('file');
-              updateMode('send');
-            }}
+            onClick={() => handleTabChange({ mode: 'send', sendMode: 'file' })}
             className="px-4 sm:px-6 py-2 rounded-lg text-sm"
           >
             <Upload className="w-4 h-4 mr-1.5 sm:mr-2" />
@@ -720,22 +826,11 @@ export const WebRTCFileTransfer: React.FC = () => {
           </Button>
           <Button
             variant={mode === 'receive' && receiveType !== 'folder' ? 'default' : 'ghost'}
-            onClick={() => updateMode('receive')}
+            onClick={() => handleTabChange({ mode: 'receive' })}
             className="px-4 sm:px-6 py-2 rounded-lg text-sm"
           >
             <Download className="w-4 h-4 mr-1.5 sm:mr-2" />
             接收文件
-          </Button>
-          <Button
-            variant={(mode === 'send' && sendMode === 'folder') || (mode === 'receive' && receiveType === 'folder') ? 'default' : 'ghost'}
-            onClick={() => {
-              setSendMode('folder');
-              updateMode('send');
-            }}
-            className="px-4 sm:px-6 py-2 rounded-lg text-sm"
-          >
-            <FolderSync className="w-4 h-4 mr-1.5 sm:mr-2" />
-            同步目录
           </Button>
         </div>
       </div>
@@ -847,6 +942,17 @@ export const WebRTCFileTransfer: React.FC = () => {
         cancelText="关闭"
         type="warning"
         hideConfirm
+      />
+
+      <ConfirmDialog
+        isOpen={tabSwitchDialog.open}
+        onClose={handleTabSwitchCancel}
+        onConfirm={handleTabSwitchConfirm}
+        title="切换标签"
+        message="切换将退出当前传输并关闭当前房间连接。确认后会断开所有连接并退出房间，是否继续？"
+        confirmText="退出并切换"
+        cancelText="取消"
+        type="warning"
       />
 
       {/* 安全密码弹窗 */}
