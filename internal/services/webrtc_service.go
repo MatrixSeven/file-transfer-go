@@ -26,7 +26,7 @@ type WebRTCRoom struct {
 	Sender    *WebRTCClient
 	Receiver  *WebRTCClient
 	CreatedAt time.Time
-	ExpiresAt time.Time      // 添加过期时间
+	ExpiresAt time.Time // 添加过期时间
 }
 
 type WebRTCClient struct {
@@ -190,7 +190,8 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 检查房间是否已过期
-	if time.Now().After(room.ExpiresAt) {
+	// 发送方在线时房间始终有效，不受 TTL 限制
+	if time.Now().After(room.ExpiresAt) && room.Sender == nil {
 		log.Printf("房间已过期: %s", code)
 		conn.WriteJSON(map[string]interface{}{
 			"type":    "error",
@@ -250,11 +251,11 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 
 	// 连接关闭时清理
 	defer func() {
-		ws.removeClientFromRoom(code, clientID)
-		log.Printf("WebRTC客户端断开连接: %s (房间: %s)", clientID, code)
-
 		// 通知房间内其他客户端对方已断开连接
 		ws.notifyRoomDisconnection(code, clientID, client.Role)
+
+		ws.removeClientFromRoom(code, clientID)
+		log.Printf("WebRTC客户端断开连接: %s (房间: %s)", clientID, code)
 	}()
 
 	// 处理消息
@@ -295,7 +296,7 @@ func (ws *WebRTCService) addClientToRoom(code string, client *WebRTCClient) {
 				Type: "peer-joined",
 				From: client.ID,
 				Payload: map[string]interface{}{
-					"role": "sender",
+					"role":         "sender",
 					"network_hint": hint,
 				},
 			}
@@ -311,7 +312,7 @@ func (ws *WebRTCService) addClientToRoom(code string, client *WebRTCClient) {
 				Type: "peer-joined",
 				From: client.ID,
 				Payload: map[string]interface{}{
-					"role": "receiver",
+					"role":         "receiver",
 					"network_hint": hint,
 				},
 			}
@@ -323,11 +324,16 @@ func (ws *WebRTCService) addClientToRoom(code string, client *WebRTCClient) {
 // 从房间移除客户端
 func (ws *WebRTCService) removeClientFromRoom(code string, clientID string) {
 	ws.roomsMux.Lock()
-	defer ws.roomsMux.Unlock()
 
 	room := ws.rooms[code]
 	if room == nil {
+		ws.roomsMux.Unlock()
 		return
+	}
+
+	senderLeft := false
+	if room.Sender != nil && room.Sender.ID == clientID {
+		senderLeft = true
 	}
 
 	if room.Sender != nil && room.Sender.ID == clientID {
@@ -337,11 +343,33 @@ func (ws *WebRTCService) removeClientFromRoom(code string, clientID string) {
 		room.Receiver = nil
 	}
 
+	var receiverConnToClose *websocket.Conn
+	if senderLeft {
+		// 策略：发送方退出即清空房间
+		if room.Receiver != nil {
+			receiverConnToClose = room.Receiver.Connection
+			room.Receiver = nil
+		}
+		delete(ws.rooms, code)
+		ws.roomsMux.Unlock()
+		if receiverConnToClose != nil {
+			if err := receiverConnToClose.Close(); err != nil {
+				log.Printf("关闭接收方连接失败: room=%s, err=%v", code, err)
+			}
+		}
+		log.Printf("发送方已退出，立即清理WebRTC房间: %s", code)
+		return
+	}
+
 	// 如果房间为空，删除房间
 	if room.Sender == nil && room.Receiver == nil {
 		delete(ws.rooms, code)
+		ws.roomsMux.Unlock()
 		log.Printf("清理WebRTC房间: %s", code)
+		return
 	}
+
+	ws.roomsMux.Unlock()
 }
 
 // 转发信令消息
@@ -435,7 +463,12 @@ func (ws *WebRTCService) cleanupExpiredRooms() {
 		ws.roomsMux.Lock()
 		now := time.Now()
 		for code, room := range ws.rooms {
-			// 房间过期或无客户端连接则删除
+			// 策略：发送方在线时房间不过期
+			if room.Sender != nil {
+				continue
+			}
+
+			// 无发送方时按 TTL 清理；空房间也清理
 			if now.After(room.ExpiresAt) || (room.Sender == nil && room.Receiver == nil) {
 				delete(ws.rooms, code)
 				log.Printf("清理过期WebRTC房间: %s", code)
