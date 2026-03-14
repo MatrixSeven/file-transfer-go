@@ -118,6 +118,14 @@ export function useWebRTCConnectionCore(
     });
   }, []);
 
+  const isRelayActive = useCallback(() => {
+    const relayWs = relayWsRef.current;
+    if (relayWs && relayWs.readyState === WebSocket.OPEN) {
+      return true;
+    }
+    return stateManager.getState().transportMode === 'relay';
+  }, [stateManager]);
+
   // 清理连接
   const cleanup = useCallback((shouldNotifyDisconnect: boolean = false) => {
     console.log('[ConnectionCore] 清理连接, 是否发送断开通知:', shouldNotifyDisconnect);
@@ -347,7 +355,7 @@ export function useWebRTCConnectionCore(
         }
         isRelayFallbackInProgress.current = false;
         relayRequestSent.current = false; // 重置以允许后续重试
-        
+
         // 如果不是用户主动断开，且当前是中继模式
         if (!isUserDisconnecting.current && stateManager.getState().transportMode === 'relay') {
           stateManager.updateState({
@@ -521,6 +529,13 @@ export function useWebRTCConnectionCore(
 
     pc.oniceconnectionstatechange = () => {
       console.log('[ConnectionCore] 🧊 ICE连接状态变化:', pc.iceConnectionState);
+
+      // relay 已接管时，忽略后续 P2P ICE 失败/断开事件，避免污染中继状态
+      if (isRelayActive() && (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected')) {
+        console.log('[ConnectionCore] ⏭️ relay 已接管，忽略 P2P ICE 状态:', pc.iceConnectionState);
+        return;
+      }
+
       switch (pc.iceConnectionState) {
         case 'checking':
           console.log('[ConnectionCore] 🔍 正在检查ICE连接...');
@@ -566,6 +581,17 @@ export function useWebRTCConnectionCore(
 
     pc.onconnectionstatechange = () => {
       console.log('[ConnectionCore] 🔗 WebRTC连接状态变化:', pc.connectionState);
+
+      // relay 已接管时，忽略旧 P2P 连接状态（除 connected 仅做日志），防止 isPeerConnected 被回写为 false
+      if (isRelayActive()) {
+        if (pc.connectionState === 'connected') {
+          console.log('[ConnectionCore] ⓘ️ relay 模式下检测到 P2P connected，保持 relay 模式不切换');
+        } else {
+          console.log('[ConnectionCore] ⏭️ relay 已接管，忽略 P2P 连接状态:', pc.connectionState);
+        }
+        return;
+      }
+
       switch (pc.connectionState) {
         case 'connecting':
           console.log('[ConnectionCore] 🔄 WebRTC正在连接中...');

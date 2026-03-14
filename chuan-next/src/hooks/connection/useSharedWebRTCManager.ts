@@ -20,24 +20,27 @@ export function useSharedWebRTCManager(): WebRTCConnection {
   // 从 Zustand store 创建状态管理器
   const store = useWebRTCStore();
   const stateManager: WebRTCStateManager = useMemo(() => ({
-    getState: () => ({
-      isConnected: store.isConnected,
-      isConnecting: store.isConnecting,
-      isWebSocketConnected: store.isWebSocketConnected,
-      isPeerConnected: store.isPeerConnected,
-      error: store.error,
-      canRetry: store.canRetry,
-      currentRoom: store.currentRoom,
-      transportMode: store.transportMode,
-    }),
-    updateState: store.updateState,
-    setCurrentRoom: store.setCurrentRoom,
-    resetToInitial: store.resetToInitial,
-    isConnectedToRoom: (roomCode: string, role: 'sender' | 'receiver') =>
-      store.currentRoom?.code === roomCode &&
-      store.currentRoom?.role === role &&
-      store.isConnected,
-  }), [store]);
+    getState: () => {
+      const s = useWebRTCStore.getState();
+      return {
+        isConnected: s.isConnected,
+        isConnecting: s.isConnecting,
+        isWebSocketConnected: s.isWebSocketConnected,
+        isPeerConnected: s.isPeerConnected,
+        error: s.error,
+        canRetry: s.canRetry,
+        currentRoom: s.currentRoom,
+        transportMode: s.transportMode,
+      };
+    },
+    updateState: (updates) => useWebRTCStore.getState().updateState(updates),
+    setCurrentRoom: (room) => useWebRTCStore.getState().setCurrentRoom(room),
+    resetToInitial: () => useWebRTCStore.getState().resetToInitial(),
+    isConnectedToRoom: (roomCode: string, role: 'sender' | 'receiver') => {
+      const s = useWebRTCStore.getState();
+      return s.currentRoom?.code === roomCode && s.currentRoom?.role === role && s.isConnected;
+    },
+  }), []);
 
   const dataChannelManager = useWebRTCDataChannelManager(stateManager);
   const trackManager = useWebRTCTrackManager(stateManager);
