@@ -40,6 +40,11 @@ interface FileMetadata {
   type: string;
 }
 
+interface FileMetadataPayload extends FileMetadata {
+  resume?: boolean;
+  startChunk?: number;
+}
+
 // 文件块信息
 // 文件块元信息
 interface FileChunk {
@@ -66,11 +71,15 @@ interface TransferStatus {
 // 回调类型
 type FileReceivedCallback = (fileData: { id: string; file: File; streamed?: boolean }) => void;
 type FileRequestedCallback = (fileId: string, fileName: string) => void;
-type FileProgressCallback = (progressInfo: { fileId: string; fileName: string; progress: number; speed?: number; eta?: number }) => void;
+type FileProgressCallback = (progressInfo: { fileId: string; fileName: string; progress: number; speed?: number; eta?: number; receivedChunks?: number; totalChunks?: number }) => void;
 type FileListReceivedCallback = (fileList: FileInfo[]) => void;
 type FolderListReceivedCallback = (payload: FolderSyncPayload) => void;
 type TransferKindCallback = (kind: 'file' | 'folder') => void;
 type FolderListRequestedCallback = () => void;
+type ResumeRequestCallback = (payload: { clientId: string; fileId: string; receivedChunks: number }) => void;
+type ResumeAcceptCallback = (payload: { fileId: string; startChunk: number; totalChunks: number }) => void;
+type ResumeRejectCallback = (payload: { fileId: string; reason: string }) => void;
+type ProgressUpdateCallback = (fileId: string, receivedChunks: number) => void;
 
 const CHANNEL_NAME = 'file-transfer';
 const CHUNK_SIZE = 256 * 1024; // 256KB — WebRTC DataChannel 单次发送上限
@@ -81,8 +90,10 @@ const PROGRESS_LOG_INTERVAL = 50; // 每 50 个块打印一次日志
 
 // === 接收方驱动的流量控制 ===
 // 防止发送方以网速推数据，而接收方磁盘写入跟不上导致内存爆炸
-const FLOW_CONTROL_WINDOW = 64;   // 发送方最多领先接收方 64 个块 = 16MB
-const FLOW_ACK_INTERVAL = 32;     // 接收方每处理 32 个块发送一次 ACK = 8MB
+const FLOW_CONTROL_WINDOW = 256;  // 发送方最多领先接收方 256 个块 = 64MB
+const FLOW_ACK_INTERVAL = 64;     // 接收方每处理 64 个块发送一次 ACK = 16MB
+const FLOW_ACK_WAIT_TIMEOUT_MS = 15000; // 最长等待 ACK 15 秒，超时视为链路异常
+const STREAM_COMMIT_INTERVAL = 256; // 每 256 个块（64MB）提交一次 checkpoint，平衡吞吐与恢复精度
 
 /**
  * 文件传输业务层
@@ -106,13 +117,20 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     metadata: FileMetadata;
     chunks: ArrayBuffer[];      // 内存模式使用
     receivedChunks: number;
+    nextChunkToEnqueue: number; // 期望入队的下一个块索引（用于顺序校验）
     processedChunks: number;    // 已落盘/已存储的块数，用于流控 ACK
     streamWriter?: FileSystemWritableFileStream;  // 流式模式：直接写入磁盘
+    streamHandle?: FileSystemFileHandle; // 流式模式：用于周期性提交 checkpoint
+    committedChunks: number;    // 已提交到磁盘的块数（仅用于断点续传进度持久化）
     writeChain: Promise<void>;  // 流式写入链：保证串行写入 + 背压控制
+    writeError: Error | null;
   }>>(new Map());
 
   // 预注册的流写入器（在请求文件前由 UI 层通过 showSaveFilePicker 创建）
-  const pendingStreamWriters = useRef<Map<string, FileSystemWritableFileStream>>(new Map());
+  const pendingStreamWriters = useRef<Map<string, {
+    writer: FileSystemWritableFileStream;
+    handle?: FileSystemFileHandle;
+  }>>(new Map());
 
   // 发送端流量控制状态（接收 file-flow-ack 后唤醒发送循环）
   const flowControl = useRef<Map<string, {
@@ -120,8 +138,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     waiters: Array<() => void>;       // 等待 ACK 的 resolve 回调
   }>>(new Map());
 
-  // 当前期望的文件块
-  const expectedChunk = useRef<FileChunk | null>(null);
+  // 当前期望的文件块队列（按消息顺序匹配后续二进制数据）
+  const expectedChunks = useRef<FileChunk[]>([]);
 
   // 回调存储
   const fileReceivedCallbacks = useRef<Set<FileReceivedCallback>>(new Set());
@@ -131,9 +149,22 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   const folderListCallbacks = useRef<Set<FolderListReceivedCallback>>(new Set());
   const transferKindCallbacks = useRef<Set<TransferKindCallback>>(new Set());
   const folderListRequestedCallbacks = useRef<Set<FolderListRequestedCallback>>(new Set());
+  const resumeRequestCallbacks = useRef<Set<ResumeRequestCallback>>(new Set());
+  const resumeAcceptCallbacks = useRef<Set<ResumeAcceptCallback>>(new Set());
+  const resumeRejectCallbacks = useRef<Set<ResumeRejectCallback>>(new Set());
+  const progressUpdateCallbacks = useRef<Set<ProgressUpdateCallback>>(new Set());
+
+  // 发送方追踪已发送的文件（用于断点续传）
+  const sentFilesRef = useRef<Map<string, {
+    file: File;
+    fileId: string;
+    fileName: string;
+    roomCode: string;
+  }>>(new Map());
 
   // 传输状态管理
   const transferStatus = useRef<Map<string, TransferStatus>>(new Map());
+  const activeOutgoingTransfers = useRef<Set<string>>(new Set());
 
   // 接收文件进度跟踪
   const receiveProgress = useRef<Map<string, FileReceiveProgress>>(new Map());
@@ -147,14 +178,43 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   const handleMessage = useCallback((message: any) => {
     const msgType = message?.type;
     const isFileMessage = typeof msgType === 'string' && msgType.startsWith('file-');
+    const isResumeMessage = typeof msgType === 'string' && msgType.startsWith('resume-');
     const isFolderMessage = msgType === 'folder-list' || msgType === 'folder-list-request';
     const isTransferKindMessage = msgType === 'transfer-kind';
-    if (!isFileMessage && !isFolderMessage && !isTransferKindMessage) return;
+    if (!isFileMessage && !isResumeMessage && !isFolderMessage && !isTransferKindMessage) return;
 
     console.log('文件传输收到消息:', message.type); switch (message.type) {
-      case 'file-metadata':
-        const metadata: FileMetadata = message.payload;
+      case 'file-metadata': {
+        const payload = message.payload as FileMetadataPayload;
+        const metadata: FileMetadata = {
+          id: payload.id,
+          name: payload.name,
+          size: payload.size,
+          type: payload.type,
+        };
         console.log('开始接收文件:', metadata.name);
+
+        const existingFile = receivingFiles.current.get(metadata.id);
+        if (existingFile && !existingFile.writeError) {
+          if (payload.resume === true) {
+            console.warn('[断点续传] 检测到同文件恢复元数据，重置旧接收状态:', {
+              fileId: metadata.id,
+              fileName: metadata.name,
+            });
+            if (existingFile.streamWriter) {
+              existingFile.streamWriter.close().catch(closeErr => {
+                console.warn('[断点续传] 关闭旧写入流失败:', closeErr);
+              });
+            }
+            receivingFiles.current.delete(metadata.id);
+          } else {
+            console.warn('[接收] 忽略重复文件元数据，避免并发覆盖写入:', {
+              fileId: metadata.id,
+              fileName: metadata.name,
+            });
+            break;
+          }
+        }
 
         // 检查是否有预注册的流写入器（File System Access API）
         const preRegisteredWriter = pendingStreamWriters.current.get(metadata.id);
@@ -163,23 +223,38 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           console.log('使用流式写入模式（直接写入磁盘）:', metadata.name);
         }
 
+        const totalChunks = Math.ceil(metadata.size / CHUNK_SIZE);
+        const requestedStartChunk = payload.resume === true ? Number(payload.startChunk) || 0 : 0;
+        const boundedStartChunk = Math.min(Math.max(0, requestedStartChunk), totalChunks);
+        const effectiveStartChunk = preRegisteredWriter?.writer ? boundedStartChunk : 0;
+        if (requestedStartChunk > 0 && !preRegisteredWriter) {
+          console.warn('[断点续传] 未提供流式写入器，回退为从头接收:', metadata.name);
+        }
+        if (effectiveStartChunk > 0) {
+          console.log(`[断点续传] 恢复接收: ${metadata.name}, 从块 ${effectiveStartChunk}/${totalChunks} 开始`);
+        }
+
         receivingFiles.current.set(metadata.id, {
           metadata,
           chunks: [],
-          receivedChunks: 0,
-          processedChunks: 0,
-          streamWriter: preRegisteredWriter,
+          receivedChunks: effectiveStartChunk,
+          nextChunkToEnqueue: effectiveStartChunk,
+          processedChunks: effectiveStartChunk,
+          streamWriter: preRegisteredWriter?.writer,
+          streamHandle: preRegisteredWriter?.handle,
+          committedChunks: effectiveStartChunk,
           writeChain: Promise.resolve(),
+          writeError: null,
         });
+        expectedChunks.current = [];
 
         // 初始化接收进度跟踪
-        const totalChunks = Math.ceil(metadata.size / CHUNK_SIZE);
         const nowInit = Date.now();
         receiveProgress.current.set(metadata.id, {
           fileId: metadata.id,
           fileName: metadata.name,
           totalChunks,
-          progress: 0,
+          progress: totalChunks > 0 ? (effectiveStartChunk / totalChunks) * 100 : 0,
           fileSize: metadata.size,
           startTime: nowInit,
           lastChunkTime: nowInit,
@@ -192,11 +267,15 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
         // 设置当前活跃的接收文件
         activeReceiveFile.current = metadata.id;
-        updateState({ isTransferring: true, progress: 0 });
+        updateState({
+          isTransferring: true,
+          progress: totalChunks > 0 ? (effectiveStartChunk / totalChunks) * 100 : 0
+        });
         break;
+      }
 
       case 'file-chunk-info':
-        expectedChunk.current = message.payload;
+        expectedChunks.current.push(message.payload as FileChunk);
         console.log('准备接收文件块:', message.payload);
         break;
 
@@ -236,22 +315,54 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             if (activeReceiveFile.current === fileId) {
               activeReceiveFile.current = null;
             }
+            expectedChunks.current = [];
+          };
+
+          const failReceive = (err: unknown) => {
+            console.error('文件接收失败:', fileInfo.metadata.name, err);
+            if (fileInfo.streamWriter) {
+              fileInfo.streamWriter.close().catch(closeErr => {
+                console.warn('关闭失败写入流时出错:', closeErr);
+              });
+            }
+            updateState({
+              isTransferring: false,
+              error: `文件写入失败: ${fileInfo.metadata.name}`
+            });
+            receivingFiles.current.delete(fileId);
+            receiveProgress.current.delete(fileId);
+            if (activeReceiveFile.current === fileId) {
+              activeReceiveFile.current = null;
+            }
+            expectedChunks.current = [];
           };
 
           if (fileInfo.streamWriter) {
             // 流式模式：等待所有待写入块全部落盘，然后关闭写入流
-            const writer = fileInfo.streamWriter;
+            const expectedTotalChunks = Math.ceil(fileInfo.metadata.size / CHUNK_SIZE);
             fileInfo.writeChain
-              .then(() => writer.close())
+              .then(async () => {
+                if (fileInfo.writeError) {
+                  throw fileInfo.writeError;
+                }
+                if (fileInfo.processedChunks < expectedTotalChunks) {
+                  throw new Error(`文件块未完整写入: ${fileInfo.processedChunks}/${expectedTotalChunks}`);
+                }
+                const finalWriter = fileInfo.streamWriter;
+                if (!finalWriter) {
+                  throw new Error('文件写入流已丢失');
+                }
+                await finalWriter.truncate(fileInfo.metadata.size);
+                await finalWriter.close();
+                fileInfo.streamWriter = undefined;
+                fileInfo.committedChunks = expectedTotalChunks;
+                progressUpdateCallbacks.current.forEach(cb => cb(fileId, expectedTotalChunks));
+              })
               .then(() => {
                 const placeholderFile = new File([], fileInfo.metadata.name, { type: fileInfo.metadata.type });
                 finishReceive(placeholderFile, true);
               })
-              .catch(err => {
-                console.error('关闭流写入器失败:', err);
-                const placeholderFile = new File([], fileInfo.metadata.name, { type: fileInfo.metadata.type });
-                finishReceive(placeholderFile, true);
-              });
+              .catch(failReceive);
           } else {
             // 内存模式：合并块为 Blob
             const blob = new Blob(fileInfo.chunks, { type: fileInfo.metadata.type });
@@ -293,10 +404,14 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         const { fileId: ackFileId, acked } = message.payload;
         const fcState = flowControl.current.get(ackFileId);
         if (fcState) {
-          fcState.lastAcked = acked;
-          // 唤醒所有等待的发送者（通常只有 1 个）
-          const waiters = fcState.waiters.splice(0);
-          waiters.forEach(resolve => resolve());
+          if (typeof acked === 'number' && acked > fcState.lastAcked) {
+            fcState.lastAcked = acked;
+            // 唤醒所有等待的发送者（通常只有 1 个）
+            const waiters = fcState.waiters.splice(0);
+            waiters.forEach(resolve => resolve());
+          } else {
+            console.warn('[流控] 忽略非单调 ACK:', { fileId: ackFileId, acked, lastAcked: fcState.lastAcked });
+          }
         }
         break;
       }
@@ -304,29 +419,104 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       case 'file-chunk-ack':
         // 兼容旧版对端，不再依赖逐块 ACK（SCTP 保证可靠有序传输）
         break;
+
+      // === 断点续传协议 ===
+      case 'resume-request':
+        // 发送方收到恢复请求
+        const resumePayload = message.payload as { clientId: string; fileId: string; receivedChunks: number };
+        console.log('[断点续传] 收到恢复请求:', resumePayload);
+        resumeRequestCallbacks.current.forEach(cb => cb(resumePayload));
+        break;
+
+      case 'resume-accept':
+        // 接收方收到恢复确认
+        const acceptPayload = message.payload as { fileId: string; startChunk: number; totalChunks: number };
+        console.log('[断点续传] 收到恢复确认:', acceptPayload);
+        resumeAcceptCallbacks.current.forEach(cb => cb(acceptPayload));
+        break;
+
+      case 'resume-reject':
+        // 接收方收到恢复拒绝
+        const rejectPayload = message.payload as { fileId: string; reason: string };
+        console.log('[断点续传] 收到恢复拒绝:', rejectPayload);
+        resumeRejectCallbacks.current.forEach(cb => cb(rejectPayload));
+        break;
     }
   }, [updateState]);
 
   // 处理文件块数据 — 流式接收，无 CRC32（SCTP 已保证完整性）
   const handleData = useCallback((data: ArrayBuffer) => {
-    if (!expectedChunk.current) {
+    const expectedChunk = expectedChunks.current.shift();
+    if (!expectedChunk) {
       console.warn('收到数据但没有对应的块信息');
       return;
     }
 
-    const { fileId, chunkIndex } = expectedChunk.current;
+    const { fileId, chunkIndex } = expectedChunk;
     const fileInfo = receivingFiles.current.get(fileId);
 
     if (fileInfo) {
       if (fileInfo.streamWriter) {
+        if (fileInfo.writeError) {
+          console.warn('[流式写入] 已处于失败状态，忽略后续数据块', { fileId, chunkIndex });
+          return;
+        }
+
+        if (chunkIndex < fileInfo.nextChunkToEnqueue) {
+          console.warn('[流式写入] 忽略重复块', {
+            fileId,
+            chunkIndex,
+            nextChunkToEnqueue: fileInfo.nextChunkToEnqueue
+          });
+          return;
+        }
+
+        if (chunkIndex > fileInfo.nextChunkToEnqueue) {
+          const outOfOrderErr = new Error(`收到乱序块: 期望 ${fileInfo.nextChunkToEnqueue}, 实际 ${chunkIndex}`);
+          fileInfo.writeError = outOfOrderErr;
+          console.error('[流式写入] 块顺序异常:', {
+            fileId,
+            expected: fileInfo.nextChunkToEnqueue,
+            actual: chunkIndex
+          });
+          updateState({
+            error: `文件块顺序异常: ${fileInfo.metadata.name}`,
+            isTransferring: false
+          });
+          return;
+        }
+
+        // 块顺序正确，先推进入队游标，避免和异步落盘进度产生竞争
+        fileInfo.nextChunkToEnqueue++;
+        fileInfo.receivedChunks = fileInfo.nextChunkToEnqueue;
+
         // 流式模式：串行写入磁盘，前一个 write 完成后才开始下一个
-        const writer = fileInfo.streamWriter;
         const currentFileId = fileId;
+        const writePosition = chunkIndex * CHUNK_SIZE;
         fileInfo.writeChain = fileInfo.writeChain
-          .then(() => writer.write(data))
-          .then(() => {
+          .then(async () => {
+            const activeWriter = fileInfo.streamWriter;
+            if (!activeWriter) {
+              throw new Error('流式写入器不可用');
+            }
+
+            await activeWriter.write({ type: 'write', position: writePosition, data });
+
             // 写入磁盘完成后，更新已处理计数并发送流控 ACK
             fileInfo.processedChunks++;
+
+            // 只有 checkpoint 成功后，才把进度持久化到断点续传记录
+            if (fileInfo.streamHandle && fileInfo.processedChunks % STREAM_COMMIT_INTERVAL === 0) {
+              await activeWriter.close();
+              fileInfo.streamWriter = await fileInfo.streamHandle.createWritable({ keepExistingData: true });
+              fileInfo.committedChunks = fileInfo.processedChunks;
+              progressUpdateCallbacks.current.forEach(cb => cb(currentFileId, fileInfo.committedChunks));
+            } else if (!fileInfo.streamHandle) {
+              // 兼容未提供句柄的回退路径：无法做强一致 checkpoint，只能沿用块级进度
+              fileInfo.committedChunks = fileInfo.processedChunks;
+              progressUpdateCallbacks.current.forEach(cb => cb(currentFileId, fileInfo.committedChunks));
+            }
+
             if (fileInfo.processedChunks % FLOW_ACK_INTERVAL === 0) {
               connectionRef.current.sendMessage({
                 type: 'file-flow-ack',
@@ -334,8 +524,11 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
               }, CHANNEL_NAME);
             }
           })
-          .catch(err => console.error('流式写入失败:', err));
-        fileInfo.receivedChunks++;
+          .catch(err => {
+            const writeErr = err instanceof Error ? err : new Error(String(err));
+            fileInfo.writeError = writeErr;
+            console.error('流式写入失败:', writeErr);
+          });
       } else {
         // 内存模式：保存到缓存
         const alreadyReceived = fileInfo.chunks[chunkIndex] !== undefined;
@@ -344,6 +537,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           fileInfo.receivedChunks++;
           // 内存模式也发送流控 ACK，避免发送方过快导致 GC 压力
           fileInfo.processedChunks++;
+          progressUpdateCallbacks.current.forEach(cb => cb(fileId, fileInfo.processedChunks));
           if (fileInfo.processedChunks % FLOW_ACK_INTERVAL === 0) {
             connectionRef.current.sendMessage({
               type: 'file-flow-ack',
@@ -391,7 +585,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           fileName: progressInfo.fileName,
           progress: progressInfo.progress,
           speed: reportSpeed ? progressInfo.lastReportedSpeed : undefined,
-          eta: reportSpeed ? progressInfo.lastReportedEta : undefined
+          eta: reportSpeed ? progressInfo.lastReportedEta : undefined,
+          receivedChunks: fileInfo.receivedChunks,
+          totalChunks: progressInfo.totalChunks,
         }));
 
         if (reportSpeed) {
@@ -404,7 +600,6 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         }
       }
 
-      expectedChunk.current = null;
     }
   }, [updateState]);
 
@@ -451,6 +646,11 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     }
 
     const actualFileId = fileId || `file_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    if (activeOutgoingTransfers.current.has(actualFileId)) {
+      console.warn('[发送] 文件已在传输中，忽略重复发送请求:', actualFileId);
+      return;
+    }
+    activeOutgoingTransfers.current.add(actualFileId);
     const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
 
     console.log('开始安全发送文件:', file.name, '文件ID:', actualFileId, '总块数:', totalChunks);
@@ -481,7 +681,18 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       return new Promise(resolve => {
         const fc = flowControl.current.get(actualFileId);
         if (fc) {
-          fc.waiters.push(resolve);
+          const waiter = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            const state = flowControl.current.get(actualFileId);
+            if (state) {
+              state.waiters = state.waiters.filter(w => w !== waiter);
+            }
+            resolve();
+          }, 1000);
+          fc.waiters.push(waiter);
         } else {
           resolve();
         }
@@ -518,8 +729,16 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         // 背压控制 2：接收方流控 — 不能领先接收方太多块
         // 接收方每写完 FLOW_ACK_INTERVAL 个块就发 ACK，发送方最多领先 FLOW_CONTROL_WINDOW 个块
         let fc = flowControl.current.get(actualFileId);
+        const waitStart = Date.now();
         while (fc && (chunkIndex + 1 - fc.lastAcked) >= FLOW_CONTROL_WINDOW) {
           await waitForFlowAck();
+          const stateNow = connectionRef.current.getChannelState();
+          if (stateNow === 'closed') {
+            throw new Error('数据通道已关闭');
+          }
+          if (Date.now() - waitStart > FLOW_ACK_WAIT_TIMEOUT_MS) {
+            throw new Error('等待接收方 ACK 超时');
+          }
           fc = flowControl.current.get(actualFileId);
         }
 
@@ -579,7 +798,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           fileName: file.name,
           progress,
           speed: reportSpeed ? status.lastReportedSpeed : undefined,
-          eta: reportSpeed ? status.lastReportedEta : undefined
+          eta: reportSpeed ? status.lastReportedEta : undefined,
+          receivedChunks: chunkIndex + 1,
+          totalChunks,
         }));
 
         if (reportSpeed) {
@@ -621,6 +842,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
       transferStatus.current.delete(actualFileId);
       flowControl.current.delete(actualFileId);
+      activeOutgoingTransfers.current.delete(actualFileId);
 
     } catch (error) {
       console.error('安全发送文件失败:', error);
@@ -630,6 +852,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       });
       transferStatus.current.delete(actualFileId);
       flowControl.current.delete(actualFileId);
+      activeOutgoingTransfers.current.delete(actualFileId);
     }
   }, [updateState]);
 
@@ -709,8 +932,12 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
   // 注册流式写入器（在请求文件前由 UI 层调用）
   // 用于 File System Access API: 直接把接收到的数据写入磁盘
-  const registerStreamWriter = useCallback((fileId: string, writer: FileSystemWritableFileStream) => {
-    pendingStreamWriters.current.set(fileId, writer);
+  const registerStreamWriter = useCallback((
+    fileId: string,
+    writer: FileSystemWritableFileStream,
+    handle?: FileSystemFileHandle
+  ) => {
+    pendingStreamWriters.current.set(fileId, { writer, handle });
     console.log('注册流式写入器:', fileId);
   }, []);
 
@@ -750,6 +977,325 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     return () => { folderListRequestedCallbacks.current.delete(callback); };
   }, []);
 
+  // === 断点续传功能 ===
+
+  // 发送方追踪已发送的文件
+  const trackSentFile = useCallback((file: File, fileId: string) => {
+    const room = connectionRef.current.currentRoom;
+    if (room) {
+      sentFilesRef.current.set(fileId, {
+        file,
+        fileId,
+        fileName: file.name,
+        roomCode: room.code,
+      });
+      console.log(`[断点续传] 追踪发送文件: ${file.name}, fileId: ${fileId}`);
+    }
+  }, []);
+
+  // 发送方取消追踪已发送的文件
+  const untrackSentFile = useCallback((fileId: string) => {
+    sentFilesRef.current.delete(fileId);
+    console.log(`[断点续传] 取消追踪文件: ${fileId}`);
+  }, []);
+
+  // 发送方从指定块开始发送（断点续传）
+  const sendFileFromChunk = useCallback(async (file: File, fileId: string, startChunk: number) => {
+    const conn = connectionRef.current;
+    if (conn.getChannelState() !== 'open') {
+      console.error('[断点续传] 数据通道未就绪');
+      return false;
+    }
+    if (activeOutgoingTransfers.current.has(fileId)) {
+      console.warn('[断点续传] 文件已在传输中，忽略重复续传请求:', fileId);
+      return false;
+    }
+    activeOutgoingTransfers.current.add(fileId);
+
+    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+
+    if (startChunk >= totalChunks) {
+      console.error('[断点续传] 起始块超出范围');
+      activeOutgoingTransfers.current.delete(fileId);
+      return false;
+    }
+
+    console.log(`[断点续传] 从块 ${startChunk} 开始发送: ${file.name}`);
+
+    updateState({ isTransferring: true, progress: (startChunk / totalChunks) * 100, error: null });
+
+    // 初始化传输状态（从 startChunk 开始）
+    const nowInit = Date.now();
+    const status: TransferStatus = {
+      fileId,
+      fileName: file.name,
+      totalChunks,
+      sentChunks: new Set(),
+      lastChunkTime: nowInit,
+      speedWindowBytes: 0,
+      speedWindowStart: nowInit,
+      lastReportedSpeed: 0,
+      lastReportedEta: 0,
+      lastSpeedReportTime: 0
+    };
+    // 标记已发送的块
+    for (let i = 0; i < startChunk; i++) {
+      status.sentChunks.add(i);
+    }
+    transferStatus.current.set(fileId, status);
+
+    // 初始化流量控制状态
+    flowControl.current.set(fileId, { lastAcked: startChunk, waiters: [] });
+
+    const waitForFlowAck = (): Promise<void> => {
+      return new Promise(resolve => {
+        const fc = flowControl.current.get(fileId);
+        if (fc) {
+          const waiter = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            const state = flowControl.current.get(fileId);
+            if (state) {
+              state.waiters = state.waiters.filter(w => w !== waiter);
+            }
+            resolve();
+          }, 1000);
+          fc.waiters.push(waiter);
+        } else {
+          resolve();
+        }
+      });
+    };
+
+    try {
+      // 1. 发送文件元数据（告知接收方这是恢复传输）
+      const metaSent = conn.sendMessage({
+        type: 'file-metadata',
+        payload: {
+          id: fileId,
+          name: file.name,
+          size: file.size,
+          type: file.type,
+          resume: true,
+          startChunk,
+        }
+      }, CHANNEL_NAME);
+
+      if (!metaSent) {
+        throw new Error('数据通道不可用');
+      }
+
+      // 2. 从 startChunk 开始发送
+      for (let chunkIndex = startChunk; chunkIndex < totalChunks; chunkIndex++) {
+        const channelState = connectionRef.current.getChannelState();
+        if (channelState === 'closed') {
+          throw new Error('数据通道已关闭');
+        }
+
+        await connectionRef.current.waitForBufferDrain(BUFFER_HIGH_WATER);
+
+        let fc = flowControl.current.get(fileId);
+        const waitStart = Date.now();
+        while (fc && (chunkIndex + 1 - fc.lastAcked) >= FLOW_CONTROL_WINDOW) {
+          await waitForFlowAck();
+          const stateNow = connectionRef.current.getChannelState();
+          if (stateNow === 'closed') {
+            throw new Error('数据通道已关闭');
+          }
+          if (Date.now() - waitStart > FLOW_ACK_WAIT_TIMEOUT_MS) {
+            throw new Error('等待接收方 ACK 超时');
+          }
+          fc = flowControl.current.get(fileId);
+        }
+
+        const start = chunkIndex * CHUNK_SIZE;
+        const end = Math.min(start + CHUNK_SIZE, file.size);
+        const chunk = file.slice(start, end);
+        const arrayBuffer = await chunk.arrayBuffer();
+
+        const chunkInfoSent = connectionRef.current.sendMessage({
+          type: 'file-chunk-info',
+          payload: { fileId, chunkIndex, totalChunks }
+        }, CHANNEL_NAME);
+
+        if (!chunkInfoSent) {
+          throw new Error('发送块信息失败');
+        }
+
+        const dataSent = connectionRef.current.sendData(arrayBuffer);
+        if (!dataSent) {
+          throw new Error('发送文件数据失败');
+        }
+
+        status.sentChunks.add(chunkIndex);
+
+        // 更新进度和速度
+        const now = Date.now();
+        status.speedWindowBytes += arrayBuffer.byteLength;
+        const windowElapsed = now - status.speedWindowStart;
+
+        if (windowElapsed >= SPEED_WINDOW_MS && windowElapsed > 0) {
+          const speedBps = (status.speedWindowBytes / windowElapsed) * 1000;
+          status.lastReportedSpeed = speedBps;
+          const remainingBytes = Math.max(0, file.size - (chunkIndex + 1) * CHUNK_SIZE);
+          status.lastReportedEta = speedBps > 0 ? Math.max(0, remainingBytes / speedBps) : 0;
+          status.speedWindowBytes = 0;
+          status.speedWindowStart = now;
+        }
+        status.lastChunkTime = now;
+
+        const progress = ((chunkIndex + 1) / totalChunks) * 100;
+        updateState({ progress });
+
+        const timeSinceLastReport = now - status.lastSpeedReportTime;
+        const reportSpeed = timeSinceLastReport >= SPEED_REPORT_INTERVAL_MS;
+
+        fileProgressCallbacks.current.forEach(cb => cb({
+          fileId,
+          fileName: file.name,
+          progress,
+          speed: reportSpeed ? status.lastReportedSpeed : undefined,
+          eta: reportSpeed ? status.lastReportedEta : undefined,
+          receivedChunks: chunkIndex + 1,
+          totalChunks,
+        }));
+
+        if (reportSpeed) {
+          status.lastSpeedReportTime = now;
+        }
+
+        if (chunkIndex % PROGRESS_LOG_INTERVAL === 0 || chunkIndex === totalChunks - 1) {
+          console.log(`[断点续传] 发送进度 ${chunkIndex + 1}/${totalChunks} (${progress.toFixed(1)}%)`);
+        }
+      }
+
+      // 3. 等待缓冲区排空
+      await connectionRef.current.waitForBufferDrain(0);
+
+      // 4. 发送完成信号
+      connectionRef.current.sendMessage({
+        type: 'file-complete',
+        payload: { fileId }
+      }, CHANNEL_NAME);
+
+      updateState({ isTransferring: false, progress: 100 });
+      console.log(`[断点续传] 文件发送完成: ${file.name}`);
+
+      transferStatus.current.delete(fileId);
+      flowControl.current.delete(fileId);
+      sentFilesRef.current.delete(fileId);
+      activeOutgoingTransfers.current.delete(fileId);
+
+      return true;
+    } catch (error) {
+      console.error('[断点续传] 发送失败:', error);
+      updateState({
+        error: error instanceof Error ? error.message : '发送失败',
+        isTransferring: false
+      });
+      transferStatus.current.delete(fileId);
+      flowControl.current.delete(fileId);
+      activeOutgoingTransfers.current.delete(fileId);
+      return false;
+    }
+  }, [updateState]);
+
+  // 发送方接受恢复请求
+  const acceptResume = useCallback((fileId: string, startChunk: number) => {
+    if (activeOutgoingTransfers.current.has(fileId)) {
+      console.warn('[断点续传] 发送端仍在处理该文件，拒绝本次恢复请求:', fileId);
+      connectionRef.current.sendMessage({
+        type: 'resume-reject',
+        payload: { fileId, reason: '发送端繁忙，请稍后重试' }
+      }, CHANNEL_NAME);
+      return false;
+    }
+
+    const sentFile = sentFilesRef.current.get(fileId);
+    if (!sentFile) {
+      console.error('[断点续传] 找不到已发送的文件:', fileId);
+      connectionRef.current.sendMessage({
+        type: 'resume-reject',
+        payload: { fileId, reason: '文件已失效，无法恢复' }
+      }, CHANNEL_NAME);
+      return false;
+    }
+
+    const totalChunks = Math.ceil(sentFile.file.size / CHUNK_SIZE);
+    if (!Number.isInteger(startChunk) || startChunk < 0 || startChunk >= totalChunks) {
+      console.error('[断点续传] 恢复块索引非法:', { fileId, startChunk, totalChunks });
+      connectionRef.current.sendMessage({
+        type: 'resume-reject',
+        payload: { fileId, reason: '恢复位置非法' }
+      }, CHANNEL_NAME);
+      return false;
+    }
+
+    // 发送恢复确认
+    const sent = connectionRef.current.sendMessage({
+      type: 'resume-accept',
+      payload: { fileId, startChunk, totalChunks }
+    }, CHANNEL_NAME);
+
+    if (sent) {
+      console.log(`[断点续传] 发送恢复确认: ${fileId}, 从块 ${startChunk} 开始`);
+      // 开始从 startChunk 发送
+      sendFileFromChunk(sentFile.file, fileId, startChunk);
+      return true;
+    }
+
+    return false;
+  }, [sendFileFromChunk]);
+
+  // 发送方拒绝恢复请求
+  const rejectResume = useCallback((fileId: string, reason: string) => {
+    const sent = connectionRef.current.sendMessage({
+      type: 'resume-reject',
+      payload: { fileId, reason }
+    }, CHANNEL_NAME);
+
+    if (sent) {
+      console.log(`[断点续传] 发送恢复拒绝: ${fileId}, 原因: ${reason}`);
+    }
+  }, []);
+
+  // 接收方请求恢复传输
+  const requestResume = useCallback((fileId: string, receivedChunks: number) => {
+    const clientId = localStorage.getItem('chuan-client-id') || '';
+    const sent = connectionRef.current.sendMessage({
+      type: 'resume-request',
+      payload: { clientId, fileId, receivedChunks }
+    }, CHANNEL_NAME);
+
+    if (sent) {
+      console.log(`[断点续传] 发送恢复请求: ${fileId}, 已接收块: ${receivedChunks}`);
+    }
+    return sent;
+  }, []);
+
+  // 回调注册 - 断点续传
+  const onResumeRequest = useCallback((callback: ResumeRequestCallback) => {
+    resumeRequestCallbacks.current.add(callback);
+    return () => { resumeRequestCallbacks.current.delete(callback); };
+  }, []);
+
+  const onResumeAccept = useCallback((callback: ResumeAcceptCallback) => {
+    resumeAcceptCallbacks.current.add(callback);
+    return () => { resumeAcceptCallbacks.current.delete(callback); };
+  }, []);
+
+  const onResumeReject = useCallback((callback: ResumeRejectCallback) => {
+    resumeRejectCallbacks.current.add(callback);
+    return () => { resumeRejectCallbacks.current.delete(callback); };
+  }, []);
+
+  const onProgressUpdate = useCallback((callback: ProgressUpdateCallback) => {
+    progressUpdateCallbacks.current.add(callback);
+    return () => { progressUpdateCallbacks.current.delete(callback); };
+  }, []);
+
   return {
     // 文件传输状态（包括连接状态）
     ...state,
@@ -773,5 +1319,17 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     onFolderListReceived,
     onTransferKind,
     onFolderListRequested,
+
+    // 断点续传
+    trackSentFile,
+    untrackSentFile,
+    sendFileFromChunk,
+    acceptResume,
+    rejectResume,
+    requestResume,
+    onResumeRequest,
+    onResumeAccept,
+    onResumeReject,
+    onProgressUpdate,
   };
 }
