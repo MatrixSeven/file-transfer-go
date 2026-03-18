@@ -90,6 +90,12 @@ export function useWebRTCDataChannelManager(
     return dcRef.current !== null && dcRef.current.readyState === 'open';
   }, []);
 
+  const isSendQueueFullError = useCallback((error: unknown): boolean => {
+    if (!(error instanceof DOMException)) return false;
+    if (error.name !== 'OperationError') return false;
+    return String(error.message || '').toLowerCase().includes('send queue is full');
+  }, []);
+
   // ── 统一消息分发 ──
 
   const dispatchJsonMessage = useCallback((message: WebRTCMessage) => {
@@ -361,6 +367,10 @@ export function useWebRTCDataChannelManager(
         dcRef.current!.send(jsonStr);
         return true;
       } catch (error) {
+        if (isSendQueueFullError(error)) {
+          // 背压场景：队列已满，交由上层重试逻辑处理
+          return false;
+        }
         console.error('[DataChannel:P2P] 发送消息失败:', error);
       }
     }
@@ -377,7 +387,7 @@ export function useWebRTCDataChannelManager(
 
     console.error('[DataChannel] 没有可用的传输通道');
     return false;
-  }, [isP2PAvailable, isRelayMode]);
+  }, [isP2PAvailable, isRelayMode, isSendQueueFullError]);
 
   const sendData = useCallback((data: ArrayBuffer) => {
     if (isP2PAvailable()) {
@@ -385,6 +395,9 @@ export function useWebRTCDataChannelManager(
         dcRef.current!.send(data);
         return true;
       } catch (error) {
+        if (isSendQueueFullError(error)) {
+          return false;
+        }
         console.error('[DataChannel:P2P] 发送数据失败:', error);
       }
     }
@@ -401,7 +414,7 @@ export function useWebRTCDataChannelManager(
 
     console.error('[DataChannel] 没有可用的传输通道');
     return false;
-  }, [isP2PAvailable, isRelayMode]);
+  }, [isP2PAvailable, isRelayMode, isSendQueueFullError]);
 
   // ────────────────────────────────────────
   // 处理器注册

@@ -262,10 +262,11 @@ class TransferStorageImpl {
    * 按当前可用文件列表清理房间内无效传输记录
    * 适用于重新进入房间后，删除已经无法恢复的历史缓存
    */
-  async cleanupRoomStaleTransfers(roomCode: string, validFileIds: string[]): Promise<number> {
+  async cleanupRoomStaleTransfers(roomCode: string, validFileIds: string[], minAgeMs: number = 30 * 60 * 1000): Promise<number> {
     const db = await this.getDB();
     const clientId = getOrCreateClientId();
     const validSet = new Set(validFileIds.filter(Boolean));
+    const now = Date.now();
 
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -277,7 +278,8 @@ class TransferStorageImpl {
       request.onsuccess = () => {
         const records = request.result || [];
         records.forEach((record: PersistedTransfer) => {
-          if (!validSet.has(record.fileId)) {
+          const age = now - (record.updatedAt || 0);
+          if (!validSet.has(record.fileId) && age >= minAgeMs) {
             store.delete(record.id);
             removed++;
           }

@@ -30,6 +30,10 @@ interface UseResumeTransferProps {
 
 const CHUNK_SIZE = 256 * 1024;
 const STREAM_COMMIT_INTERVAL = 256;
+const STALE_CLEANUP_MIN_AGE_MS = 30 * 60 * 1000;
+const RESUME_REQUEST_RETRY_TIMES = 8;
+const RESUME_REQUEST_RETRY_DELAY_MS = 150;
+const HANDLE_PERMISSION_RETRY_DELAY_MS = 120;
 
 export function useResumeTransfer({
   enabled,
@@ -45,6 +49,17 @@ export function useResumeTransfer({
 
   // 当前活跃的写入器
   const activeWriterRef = useRef<StreamFileWriter | null>(null);
+  const showResumeDialogRef = useRef(false);
+  const resumingTransferRef = useRef<PendingTransferInfo | null>(null);
+  const suppressedPendingIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    showResumeDialogRef.current = showResumeDialog;
+  }, [showResumeDialog]);
+
+  useEffect(() => {
+    resumingTransferRef.current = resumingTransfer;
+  }, [resumingTransfer]);
 
   // 检查待恢复的传输
   const checkPendingTransfers = useCallback(async () => {
@@ -56,6 +71,15 @@ export function useResumeTransfer({
 
       // 获取待恢复的传输
       const pending = await transferStorage.getPendingTransfers(roomCode);
+      const pendingIdSet = new Set(pending.map(t => t.id));
+      const suppressedIds = suppressedPendingIdsRef.current;
+
+      // 仅保留当前数据库中仍存在的抑制项，避免集合无限增长
+      suppressedIds.forEach(id => {
+        if (!pendingIdSet.has(id)) {
+          suppressedIds.delete(id);
+        }
+      });
 
       const infos: PendingTransferInfo[] = pending.map(t => ({
         id: t.id,
@@ -64,11 +88,16 @@ export function useResumeTransfer({
         fileSize: t.fileSize,
         progress: (t.receivedChunks / t.totalChunks) * 100,
         roomCode: t.roomCode,
-      }));
+      })).filter(info => !suppressedIds.has(info.id));
 
-      setPendingTransfers(infos);
+      // 弹窗已打开时，避免被瞬时空结果清空导致“闪现后消失”
+      setPendingTransfers(prev => {
+        if (infos.length > 0) return infos;
+        if (showResumeDialogRef.current && prev.length > 0) return prev;
+        return infos;
+      });
 
-      if (infos.length > 0) {
+      if (infos.length > 0 && !resumingTransferRef.current) {
         setShowResumeDialog(true);
       }
     } catch (error) {
@@ -86,6 +115,9 @@ export function useResumeTransfer({
   // 非接收模式下关闭恢复弹窗并清空展示状态
   useEffect(() => {
     if (!enabled) {
+      suppressedPendingIdsRef.current.clear();
+      showResumeDialogRef.current = false;
+      resumingTransferRef.current = null;
       setShowResumeDialog(false);
       setPendingTransfers([]);
       setResumingTransfer(null);
@@ -130,6 +162,8 @@ export function useResumeTransfer({
   const completeTransfer = useCallback(async (fileId: string) => {
     try {
       await transferStorage.completeTransfer(fileId);
+      suppressedPendingIdsRef.current.delete(fileId);
+      setPendingTransfers(prev => prev.filter(t => t.id !== fileId));
       console.log(`[useResumeTransfer] 传输完成，已清理记录: ${fileId}`);
     } catch (error) {
       console.error('[useResumeTransfer] 标记完成失败:', error);
@@ -144,21 +178,46 @@ export function useResumeTransfer({
       return false;
     }
 
+    const suppressedIds = suppressedPendingIdsRef.current;
+    suppressedIds.add(info.id);
+    setPendingTransfers(prev => prev.filter(t => t.id !== info.id));
+    resumingTransferRef.current = info;
     setResumingTransfer(info);
+    showResumeDialogRef.current = false;
     setShowResumeDialog(false);
+
+    const rollbackResumeAttempt = (options?: { reopenDialog?: boolean; restoreItem?: boolean }) => {
+      suppressedIds.delete(info.id);
+      if (options?.restoreItem) {
+        setPendingTransfers(prev => (
+          prev.some(t => t.id === info.id) ? prev : [...prev, info]
+        ));
+      }
+      if (options?.reopenDialog) {
+        showResumeDialogRef.current = true;
+        setShowResumeDialog(true);
+      }
+    };
 
     try {
       // 获取完整记录
       const record = await transferStorage.getTransfer(info.id);
       if (!record) {
         console.error('[useResumeTransfer] 找不到传输记录');
+        rollbackResumeAttempt();
         return false;
       }
 
       // 先验证权限，避免在无权限上下文直接触发 getFile 抛错
-      const hasPermission = await transferStorage.verifyFileHandlePermission(record.fileHandle);
+      let hasPermission = await transferStorage.verifyFileHandlePermission(record.fileHandle);
+      if (!hasPermission) {
+        // 某些浏览器在页面恢复后首轮权限检查可能暂时失败，短暂等待后重试一次
+        await new Promise(resolve => setTimeout(resolve, HANDLE_PERMISSION_RETRY_DELAY_MS));
+        hasPermission = await transferStorage.verifyFileHandlePermission(record.fileHandle);
+      }
       if (!hasPermission) {
         console.error('[useResumeTransfer] 文件句柄权限不足，无法恢复');
+        rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
         return false;
       }
 
@@ -230,8 +289,7 @@ export function useResumeTransfer({
 
       if (!success) {
         console.error('[useResumeTransfer] 恢复写入器失败');
-        // 保留记录，允许用户在权限恢复后再次尝试
-        setShowResumeDialog(true);
+        rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
         return false;
       }
 
@@ -240,6 +298,7 @@ export function useResumeTransfer({
 
       if (!writable) {
         console.error('[useResumeTransfer] 获取写入流失败');
+        rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
         return false;
       }
 
@@ -247,10 +306,15 @@ export function useResumeTransfer({
       registerStreamWriter(info.fileId, writable, record.fileHandle);
 
       // 发送恢复请求
-      const requestSent = onSendResumeRequest(info.fileId, safeResumeChunks);
+      let requestSent = false;
+      for (let attempt = 0; attempt < RESUME_REQUEST_RETRY_TIMES; attempt++) {
+        requestSent = onSendResumeRequest(info.fileId, safeResumeChunks);
+        if (requestSent) break;
+        await new Promise(resolve => setTimeout(resolve, RESUME_REQUEST_RETRY_DELAY_MS));
+      }
       if (!requestSent) {
         console.error('[useResumeTransfer] 发送恢复请求失败');
-        setShowResumeDialog(true);
+        rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
         return false;
       }
 
@@ -258,8 +322,10 @@ export function useResumeTransfer({
       return true;
     } catch (error) {
       console.error('[useResumeTransfer] 恢复传输失败:', error);
+      rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
       return false;
     } finally {
+      resumingTransferRef.current = null;
       setResumingTransfer(null);
     }
   }, [isDataChannelReady, onSendResumeRequest, registerStreamWriter]);
@@ -268,9 +334,10 @@ export function useResumeTransfer({
   const skipResume = useCallback(async (info: PendingTransferInfo) => {
     try {
       await transferStorage.completeTransfer(info.id);
+      suppressedPendingIdsRef.current.delete(info.id);
       setPendingTransfers(prev => prev.filter(t => t.id !== info.id));
-
       if (pendingTransfers.length <= 1) {
+        showResumeDialogRef.current = false;
         setShowResumeDialog(false);
       }
     } catch (error) {
@@ -283,8 +350,10 @@ export function useResumeTransfer({
     try {
       for (const info of pendingTransfers) {
         await transferStorage.completeTransfer(info.id);
+        suppressedPendingIdsRef.current.delete(info.id);
       }
       setPendingTransfers([]);
+      showResumeDialogRef.current = false;
       setShowResumeDialog(false);
     } catch (error) {
       console.error('[useResumeTransfer] 跳过所有恢复失败:', error);
@@ -293,14 +362,18 @@ export function useResumeTransfer({
 
   // 关闭对话框
   const closeResumeDialog = useCallback(() => {
+    pendingTransfers.forEach(info => {
+      suppressedPendingIdsRef.current.add(info.id);
+    });
+    showResumeDialogRef.current = false;
     setShowResumeDialog(false);
-  }, []);
+  }, [pendingTransfers]);
 
   // 按当前可用文件列表清理无效缓存
   const cleanupStaleTransfers = useCallback(async (validFileIds: string[]) => {
     if (!enabled || !roomCode) return 0;
     try {
-      return await transferStorage.cleanupRoomStaleTransfers(roomCode, validFileIds);
+      return await transferStorage.cleanupRoomStaleTransfers(roomCode, validFileIds, STALE_CLEANUP_MIN_AGE_MS);
     } catch (error) {
       console.error('[useResumeTransfer] 清理无效断点记录失败:', error);
       return 0;

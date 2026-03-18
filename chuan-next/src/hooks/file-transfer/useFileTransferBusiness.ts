@@ -30,6 +30,8 @@ interface FileReceiveProgress {
   lastReportedSpeed: number; // 上次上报的速度 bytes/s
   lastReportedEta: number;   // 上次上报的 ETA 秒
   lastSpeedReportTime: number; // 上次上报速度的时间
+  lastProgressEmitTime: number; // 上次上报进度的时间
+  lastProgressEmitProgress: number; // 上次上报进度百分比
 }
 
 // 文件元数据
@@ -66,6 +68,8 @@ interface TransferStatus {
   lastReportedSpeed: number; // bytes/s
   lastReportedEta: number;   // 秒
   lastSpeedReportTime: number;
+  lastProgressEmitTime: number;
+  lastProgressEmitProgress: number;
 }
 
 // 回调类型
@@ -85,15 +89,24 @@ const CHANNEL_NAME = 'file-transfer';
 const CHUNK_SIZE = 256 * 1024; // 256KB — WebRTC DataChannel 单次发送上限
 const SPEED_WINDOW_MS = 2000; // 速度计算滑动窗口 2 秒
 const SPEED_REPORT_INTERVAL_MS = 1000; // 速度上报最小间隔 1 秒
-const BUFFER_HIGH_WATER = 2 * 1024 * 1024; // 2MB — 发送背压阈值
-const PROGRESS_LOG_INTERVAL = 50; // 每 50 个块打印一次日志
+const BUFFER_HIGH_WATER = 8 * 1024 * 1024; // 8MB — 发送背压阈值，减少频繁等待
+const PROGRESS_LOG_INTERVAL = 200; // 每 200 个块打印一次日志，避免主线程日志开销
+const PROGRESS_EMIT_INTERVAL_MS = 200; // 进度事件最小上报间隔
+const PROGRESS_EMIT_MIN_DELTA = 0.2; // 进度至少变化 0.2% 才上报一次
 
 // === 接收方驱动的流量控制 ===
 // 防止发送方以网速推数据，而接收方磁盘写入跟不上导致内存爆炸
-const FLOW_CONTROL_WINDOW = 256;  // 发送方最多领先接收方 256 个块 = 64MB
-const FLOW_ACK_INTERVAL = 64;     // 接收方每处理 64 个块发送一次 ACK = 16MB
+const FLOW_CONTROL_WINDOW_NORMAL = 256;  // 普通传输最多领先 64MB
+const FLOW_CONTROL_WINDOW_RESUME = 512;  // 恢复传输最多领先 128MB
+const FLOW_ACK_INTERVAL_NORMAL = 64;     // 普通传输每 16MB ACK 一次
+const FLOW_ACK_INTERVAL_RESUME = 128;    // 恢复传输每 32MB ACK 一次
 const FLOW_ACK_WAIT_TIMEOUT_MS = 15000; // 最长等待 ACK 15 秒，超时视为链路异常
 const STREAM_COMMIT_INTERVAL = 256; // 每 256 个块（64MB）提交一次 checkpoint，平衡吞吐与恢复精度
+const STREAM_COMMIT_INTERVAL_RESUME = 512; // 恢复传输用更低频 checkpoint，降低 close/reopen 抖动
+const ACTIVE_TRANSFER_STALE_MS = 4000; // 发送侧活跃传输超过该时间无进展，视为僵尸传输
+const CONTROL_RETRY_DELAY_MS = 250; // 控制消息重试间隔
+const CONTROL_MAX_RETRY = 20; // 控制消息最多重试次数
+const CONTROL_BUFFER_DRAIN_THRESHOLD = 1024 * 1024; // 控制消息发送前等待缓冲区降到 1MB
 
 /**
  * 文件传输业务层
@@ -122,6 +135,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     streamWriter?: FileSystemWritableFileStream;  // 流式模式：直接写入磁盘
     streamHandle?: FileSystemFileHandle; // 流式模式：用于周期性提交 checkpoint
     committedChunks: number;    // 已提交到磁盘的块数（仅用于断点续传进度持久化）
+    commitInterval: number;     // 该文件使用的 checkpoint 间隔
+    flowAckInterval: number;    // 该文件使用的 ACK 间隔
     writeChain: Promise<void>;  // 流式写入链：保证串行写入 + 背压控制
     writeError: Error | null;
   }>>(new Map());
@@ -135,6 +150,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   // 发送端流量控制状态（接收 file-flow-ack 后唤醒发送循环）
   const flowControl = useRef<Map<string, {
     lastAcked: number;                // 接收方已处理到的块索引
+    window: number;                   // 该文件发送窗口（块）
     waiters: Array<() => void>;       // 等待 ACK 的 resolve 回调
   }>>(new Map());
 
@@ -165,6 +181,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   // 传输状态管理
   const transferStatus = useRef<Map<string, TransferStatus>>(new Map());
   const activeOutgoingTransfers = useRef<Set<string>>(new Set());
+  const pendingControlMessages = useRef<Map<string, any>>(new Map());
+  const controlRetryTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const controlRetryAttempts = useRef<Map<string, number>>(new Map());
 
   // 接收文件进度跟踪
   const receiveProgress = useRef<Map<string, FileReceiveProgress>>(new Map());
@@ -173,6 +192,95 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   const updateState = useCallback((updates: Partial<FileTransferState>) => {
     setState(prev => ({ ...prev, ...updates }));
   }, []);
+
+  const connectionRef = useRef(connection);
+  useEffect(() => {
+    connectionRef.current = connection;
+  }, [connection]);
+
+  // 清理控制消息重试定时器
+  useEffect(() => {
+    return () => {
+      controlRetryTimers.current.forEach(timer => clearTimeout(timer));
+      controlRetryTimers.current.clear();
+      controlRetryAttempts.current.clear();
+      pendingControlMessages.current.clear();
+    };
+  }, []);
+
+  const clearControlRetry = useCallback((key: string, clearPending: boolean) => {
+    const timer = controlRetryTimers.current.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      controlRetryTimers.current.delete(key);
+    }
+    controlRetryAttempts.current.delete(key);
+    if (clearPending) {
+      pendingControlMessages.current.delete(key);
+    }
+  }, []);
+
+  const scheduleControlRetry = useCallback((key: string) => {
+    if (controlRetryTimers.current.has(key)) return;
+
+    const timer = setTimeout(async () => {
+      controlRetryTimers.current.delete(key);
+      if (!pendingControlMessages.current.has(key)) {
+        clearControlRetry(key, true);
+        return;
+      }
+
+      const conn = connectionRef.current;
+      if (conn.getChannelState() === 'open') {
+        await conn.waitForBufferDrain(CONTROL_BUFFER_DRAIN_THRESHOLD);
+      }
+
+      const latestMessage = pendingControlMessages.current.get(key);
+      if (!latestMessage) {
+        clearControlRetry(key, true);
+        return;
+      }
+
+      const sent = conn.sendMessage(latestMessage, CHANNEL_NAME);
+      if (sent) {
+        clearControlRetry(key, true);
+        return;
+      }
+
+      const attempts = (controlRetryAttempts.current.get(key) || 0) + 1;
+      if (attempts >= CONTROL_MAX_RETRY) {
+        console.warn('[控制消息] 发送失败，达到最大重试次数:', key);
+        clearControlRetry(key, true);
+        return;
+      }
+
+      controlRetryAttempts.current.set(key, attempts);
+      scheduleControlRetry(key);
+    }, CONTROL_RETRY_DELAY_MS);
+
+    controlRetryTimers.current.set(key, timer);
+  }, [clearControlRetry]);
+
+  const sendControlMessageWithRetry = useCallback((key: string, message: any): boolean => {
+    pendingControlMessages.current.set(key, message);
+    controlRetryAttempts.current.set(key, 0);
+    const conn = connectionRef.current;
+    const channelState = conn.getChannelState();
+    const peerConnected = conn.isPeerConnected;
+    if (channelState !== 'open' && !peerConnected) {
+      scheduleControlRetry(key);
+      return false;
+    }
+
+    const sent = conn.sendMessage(message, CHANNEL_NAME);
+    if (sent) {
+      clearControlRetry(key, true);
+      return true;
+    }
+
+    scheduleControlRetry(key);
+    return false;
+  }, [clearControlRetry, scheduleControlRetry]);
 
   // 消息处理器
   const handleMessage = useCallback((message: any) => {
@@ -183,7 +291,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     const isTransferKindMessage = msgType === 'transfer-kind';
     if (!isFileMessage && !isResumeMessage && !isFolderMessage && !isTransferKindMessage) return;
 
-    console.log('文件传输收到消息:', message.type); switch (message.type) {
+    if (message.type !== 'file-chunk-info' && message.type !== 'file-flow-ack') {
+      console.log('文件传输收到消息:', message.type);
+    }
+    switch (message.type) {
       case 'file-metadata': {
         const payload = message.payload as FileMetadataPayload;
         const metadata: FileMetadata = {
@@ -227,6 +338,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         const requestedStartChunk = payload.resume === true ? Number(payload.startChunk) || 0 : 0;
         const boundedStartChunk = Math.min(Math.max(0, requestedStartChunk), totalChunks);
         const effectiveStartChunk = preRegisteredWriter?.writer ? boundedStartChunk : 0;
+        const isResumeTransfer = requestedStartChunk > 0;
+        const flowAckInterval = isResumeTransfer ? FLOW_ACK_INTERVAL_RESUME : FLOW_ACK_INTERVAL_NORMAL;
         if (requestedStartChunk > 0 && !preRegisteredWriter) {
           console.warn('[断点续传] 未提供流式写入器，回退为从头接收:', metadata.name);
         }
@@ -243,6 +356,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           streamWriter: preRegisteredWriter?.writer,
           streamHandle: preRegisteredWriter?.handle,
           committedChunks: effectiveStartChunk,
+          commitInterval: requestedStartChunk > 0 ? STREAM_COMMIT_INTERVAL_RESUME : STREAM_COMMIT_INTERVAL,
+          flowAckInterval,
           writeChain: Promise.resolve(),
           writeError: null,
         });
@@ -262,7 +377,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           speedWindowStart: nowInit,
           lastReportedSpeed: 0,
           lastReportedEta: 0,
-          lastSpeedReportTime: 0
+          lastSpeedReportTime: 0,
+          lastProgressEmitTime: nowInit,
+          lastProgressEmitProgress: totalChunks > 0 ? (effectiveStartChunk / totalChunks) * 100 : 0
         });
 
         // 设置当前活跃的接收文件
@@ -274,10 +391,14 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         break;
       }
 
-      case 'file-chunk-info':
-        expectedChunks.current.push(message.payload as FileChunk);
-        console.log('准备接收文件块:', message.payload);
+      case 'file-chunk-info': {
+        const chunkInfo = message.payload as FileChunk;
+        expectedChunks.current.push(chunkInfo);
+        if (chunkInfo.chunkIndex % PROGRESS_LOG_INTERVAL === 0 || chunkInfo.chunkIndex === chunkInfo.totalChunks - 1) {
+          console.log('准备接收文件块:', chunkInfo);
+        }
         break;
+      }
 
       case 'file-complete':
         const { fileId } = message.payload;
@@ -506,7 +627,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             fileInfo.processedChunks++;
 
             // 只有 checkpoint 成功后，才把进度持久化到断点续传记录
-            if (fileInfo.streamHandle && fileInfo.processedChunks % STREAM_COMMIT_INTERVAL === 0) {
+            if (fileInfo.streamHandle && fileInfo.processedChunks % fileInfo.commitInterval === 0) {
               await activeWriter.close();
               fileInfo.streamWriter = await fileInfo.streamHandle.createWritable({ keepExistingData: true });
               fileInfo.committedChunks = fileInfo.processedChunks;
@@ -517,7 +638,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
               progressUpdateCallbacks.current.forEach(cb => cb(currentFileId, fileInfo.committedChunks));
             }
 
-            if (fileInfo.processedChunks % FLOW_ACK_INTERVAL === 0) {
+            if (fileInfo.processedChunks % fileInfo.flowAckInterval === 0) {
               connectionRef.current.sendMessage({
                 type: 'file-flow-ack',
                 payload: { fileId: currentFileId, acked: fileInfo.processedChunks }
@@ -538,7 +659,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           // 内存模式也发送流控 ACK，避免发送方过快导致 GC 压力
           fileInfo.processedChunks++;
           progressUpdateCallbacks.current.forEach(cb => cb(fileId, fileInfo.processedChunks));
-          if (fileInfo.processedChunks % FLOW_ACK_INTERVAL === 0) {
+          if (fileInfo.processedChunks % fileInfo.flowAckInterval === 0) {
             connectionRef.current.sendMessage({
               type: 'file-flow-ack',
               payload: { fileId, acked: fileInfo.processedChunks }
@@ -571,27 +692,39 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           progressInfo.lastReportedEta = Math.max(0, eta);
         }
 
-        // 只有当这个文件是当前活跃文件时才更新全局进度
-        if (activeReceiveFile.current === fileId) {
-          updateState({ progress: progressInfo.progress });
-        }
-
         // 节流上报
         const timeSinceLastReport = now - progressInfo.lastSpeedReportTime;
         const reportSpeed = timeSinceLastReport >= SPEED_REPORT_INTERVAL_MS;
+        const timeSinceLastProgressEmit = now - progressInfo.lastProgressEmitTime;
+        const progressDelta = progressInfo.progress - progressInfo.lastProgressEmitProgress;
+        const emitProgress = progressInfo.progress >= 100
+          || timeSinceLastProgressEmit >= PROGRESS_EMIT_INTERVAL_MS
+          || progressDelta >= PROGRESS_EMIT_MIN_DELTA;
+        const shouldEmit = emitProgress || reportSpeed;
 
-        fileProgressCallbacks.current.forEach(cb => cb({
-          fileId: fileId,
-          fileName: progressInfo.fileName,
-          progress: progressInfo.progress,
-          speed: reportSpeed ? progressInfo.lastReportedSpeed : undefined,
-          eta: reportSpeed ? progressInfo.lastReportedEta : undefined,
-          receivedChunks: fileInfo.receivedChunks,
-          totalChunks: progressInfo.totalChunks,
-        }));
+        // 只有当这个文件是当前活跃文件且需要刷新时才更新全局进度
+        if (activeReceiveFile.current === fileId && emitProgress) {
+          updateState({ progress: progressInfo.progress });
+        }
+
+        if (shouldEmit) {
+          fileProgressCallbacks.current.forEach(cb => cb({
+            fileId: fileId,
+            fileName: progressInfo.fileName,
+            progress: progressInfo.progress,
+            speed: reportSpeed ? progressInfo.lastReportedSpeed : undefined,
+            eta: reportSpeed ? progressInfo.lastReportedEta : undefined,
+            receivedChunks: fileInfo.receivedChunks,
+            totalChunks: progressInfo.totalChunks,
+          }));
+        }
 
         if (reportSpeed) {
           progressInfo.lastSpeedReportTime = now;
+        }
+        if (emitProgress) {
+          progressInfo.lastProgressEmitTime = now;
+          progressInfo.lastProgressEmitProgress = progressInfo.progress;
         }
 
         // 稀疏日志
@@ -602,11 +735,6 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
     }
   }, [updateState]);
-
-  const connectionRef = useRef(connection);
-  useEffect(() => {
-    connectionRef.current = connection;
-  }, [connection]);
 
   useEffect(() => {
     // 使用共享连接的注册方式
@@ -669,12 +797,18 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       speedWindowStart: nowInit,
       lastReportedSpeed: 0,
       lastReportedEta: 0,
-      lastSpeedReportTime: 0
+      lastSpeedReportTime: 0,
+      lastProgressEmitTime: nowInit,
+      lastProgressEmitProgress: 0
     };
     transferStatus.current.set(actualFileId, status);
 
     // 初始化流量控制状态
-    flowControl.current.set(actualFileId, { lastAcked: 0, waiters: [] });
+    flowControl.current.set(actualFileId, {
+      lastAcked: 0,
+      window: FLOW_CONTROL_WINDOW_NORMAL,
+      waiters: [],
+    });
 
     // 等待接收方流控 ACK（返回的 Promise 在 ACK 到达后 resolve）
     const waitForFlowAck = (): Promise<void> => {
@@ -727,10 +861,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         await connectionRef.current.waitForBufferDrain(BUFFER_HIGH_WATER);
 
         // 背压控制 2：接收方流控 — 不能领先接收方太多块
-        // 接收方每写完 FLOW_ACK_INTERVAL 个块就发 ACK，发送方最多领先 FLOW_CONTROL_WINDOW 个块
+        // 接收方按文件级 ACK 周期反馈，发送方窗口按文件场景（普通/恢复）调整
         let fc = flowControl.current.get(actualFileId);
         const waitStart = Date.now();
-        while (fc && (chunkIndex + 1 - fc.lastAcked) >= FLOW_CONTROL_WINDOW) {
+        while (fc && (chunkIndex + 1 - fc.lastAcked) >= fc.window) {
           await waitForFlowAck();
           const stateNow = connectionRef.current.getChannelState();
           if (stateNow === 'closed') {
@@ -785,30 +919,42 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         }
         status.lastChunkTime = now;
 
-        // 更新进度
+        // 更新进度（节流）
         const progress = ((chunkIndex + 1) / totalChunks) * 100;
-        updateState({ progress });
-
-        // 节流上报速度/ETA
         const timeSinceLastReport = now - status.lastSpeedReportTime;
         const reportSpeed = timeSinceLastReport >= SPEED_REPORT_INTERVAL_MS;
+        const timeSinceLastProgressEmit = now - status.lastProgressEmitTime;
+        const progressDelta = progress - status.lastProgressEmitProgress;
+        const emitProgress = progress >= 100
+          || timeSinceLastProgressEmit >= PROGRESS_EMIT_INTERVAL_MS
+          || progressDelta >= PROGRESS_EMIT_MIN_DELTA;
+        const shouldEmit = emitProgress || reportSpeed;
 
-        fileProgressCallbacks.current.forEach(cb => cb({
-          fileId: actualFileId,
-          fileName: file.name,
-          progress,
-          speed: reportSpeed ? status.lastReportedSpeed : undefined,
-          eta: reportSpeed ? status.lastReportedEta : undefined,
-          receivedChunks: chunkIndex + 1,
-          totalChunks,
-        }));
+        if (emitProgress) {
+          updateState({ progress });
+        }
+        if (shouldEmit) {
+          fileProgressCallbacks.current.forEach(cb => cb({
+            fileId: actualFileId,
+            fileName: file.name,
+            progress,
+            speed: reportSpeed ? status.lastReportedSpeed : undefined,
+            eta: reportSpeed ? status.lastReportedEta : undefined,
+            receivedChunks: chunkIndex + 1,
+            totalChunks,
+          }));
+        }
 
         if (reportSpeed) {
           status.lastSpeedReportTime = now;
         }
+        if (emitProgress) {
+          status.lastProgressEmitTime = now;
+          status.lastProgressEmitProgress = progress;
+        }
 
         // 稀疏日志
-        if (chunkIndex % PROGRESS_LOG_INTERVAL === 0 || chunkIndex === totalChunks - 1) {
+        if (emitProgress && (chunkIndex % PROGRESS_LOG_INTERVAL === 0 || chunkIndex === totalChunks - 1)) {
           console.log(`发送进度 ${chunkIndex + 1}/${totalChunks} (${progress.toFixed(1)}%)`);
         }
       }
@@ -878,42 +1024,51 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     // 如果数据通道已打开或者 P2P 已连接，就可以发送文件列表
     if (channelState === 'open' || peerConnected) {
       console.log('发送文件列表:', fileList);
-
-      conn.sendMessage({
+      sendControlMessageWithRetry('file-list', {
         type: 'file-list',
         payload: fileList
-      }, CHANNEL_NAME);
+      });
     } else {
       console.log('P2P连接未建立，等待连接后再发送文件列表');
+      sendControlMessageWithRetry('file-list', {
+        type: 'file-list',
+        payload: fileList
+      });
     }
-  }, []);
+  }, [sendControlMessageWithRetry]);
 
   const sendFolderList = useCallback((payload: FolderSyncPayload) => {
     const conn = connectionRef.current;
     const channelState = conn.getChannelState();
     const peerConnected = conn.isPeerConnected;
     if (channelState === 'open' || peerConnected) {
-      conn.sendMessage({ type: 'folder-list', payload }, CHANNEL_NAME);
+      sendControlMessageWithRetry('folder-list', { type: 'folder-list', payload });
+    } else {
+      sendControlMessageWithRetry('folder-list', { type: 'folder-list', payload });
     }
-  }, []);
+  }, [sendControlMessageWithRetry]);
 
   const sendTransferKind = useCallback((kind: 'file' | 'folder') => {
     const conn = connectionRef.current;
     const channelState = conn.getChannelState();
     const peerConnected = conn.isPeerConnected;
     if (channelState === 'open' || peerConnected) {
-      conn.sendMessage({ type: 'transfer-kind', payload: kind }, CHANNEL_NAME);
+      sendControlMessageWithRetry('transfer-kind', { type: 'transfer-kind', payload: kind });
+    } else {
+      sendControlMessageWithRetry('transfer-kind', { type: 'transfer-kind', payload: kind });
     }
-  }, []);
+  }, [sendControlMessageWithRetry]);
 
   const requestFolderList = useCallback(() => {
     const conn = connectionRef.current;
     const channelState = conn.getChannelState();
     const peerConnected = conn.isPeerConnected;
     if (channelState === 'open' || peerConnected) {
-      conn.sendMessage({ type: 'folder-list-request', payload: {} }, CHANNEL_NAME);
+      sendControlMessageWithRetry('folder-list-request', { type: 'folder-list-request', payload: {} });
+    } else {
+      sendControlMessageWithRetry('folder-list-request', { type: 'folder-list-request', payload: {} });
     }
-  }, []);
+  }, [sendControlMessageWithRetry]);
 
   // 请求文件
   const requestFile = useCallback((fileId: string, fileName: string) => {
@@ -1036,7 +1191,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       speedWindowStart: nowInit,
       lastReportedSpeed: 0,
       lastReportedEta: 0,
-      lastSpeedReportTime: 0
+      lastSpeedReportTime: 0,
+      lastProgressEmitTime: nowInit,
+      lastProgressEmitProgress: (startChunk / totalChunks) * 100
     };
     // 标记已发送的块
     for (let i = 0; i < startChunk; i++) {
@@ -1045,7 +1202,11 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     transferStatus.current.set(fileId, status);
 
     // 初始化流量控制状态
-    flowControl.current.set(fileId, { lastAcked: startChunk, waiters: [] });
+    flowControl.current.set(fileId, {
+      lastAcked: startChunk,
+      window: startChunk > 0 ? FLOW_CONTROL_WINDOW_RESUME : FLOW_CONTROL_WINDOW_NORMAL,
+      waiters: [],
+    });
 
     const waitForFlowAck = (): Promise<void> => {
       return new Promise(resolve => {
@@ -1098,7 +1259,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
         let fc = flowControl.current.get(fileId);
         const waitStart = Date.now();
-        while (fc && (chunkIndex + 1 - fc.lastAcked) >= FLOW_CONTROL_WINDOW) {
+        while (fc && (chunkIndex + 1 - fc.lastAcked) >= fc.window) {
           await waitForFlowAck();
           const stateNow = connectionRef.current.getChannelState();
           if (stateNow === 'closed') {
@@ -1147,26 +1308,39 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         status.lastChunkTime = now;
 
         const progress = ((chunkIndex + 1) / totalChunks) * 100;
-        updateState({ progress });
-
         const timeSinceLastReport = now - status.lastSpeedReportTime;
         const reportSpeed = timeSinceLastReport >= SPEED_REPORT_INTERVAL_MS;
+        const timeSinceLastProgressEmit = now - status.lastProgressEmitTime;
+        const progressDelta = progress - status.lastProgressEmitProgress;
+        const emitProgress = progress >= 100
+          || timeSinceLastProgressEmit >= PROGRESS_EMIT_INTERVAL_MS
+          || progressDelta >= PROGRESS_EMIT_MIN_DELTA;
+        const shouldEmit = emitProgress || reportSpeed;
 
-        fileProgressCallbacks.current.forEach(cb => cb({
-          fileId,
-          fileName: file.name,
-          progress,
-          speed: reportSpeed ? status.lastReportedSpeed : undefined,
-          eta: reportSpeed ? status.lastReportedEta : undefined,
-          receivedChunks: chunkIndex + 1,
-          totalChunks,
-        }));
+        if (emitProgress) {
+          updateState({ progress });
+        }
+        if (shouldEmit) {
+          fileProgressCallbacks.current.forEach(cb => cb({
+            fileId,
+            fileName: file.name,
+            progress,
+            speed: reportSpeed ? status.lastReportedSpeed : undefined,
+            eta: reportSpeed ? status.lastReportedEta : undefined,
+            receivedChunks: chunkIndex + 1,
+            totalChunks,
+          }));
+        }
 
         if (reportSpeed) {
           status.lastSpeedReportTime = now;
         }
+        if (emitProgress) {
+          status.lastProgressEmitTime = now;
+          status.lastProgressEmitProgress = progress;
+        }
 
-        if (chunkIndex % PROGRESS_LOG_INTERVAL === 0 || chunkIndex === totalChunks - 1) {
+        if (emitProgress && (chunkIndex % PROGRESS_LOG_INTERVAL === 0 || chunkIndex === totalChunks - 1)) {
           console.log(`[断点续传] 发送进度 ${chunkIndex + 1}/${totalChunks} (${progress.toFixed(1)}%)`);
         }
       }
@@ -1205,12 +1379,24 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   // 发送方接受恢复请求
   const acceptResume = useCallback((fileId: string, startChunk: number) => {
     if (activeOutgoingTransfers.current.has(fileId)) {
-      console.warn('[断点续传] 发送端仍在处理该文件，拒绝本次恢复请求:', fileId);
-      connectionRef.current.sendMessage({
-        type: 'resume-reject',
-        payload: { fileId, reason: '发送端繁忙，请稍后重试' }
-      }, CHANNEL_NAME);
-      return false;
+      const status = transferStatus.current.get(fileId);
+      const idleMs = status ? Date.now() - status.lastChunkTime : Infinity;
+      if (idleMs >= ACTIVE_TRANSFER_STALE_MS) {
+        console.warn('[断点续传] 检测到僵尸传输，释放 busy 状态并接管恢复:', {
+          fileId,
+          idleMs,
+        });
+        activeOutgoingTransfers.current.delete(fileId);
+        transferStatus.current.delete(fileId);
+        flowControl.current.delete(fileId);
+      } else {
+        console.warn('[断点续传] 发送端仍在处理该文件，拒绝本次恢复请求:', fileId);
+        connectionRef.current.sendMessage({
+          type: 'resume-reject',
+          payload: { fileId, reason: '发送端繁忙，请稍后重试' }
+        }, CHANNEL_NAME);
+        return false;
+      }
     }
 
     const sentFile = sentFilesRef.current.get(fileId);

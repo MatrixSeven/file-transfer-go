@@ -28,6 +28,10 @@ const formatFileSize = (bytes: number): string => {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 };
 
+const RESUME_RETRY_DELAY_MS = 1200;
+const MAX_RESUME_RETRY = 3;
+const DIRECTORY_API_UNSUPPORTED_MESSAGE = '当前浏览器不支持目录访问 API，请使用最新版 Chrome/Edge';
+
 export const WebRTCFileTransfer: React.FC = () => {
   const { showToast } = useToast();
 
@@ -88,9 +92,17 @@ export const WebRTCFileTransfer: React.FC = () => {
     speed?: number;
     eta?: number;
   }>>(new Map());
+  const supportsDirectoryAccessApi = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return typeof window.showDirectoryPicker === 'function';
+  }, []);
   const folderDownloadQueueRef = useRef<string[]>([]);
   const folderQueuedSetRef = useRef<Set<string>>(new Set());
   const activeFolderDownloadRef = useRef<string | null>(null);
+  const pendingTransfersRef = useRef<PendingTransferInfo[]>([]);
+  const resumeRetryTimersRef = useRef<Map<string, number>>(new Map());
+  const resumeRetryCountsRef = useRef<Map<string, number>>(new Map());
+  const directoryApiToastShownRef = useRef(false);
 
   // 创建共享连接
   const connection = useSharedWebRTCManager();
@@ -183,6 +195,71 @@ export const WebRTCFileTransfer: React.FC = () => {
     onSendResumeRequest: requestResume,
     registerStreamWriter,
   });
+
+  useEffect(() => {
+    pendingTransfersRef.current = pendingTransfers;
+  }, [pendingTransfers]);
+
+  useEffect(() => {
+    return () => {
+      resumeRetryTimersRef.current.forEach(timerId => window.clearTimeout(timerId));
+      resumeRetryTimersRef.current.clear();
+      resumeRetryCountsRef.current.clear();
+    };
+  }, []);
+
+  const clearResumeRetry = useCallback((fileId: string) => {
+    const timerId = resumeRetryTimersRef.current.get(fileId);
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+      resumeRetryTimersRef.current.delete(fileId);
+    }
+    resumeRetryCountsRef.current.delete(fileId);
+  }, []);
+
+  const notifyDirectoryApiUnsupported = useCallback(() => {
+    if (directoryApiToastShownRef.current) return;
+    directoryApiToastShownRef.current = true;
+    showToast(DIRECTORY_API_UNSUPPORTED_MESSAGE, 'error');
+  }, [showToast]);
+
+  useEffect(() => {
+    directoryApiToastShownRef.current = false;
+  }, [pickupCode, mode, sendMode]);
+
+  const scheduleResumeRetry = useCallback((fileId: string) => {
+    if (resumeRetryTimersRef.current.has(fileId)) return;
+    const attempts = resumeRetryCountsRef.current.get(fileId) || 0;
+    if (attempts >= MAX_RESUME_RETRY) return;
+    resumeRetryCountsRef.current.set(fileId, attempts + 1);
+
+    const timerId = window.setTimeout(async () => {
+      resumeRetryTimersRef.current.delete(fileId);
+      if (mode !== 'receive') return;
+      if (!isConnected || connection.getChannelState() !== 'open') {
+        scheduleResumeRetry(fileId);
+        return;
+      }
+
+      await checkPendingTransfers();
+      const target = pendingTransfersRef.current.find(item => item.fileId === fileId);
+      if (!target) {
+        clearResumeRetry(fileId);
+        return;
+      }
+
+      const ok = await resumeTransfer(target);
+      if (ok) {
+        clearResumeRetry(fileId);
+        updateFileStatus(target.fileId, 'downloading', target.progress);
+        showToast(`已自动重试恢复 ${target.fileName}`, 'success');
+      } else {
+        scheduleResumeRetry(fileId);
+      }
+    }, RESUME_RETRY_DELAY_MS);
+
+    resumeRetryTimersRef.current.set(fileId, timerId);
+  }, [mode, isConnected, connection, checkPendingTransfers, resumeTransfer, clearResumeRetry, updateFileStatus, showToast]);
 
   const { joinRoom: originalJoinRoom } = useRoomConnection({
     connect,
@@ -369,6 +446,11 @@ export const WebRTCFileTransfer: React.FC = () => {
 
   // 创建房间 (入口)
   const generateCode = async () => {
+    if (sendMode === 'folder' && !supportsDirectoryAccessApi) {
+      notifyDirectoryApiUnsupported();
+      return;
+    }
+
     const hasFiles = sendMode === 'folder' ? folderPayload.files.length > 0 : selectedFiles.length > 0;
     if (!hasFiles) {
       showToast(sendMode === 'folder' ? '需要选择目录才能创建同步房间' : '需要选择文件才能创建传输房间', "error");
@@ -521,29 +603,34 @@ export const WebRTCFileTransfer: React.FC = () => {
     const cleanups = [
       onFileListReceived((fileInfos: FileInfo[]) => {
         if (mode !== 'receive') return;
-        void (async () => {
-          const removed = await cleanupStaleTransfers(fileInfos.map(f => f.id));
-          if (removed > 0) {
-            await checkPendingTransfers();
-          }
-        })();
+        if (!showResumeDialog && !resumingTransfer) {
+          void (async () => {
+            const removed = await cleanupStaleTransfers(fileInfos.map(f => f.id));
+            if (removed > 0) {
+              await checkPendingTransfers();
+            }
+          })();
+        }
         if (receiveType === 'folder') return;
         setReceiveType('file');
         setFileList(fileInfos);
       }),
       onFolderListReceived((payload: FolderSyncPayload) => {
         if (mode !== 'receive') return;
-        void (async () => {
-          const removed = await cleanupStaleTransfers(payload.files.map(f => f.id));
-          if (removed > 0) {
-            await checkPendingTransfers();
-          }
-        })();
+        if (!showResumeDialog && !resumingTransfer) {
+          void (async () => {
+            const removed = await cleanupStaleTransfers(payload.files.map(f => f.id));
+            if (removed > 0) {
+              await checkPendingTransfers();
+            }
+          })();
+        }
         setReceiveType('folder');
         setReceivedFolderPayload(payload);
         setSelectedFolderPath(payload.folders[0]?.path || '');
       }),
       onFileReceived((fileData) => {
+        clearResumeRetry(fileData.id);
         if (fileData.streamed) {
           // 流式写入完成，文件已在磁盘上，不存到内存
           setStreamedFiles(prev => new Set(prev).add(fileData.id));
@@ -561,16 +648,35 @@ export const WebRTCFileTransfer: React.FC = () => {
       }),
       onFileProgress((progressInfo) => {
         if (error) return;
-        setCurrentTransferFile({
-          fileId: progressInfo.fileId,
-          fileName: progressInfo.fileName,
-          progress: progressInfo.progress
+        setCurrentTransferFile(prev => {
+          if (
+            prev &&
+            prev.fileId === progressInfo.fileId &&
+            prev.fileName === progressInfo.fileName &&
+            Math.abs(prev.progress - progressInfo.progress) < 0.05
+          ) {
+            return prev;
+          }
+          return {
+            fileId: progressInfo.fileId,
+            fileName: progressInfo.fileName,
+            progress: progressInfo.progress
+          };
         });
         updateFileProgress(progressInfo.fileId, progressInfo.fileName, progressInfo.progress, progressInfo.speed, progressInfo.eta);
         if (sendMode === 'folder' || receiveType === 'folder') {
           setFolderFileProgress(prev => {
-            const next = new Map(prev);
             const existing = prev.get(progressInfo.fileId);
+            if (
+              existing &&
+              existing.fileName === progressInfo.fileName &&
+              existing.progress === progressInfo.progress &&
+              (progressInfo.speed ?? existing.speed) === existing.speed &&
+              (progressInfo.eta ?? existing.eta) === existing.eta
+            ) {
+              return prev;
+            }
+            const next = new Map(prev);
             next.set(progressInfo.fileId, {
               fileName: progressInfo.fileName,
               progress: progressInfo.progress,
@@ -625,7 +731,12 @@ export const WebRTCFileTransfer: React.FC = () => {
       onTransferKind((kind) => {
         if (mode !== 'receive') return;
         setReceiveType(kind);
-        if (kind === 'folder') requestFolderList();
+        if (kind === 'folder') {
+          if (!supportsDirectoryAccessApi) {
+            notifyDirectoryApiUnsupported();
+          }
+          requestFolderList();
+        }
       }),
       onFolderListRequested(() => {
         if (mode !== 'send' || sendMode !== 'folder') return;
@@ -651,6 +762,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       // 断点续传：处理接收方收到恢复确认
       onResumeAccept((payload) => {
         if (mode !== 'receive') return;
+        clearResumeRetry(payload.fileId);
         console.log('[断点续传] 发送方确认恢复:', payload);
         const resumedProgress = payload.totalChunks > 0 ? (payload.startChunk / payload.totalChunks) * 100 : 0;
         updateFileStatus(payload.fileId, 'downloading', resumedProgress);
@@ -660,19 +772,23 @@ export const WebRTCFileTransfer: React.FC = () => {
       onResumeReject((payload) => {
         if (mode !== 'receive') return;
         console.log('[断点续传] 发送方拒绝恢复:', payload);
-        showToast(`无法恢复传输: ${payload.reason}`, 'error');
         const nonTerminalReasons = ['繁忙', '稍后重试', '连接未就绪'];
         const shouldKeepRecord = nonTerminalReasons.some(keyword => payload.reason.includes(keyword));
         if (!shouldKeepRecord) {
+          showToast(`无法恢复传输: ${payload.reason}`, 'error');
+          clearResumeRetry(payload.fileId);
           // 仅在不可恢复错误下清理记录（例如文件失效、索引非法）
           completeTransfer(payload.fileId);
+        } else {
+          showToast(`恢复暂不可用，自动重试中: ${payload.reason}`, 'info');
+          scheduleResumeRetry(payload.fileId);
         }
       })
     ];
     return () => cleanups.forEach(cleanup => cleanup());
   }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onProgressUpdate, onFileRequested, onTransferKind, onFolderListRequested,
       mode, receiveType, selectedFiles, sendMode, sendFile, showToast, updateFileStatus, updateFileProgress, updateProgress,
-      folderPayload, sendFolderList, requestFolderList, error, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, cleanupStaleTransfers, checkPendingTransfers]);
+      folderPayload, sendFolderList, requestFolderList, error, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported]);
 
   useEffect(() => {
     if (mode !== 'send') return;
@@ -740,6 +856,11 @@ export const WebRTCFileTransfer: React.FC = () => {
   };
 
   const handleTabChange = useCallback((target: TabTarget) => {
+    if (target.mode === 'send' && target.sendMode === 'folder' && !supportsDirectoryAccessApi) {
+      notifyDirectoryApiUnsupported();
+      return;
+    }
+
     const isSameTab = target.mode === mode && (target.mode === 'receive' || target.sendMode === sendMode);
     if (isSameTab) return;
 
@@ -750,7 +871,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     }
 
     applyTabTarget(target);
-  }, [mode, sendMode, pickupCode, applyTabTarget]);
+  }, [mode, sendMode, pickupCode, applyTabTarget, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported]);
 
   const handleTabSwitchConfirm = useCallback(() => {
     const target = tabSwitchDialog.target;
@@ -809,6 +930,11 @@ export const WebRTCFileTransfer: React.FC = () => {
   // 处理下载请求（接收模式）
   // 优先使用 File System Access API 流式写入磁盘，回退到内存模式
   const handleDownloadRequest = async (fileId: string) => {
+    if (receiveType === 'folder' && !supportsDirectoryAccessApi) {
+      notifyDirectoryApiUnsupported();
+      return;
+    }
+
     // 已通过流式写入保存的文件
     if (streamedFiles.has(fileId)) {
       showToast('文件已保存到磁盘', 'success');
@@ -867,6 +993,11 @@ export const WebRTCFileTransfer: React.FC = () => {
   };
 
   const handleSyncFolderAll = async (folderPath: string) => {
+    if (!supportsDirectoryAccessApi) {
+      notifyDirectoryApiUnsupported();
+      return;
+    }
+
     const targetFiles = receivedFolderPayload.files.filter(file =>
       folderPath === '(根目录)' ? !file.name.includes('/') : file.name.startsWith(`${folderPath}/`)
     );
@@ -906,6 +1037,7 @@ export const WebRTCFileTransfer: React.FC = () => {
   const pickupLink = pickupCode ? generateShortUrl(typeof window !== 'undefined' ? window.location.origin : '', { type: 'webrtc', mode: 'receive', code: pickupCode }) : '';
 
   const handleResumeFromDialog = useCallback(async (info: PendingTransferInfo) => {
+    clearResumeRetry(info.fileId);
     const ok = await resumeTransfer(info);
     if (ok) {
       updateFileStatus(info.fileId, 'downloading', info.progress);
@@ -914,7 +1046,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       showToast(`恢复请求失败: ${info.fileName}`, 'error');
     }
     return ok;
-  }, [resumeTransfer, updateFileStatus, showToast]);
+  }, [resumeTransfer, updateFileStatus, showToast, clearResumeRetry]);
 
   return (
     <div className="space-y-4 sm:space-y-6">
