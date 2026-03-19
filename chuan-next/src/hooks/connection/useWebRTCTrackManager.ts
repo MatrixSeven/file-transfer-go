@@ -74,37 +74,11 @@ export function useWebRTCTrackManager(
         offerToReceiveVideo: true,
       });
       await pc.setLocalDescription(offer);
-      console.log('[TrackManager] ✅ 本地描述设置完成');
+      console.log('[TrackManager] ✅ 本地描述设置完成，ICE 收集中:', pc.iceGatheringState);
 
-      // ICE 收集超时保护
-      const iceTimeout = setTimeout(() => {
-        if (ws.readyState === WebSocket.OPEN && pc.localDescription) {
-          ws.send(JSON.stringify({ type: 'offer', payload: pc.localDescription }));
-          console.log('[TrackManager] 📤 发送 Offer (ICE 收集超时)');
-        }
-      }, 5000);
-
-      if (pc.iceGatheringState === 'complete') {
-        clearTimeout(iceTimeout);
-        if (ws.readyState === WebSocket.OPEN && pc.localDescription) {
-          ws.send(JSON.stringify({ type: 'offer', payload: pc.localDescription }));
-          console.log('[TrackManager] 📤 发送 Offer (ICE 已完成)');
-        }
-      } else {
-        pc.onicegatheringstatechange = () => {
-          if (pc.iceGatheringState === 'complete') {
-            clearTimeout(iceTimeout);
-            if (ws.readyState === WebSocket.OPEN && pc.localDescription) {
-              ws.send(JSON.stringify({ type: 'offer', payload: pc.localDescription }));
-              console.log('[TrackManager] 📤 发送 Offer (ICE 收集完成)');
-            }
-          }
-        };
-        pc.onicecandidate = (event) => {
-          if (event.candidate) {
-            console.log('[TrackManager] 🧊 ICE 候选:', event.candidate.candidate.substring(0, 50) + '...');
-          }
-        };
+      if (ws.readyState === WebSocket.OPEN && pc.localDescription) {
+        ws.send(JSON.stringify({ type: 'offer', payload: pc.localDescription }));
+        console.log('[TrackManager] 📤 发送 Offer (trickle ICE)');
       }
     } catch (error) {
       console.error('[TrackManager] ❌ 创建 Offer 失败:', error);

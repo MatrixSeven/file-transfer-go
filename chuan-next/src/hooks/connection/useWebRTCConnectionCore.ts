@@ -52,6 +52,9 @@ export function useWebRTCConnectionCore(
   dataChannelManager: WebRTCDataChannelManager,
   trackManager: WebRTCTrackManager
 ): WebRTCConnectionCore {
+  const DEFAULT_HOST_ONLY_WINDOW_MS = 350;
+  const LAN_HOST_ONLY_WINDOW_MS = 1500;
+
   const wsRef = useRef<WebSocket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -85,6 +88,7 @@ export function useWebRTCConnectionCore(
   const preferLanRef = useRef<boolean>(false);
   const delayedRemoteCandidatesRef = useRef<RTCIceCandidate[]>([]);
   const delayedCandidateTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const pendingRemoteCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
 
   const extractCandidateType = useCallback((candidate: RTCIceCandidate): 'host' | 'srflx' | 'prflx' | 'relay' | 'unknown' => {
     const raw = candidate.candidate || '';
@@ -93,7 +97,16 @@ export function useWebRTCConnectionCore(
     return m[1].toLowerCase() as 'host' | 'srflx' | 'prflx' | 'relay';
   }, []);
 
+  const clearHostOnlyWindow = useCallback(() => {
+    preferLanRef.current = false;
+    if (delayedCandidateTimerRef.current) {
+      clearTimeout(delayedCandidateTimerRef.current);
+      delayedCandidateTimerRef.current = null;
+    }
+  }, []);
+
   const flushDelayedCandidates = useCallback((ws: WebSocket) => {
+    clearHostOnlyWindow();
     const queued = delayedRemoteCandidatesRef.current;
     if (!queued.length) return;
     if (ws.readyState !== WebSocket.OPEN) return;
@@ -105,6 +118,52 @@ export function useWebRTCConnectionCore(
       }));
     }
     delayedRemoteCandidatesRef.current = [];
+  }, [clearHostOnlyWindow]);
+
+  const startHostOnlyPhase = useCallback((windowMs: number, reason: string) => {
+    clearHostOnlyWindow();
+    preferLanRef.current = true;
+    delayedRemoteCandidatesRef.current = [];
+    console.log(`[ConnectionCore] 🏠 启用 host 优先窗口 ${windowMs}ms: ${reason}`);
+
+    delayedCandidateTimerRef.current = setTimeout(() => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        console.log('[ConnectionCore] ⏰ host 优先窗口结束，释放非 host 候选');
+        flushDelayedCandidates(ws);
+        return;
+      }
+
+      clearHostOnlyWindow();
+      delayedRemoteCandidatesRef.current = [];
+    }, windowMs);
+  }, [clearHostOnlyWindow, flushDelayedCandidates]);
+
+  const queueRemoteIceCandidate = useCallback((candidate: RTCIceCandidateInit) => {
+    pendingRemoteCandidatesRef.current.push(candidate);
+    console.log(`[ConnectionCore] 📝 缓存远端 ICE 候选，等待远端描述: ${pendingRemoteCandidatesRef.current.length}`);
+  }, []);
+
+  const flushPendingRemoteCandidates = useCallback(async (pc: RTCPeerConnection) => {
+    if (!pc.remoteDescription) {
+      return;
+    }
+
+    const pendingCandidates = pendingRemoteCandidatesRef.current;
+    if (!pendingCandidates.length) {
+      return;
+    }
+
+    pendingRemoteCandidatesRef.current = [];
+    console.log(`[ConnectionCore] 📥 补加缓存的远端 ICE 候选: ${pendingCandidates.length}`);
+
+    for (const candidate of pendingCandidates) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (error) {
+        console.warn('[ConnectionCore] ⚠️ 补加缓存 ICE 候选失败:', error);
+      }
+    }
   }, []);
 
   const reportConnectionAudit = useCallback((action: string, featureType: string) => {
@@ -150,12 +209,9 @@ export function useWebRTCConnectionCore(
       peerConnectedTimeout.current = null;
     }
 
-    if (delayedCandidateTimerRef.current) {
-      clearTimeout(delayedCandidateTimerRef.current);
-      delayedCandidateTimerRef.current = null;
-    }
+    clearHostOnlyWindow();
     delayedRemoteCandidatesRef.current = [];
-    preferLanRef.current = false;
+    pendingRemoteCandidatesRef.current = [];
 
     // 先清除降级回调，防止后续 PC.close() 触发旧 DataChannel 的 onclose 误触发降级
     dataChannelManager.setFallbackCallback(null);
@@ -202,7 +258,7 @@ export function useWebRTCConnectionCore(
     wsFallbackSuccessReported.current = false;
     // 注意：不在此处重置 isUserDisconnecting，
     // 因为 ws.onclose 是异步触发的，需要保持标志直到 onclose 处理完毕
-  }, [dataChannelManager]);
+  }, [clearHostOnlyWindow, dataChannelManager]);
 
   // ===== 连接到中继服务器（实际的 WS 连接逻辑） =====
   const connectToRelay = useCallback(() => {
@@ -221,6 +277,10 @@ export function useWebRTCConnectionCore(
       console.log('[ConnectionCore] 用户正在主动断开，跳过中继');
       return;
     }
+
+    clearHostOnlyWindow();
+    delayedRemoteCandidatesRef.current = [];
+    pendingRemoteCandidatesRef.current = [];
 
     isRelayFallbackInProgress.current = true;
     console.log('[ConnectionCore] 🔄 连接到中继服务器...');
@@ -377,7 +437,7 @@ export function useWebRTCConnectionCore(
         canRetry: true,
       });
     }
-  }, [stateManager, dataChannelManager, reportConnectionAudit]);
+  }, [clearHostOnlyWindow, stateManager, dataChannelManager, reportConnectionAudit]);
 
   // ===== 发起中继降级（通知对方 + 自己连接） =====
   const initiateRelayFallback = useCallback(() => {
@@ -689,7 +749,14 @@ export function useWebRTCConnectionCore(
 
     console.log('[ConnectionCore] ✅ PeerConnection创建完成，角色:', role, '是否重新连接:', isReconnect);
     return pc;
-  }, [stateManager, dataChannelManager]);
+  }, [
+    stateManager,
+    dataChannelManager,
+    extractCandidateType,
+    flushDelayedCandidates,
+    isRelayActive,
+    reportConnectionAudit,
+  ]);
 
   // 连接到房间
   const connect = useCallback(async (roomCode: string, role: 'sender' | 'receiver') => {
@@ -763,30 +830,16 @@ export function useWebRTCConnectionCore(
               console.log('[ConnectionCore] 👥 对方已加入房间，角色:', message.payload?.role);
               // 对方（重新）加入，重置断开标志，确保新连接生命周期正常
               isUserDisconnecting.current = false;
+              pendingRemoteCandidatesRef.current = [];
 
               const networkHint = message.payload?.network_hint;
-              preferLanRef.current = Boolean(networkHint?.same_lan || networkHint?.local_only_cap);
-              if (preferLanRef.current) {
-                console.log('[ConnectionCore] 🏠 检测到同局域网/私网能力，优先尝试 host 候选');
-                delayedRemoteCandidatesRef.current = [];
-                if (delayedCandidateTimerRef.current) {
-                  clearTimeout(delayedCandidateTimerRef.current);
-                }
-                delayedCandidateTimerRef.current = setTimeout(() => {
-                  const w = wsRef.current;
-                  if (w && w.readyState === WebSocket.OPEN) {
-                    console.log('[ConnectionCore] ⏰ 局域网优先窗口结束，释放非 host 候选');
-                    flushDelayedCandidates(w);
-                  }
-                }, 1200);
-              } else {
-                preferLanRef.current = false;
-                delayedRemoteCandidatesRef.current = [];
-                if (delayedCandidateTimerRef.current) {
-                  clearTimeout(delayedCandidateTimerRef.current);
-                  delayedCandidateTimerRef.current = null;
-                }
-              }
+              const preferLongLanWindow = Boolean(networkHint?.same_lan || networkHint?.local_only_cap);
+              startHostOnlyPhase(
+                preferLongLanWindow ? LAN_HOST_ONLY_WINDOW_MS : DEFAULT_HOST_ONLY_WINDOW_MS,
+                preferLongLanWindow
+                  ? '后端提示双方具备局域网直连条件'
+                  : '默认先尝试局域网 host 直连，再升级到公网候选'
+              );
 
               if (role === 'sender' && message.payload?.role === 'receiver') {
                 console.log('[ConnectionCore] 🚀 接收方已连接，发送方开始建立P2P连接');
@@ -885,6 +938,7 @@ export function useWebRTCConnectionCore(
               if (pcOffer && pcOffer.signalingState === 'stable') {
                 await pcOffer.setRemoteDescription(new RTCSessionDescription(message.payload));
                 console.log('[ConnectionCore] ✅ 设置远程描述完成');
+                await flushPendingRemoteCandidates(pcOffer);
                 
                 const answer = await pcOffer.createAnswer();
                 await pcOffer.setLocalDescription(answer);
@@ -927,6 +981,7 @@ export function useWebRTCConnectionCore(
                       // 现在状态应该是have-local-offer，可以处理answer
                       if (pcAnswer.signalingState === 'have-local-offer') {
                         await pcAnswer.setRemoteDescription(new RTCSessionDescription(message.payload));
+                        await flushPendingRemoteCandidates(pcAnswer);
                         console.log('[ConnectionCore] ✅ answer 处理完成');
                       } else {
                         console.warn('[ConnectionCore] ⚠️ 重新创建offer后状态仍然不是have-local-offer:', pcAnswer.signalingState);
@@ -936,6 +991,7 @@ export function useWebRTCConnectionCore(
                     }
                   } else if (signalingState === 'have-local-offer') {
                     await pcAnswer.setRemoteDescription(new RTCSessionDescription(message.payload));
+                    await flushPendingRemoteCandidates(pcAnswer);
                     console.log('[ConnectionCore] ✅ answer 处理完成');
                   } else {
                     console.warn('[ConnectionCore] ⚠️ PeerConnection状态异常:', signalingState);
@@ -963,13 +1019,11 @@ export function useWebRTCConnectionCore(
               
               if (pcIce && message.payload) {
                 try {
-                  // 即使远程描述未设置，也可以先缓存ICE候选
                   if (pcIce.remoteDescription) {
                     await pcIce.addIceCandidate(new RTCIceCandidate(message.payload));
                     console.log('[ConnectionCore] ✅ 添加 ICE 候选成功');
                   } else {
-                    console.log('[ConnectionCore] 📝 远程描述未设置，缓存ICE候选');
-                    // 可以在这里实现ICE候选缓存机制，等远程描述设置后再添加
+                    queueRemoteIceCandidate(message.payload);
                   }
                 } catch (err) {
                   console.warn('[ConnectionCore] ⚠️ 添加 ICE 候选失败:', err);
@@ -1002,6 +1056,8 @@ export function useWebRTCConnectionCore(
                 }
                 isRelayFallbackInProgress.current = false;
                 relayRequestSent.current = false;
+                clearHostOnlyWindow();
+                delayedRemoteCandidatesRef.current = [];
                 // 清除所有降级定时器
                 if (p2pFailureTimeout.current) { clearTimeout(p2pFailureTimeout.current); p2pFailureTimeout.current = null; }
                 if (iceDisconnectedTimeout.current) { clearTimeout(iceDisconnectedTimeout.current); iceDisconnectedTimeout.current = null; }
@@ -1027,6 +1083,8 @@ export function useWebRTCConnectionCore(
                   if (relayWsRef.current) { relayWsRef.current.close(); relayWsRef.current = null; }
                   isRelayFallbackInProgress.current = false;
                   relayRequestSent.current = false;
+                  clearHostOnlyWindow();
+                  delayedRemoteCandidatesRef.current = [];
                   p2pFailedNotifyRef.current('p2p-failed');
                 } else {
                   p2pFailureHandled.current = false;
@@ -1044,6 +1102,9 @@ export function useWebRTCConnectionCore(
               if (p2pFailureTimeout.current) { clearTimeout(p2pFailureTimeout.current); p2pFailureTimeout.current = null; }
               if (iceDisconnectedTimeout.current) { clearTimeout(iceDisconnectedTimeout.current); iceDisconnectedTimeout.current = null; }
               if (peerConnectedTimeout.current) { clearTimeout(peerConnectedTimeout.current); peerConnectedTimeout.current = null; }
+              clearHostOnlyWindow();
+              delayedRemoteCandidatesRef.current = [];
+              pendingRemoteCandidatesRef.current = [];
 
               // 清除降级回调，防止 PC/DC close 事件误触发降级
               dataChannelManager.setFallbackCallback(null);
@@ -1124,7 +1185,15 @@ export function useWebRTCConnectionCore(
         canRetry: true
       });
     }
-  }, [stateManager, cleanup, createPeerConnection, connectToRelay, flushDelayedCandidates]);
+  }, [
+    stateManager,
+    cleanup,
+    createPeerConnection,
+    connectToRelay,
+    flushPendingRemoteCandidates,
+    queueRemoteIceCandidate,
+    startHostOnlyPhase,
+  ]);
 
   // 断开连接
   const disconnect = useCallback((shouldNotifyDisconnect: boolean = false) => {
