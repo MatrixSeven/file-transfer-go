@@ -31,6 +31,7 @@ export function useSharedWebRTCManager(): WebRTCConnection {
         canRetry: s.canRetry,
         currentRoom: s.currentRoom,
         transportMode: s.transportMode,
+        transferActive: s.transferActive,
       };
     },
     updateState: (updates) => useWebRTCStore.getState().updateState(updates),
@@ -80,6 +81,7 @@ export function useSharedWebRTCManager(): WebRTCConnection {
     error: store.error,
     canRetry: store.canRetry,
     transportMode: store.transportMode,
+    transferActive: store.transferActive,
     currentRoom: connectionCore.getCurrentRoom(),
 
     // 连接管理
@@ -87,6 +89,7 @@ export function useSharedWebRTCManager(): WebRTCConnection {
     disconnect: () => connectionCore.disconnect(true),
     retry: connectionCore.retry,
     isConnectedToRoom: stateManager.isConnectedToRoom,
+    setTransferActivity: dataChannelManager.setTransferActivity,
 
     // 数据通道
     sendMessage: dataChannelManager.sendMessage,

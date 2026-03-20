@@ -13,6 +13,7 @@ export interface WebRTCState {
   currentRoom: { code: string; role: 'sender' | 'receiver' } | null;
   // 传输模式：p2p 直连 | relay 服务器中继
   transportMode: TransportMode;
+  transferActive: boolean;
 }
 
 /**
@@ -43,6 +44,7 @@ const initialState: WebRTCState = {
   canRetry: false,
   currentRoom: null,
   transportMode: 'p2p',
+  transferActive: false,
 };
 
 export const useWebRTCStore = create<WebRTCStore>((set) => ({

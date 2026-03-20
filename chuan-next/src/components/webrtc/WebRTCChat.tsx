@@ -355,19 +355,6 @@ export const WebRTCChat: React.FC = () => {
     }
   }, [inputCode, isJoining, connection, showToast]);
 
-  // ── 重新开始 ──
-
-  const restart = useCallback(() => {
-    chat.clearMessages();
-    connection.disconnect();
-    setRoomCode('');
-    setInputCode('');
-    setInputText('');
-    setPreviewImage(null);
-    hasAutoJoinedRef.current = false;
-    clearURLParams();
-  }, [chat, connection, clearURLParams]);
-
   // ── 发送消息 ──
 
   const handleSend = useCallback(() => {
@@ -630,13 +617,6 @@ export const WebRTCChat: React.FC = () => {
                   <ConnectionStatus
                     currentRoom={{ code: roomCode, role: mode === 'send' ? 'sender' : 'receiver' }}
                   />
-                  <Button
-                    onClick={restart}
-                    variant="outline"
-                    className="text-slate-600 hover:text-slate-800 border-slate-200 hover:border-slate-300"
-                  >
-                    重新开始
-                  </Button>
                 </div>
               </div>
 
@@ -699,13 +679,6 @@ export const WebRTCChat: React.FC = () => {
                   <ConnectionStatus
                     currentRoom={{ code: roomCode, role: mode === 'send' ? 'sender' : 'receiver' }}
                   />
-                  <Button
-                    onClick={restart}
-                    variant="outline"
-                    className="text-slate-600 hover:text-slate-800 border-slate-200 hover:border-slate-300"
-                  >
-                    重新开始
-                  </Button>
                 </div>
               </div>
 

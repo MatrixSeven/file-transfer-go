@@ -14,12 +14,11 @@ import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@
 import PasswordDialog from '@/components/ui/password-dialog';
 
 interface WebRTCTextSenderProps {
-  onRestart?: () => void;
   onPreviewImage?: (imageUrl: string) => void;
   onConnectionChange?: (connection: any) => void;
 }
 
-export const WebRTCTextSender: React.FC<WebRTCTextSenderProps> = ({ onRestart, onPreviewImage, onConnectionChange }) => {
+export const WebRTCTextSender: React.FC<WebRTCTextSenderProps> = ({ onPreviewImage, onConnectionChange }) => {
   const { showToast } = useToast();
   
   // 状态管理
@@ -64,24 +63,6 @@ export const WebRTCTextSender: React.FC<WebRTCTextSenderProps> = ({ onRestart, o
 
   // 是否有任何错误
   const hasAnyError = textTransfer.connectionError || fileTransfer.connectionError;
-
-  // 重新开始
-  const restart = () => {
-    setPickupCode('');
-    setTextInput('');
-    setIsTyping(false);
-    
-    // 清理发送的图片URL
-    sentImages.forEach(img => URL.revokeObjectURL(img.url));
-    setSentImages([]);
-    
-    // 断开连接（只需要断开一次）
-    connection.disconnect();
-    
-    if (onRestart) {
-      onRestart();
-    }
-  };
 
   // 监听实时文本同步（发送方可以看到自己发的内容被对方接收）
   useEffect(() => {

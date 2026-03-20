@@ -1136,7 +1136,6 @@ export const WebRTCFileTransfer: React.FC = () => {
               isWebSocketConnected={isWebSocketConnected}
               downloadedFiles={downloadedFiles}
               error={error}
-              onReset={resetConnection}
               pickupCode={pickupCode}
             />
           )}

@@ -758,6 +758,13 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     });
   }, [connection.isConnecting, connection.isConnected, connection.isWebSocketConnected, connection.error, updateState]);
 
+  useEffect(() => {
+    connection.setTransferActivity(state.isTransferring);
+    return () => {
+      connection.setTransferActivity(false);
+    };
+  }, [connection, state.isTransferring]);
+
   // 连接
   const connect = useCallback((roomCode: string, role: 'sender' | 'receiver') => {
     return connectionRef.current.connect(roomCode, role);

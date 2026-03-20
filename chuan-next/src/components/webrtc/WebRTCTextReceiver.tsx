@@ -14,14 +14,12 @@ import { checkRoomStatus } from '@/lib/room-utils';
 interface WebRTCTextReceiverProps {
   initialCode?: string;
   onPreviewImage: (imageUrl: string) => void;
-  onRestart?: () => void;
   onConnectionChange?: (connection: any) => void;
 }
 
 export const WebRTCTextReceiver: React.FC<WebRTCTextReceiverProps> = ({
   initialCode = '',
   onPreviewImage,
-  onRestart,
   onConnectionChange
 }) => {
   const { showToast } = useToast();
@@ -66,29 +64,6 @@ export const WebRTCTextReceiver: React.FC<WebRTCTextReceiverProps> = ({
 
   // 是否有任何错误
   const hasAnyError = textTransfer.connectionError || fileTransfer.connectionError;
-
-  // 重新开始
-  const restart = () => {
-    setPickupCode('');
-    setInputCode('');
-    setReceivedText('');
-    setIsTyping(false);
-    
-    // 清理接收的图片URL
-    receivedImages.forEach(img => {
-      if (img.content.startsWith('blob:')) {
-        URL.revokeObjectURL(img.content);
-      }
-    });
-    setReceivedImages([]);
-    
-    // 断开连接（只需要断开一次）
-    connection.disconnect();
-    
-    if (onRestart) {
-      onRestart();
-    }
-  };
 
   // 监听实时文本同步
   useEffect(() => {
@@ -266,14 +241,6 @@ export const WebRTCTextReceiver: React.FC<WebRTCTextReceiverProps> = ({
 
                 currentRoom={pickupCode ? { code: pickupCode, role: 'receiver' } : null}
               />
-              
-              <Button
-                onClick={restart}
-                variant="outline"
-                className="text-slate-600 hover:text-slate-800 border-slate-200 hover:border-slate-300"
-              >
-                重新开始
-              </Button>
             </div>
           </div>
 

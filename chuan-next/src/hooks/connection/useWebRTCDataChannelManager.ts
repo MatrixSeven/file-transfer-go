@@ -49,7 +49,9 @@ export interface WebRTCDataChannelManager {
   // ── 降级回调 ──
 
   /** 注册降级回调：DataChannel 错误/关闭时通知 ConnectionCore 触发中继降级 */
-  setFallbackCallback: (cb: (() => void) | null) => void;
+  setFallbackCallback: (cb: ((reason: 'datachannel-error' | 'datachannel-close') => void) | null) => void;
+  /** 标记是否正处于业务传输中，用于抑制主通道切换抖动 */
+  setTransferActivity: (active: boolean) => void;
 }
 
 /**
@@ -66,13 +68,20 @@ export function useWebRTCDataChannelManager(
 ): WebRTCDataChannelManager {
   const dcRef = useRef<RTCDataChannel | null>(null);
   const relayWsRef = useRef<WebSocket | null>(null);
+  const relayLockedRef = useRef<boolean>(false);
+  const transferActiveRef = useRef<boolean>(false);
 
   // 降级回调：由 ConnectionCore 注册
-  const fallbackCallbackRef = useRef<(() => void) | null>(null);
+  const fallbackCallbackRef = useRef<((reason: 'datachannel-error' | 'datachannel-close') => void) | null>(null);
 
-  const setFallbackCallback = useCallback((cb: (() => void) | null) => {
+  const setFallbackCallback = useCallback((cb: ((reason: 'datachannel-error' | 'datachannel-close') => void) | null) => {
     fallbackCallbackRef.current = cb;
   }, []);
+
+  const setTransferActivity = useCallback((active: boolean) => {
+    transferActiveRef.current = active;
+    stateManager.updateState({ transferActive: active });
+  }, [stateManager]);
 
   // 处理器注册表
   const messageHandlers = useRef<Map<string, MessageHandler>>(new Map());
@@ -87,8 +96,11 @@ export function useWebRTCDataChannelManager(
   }, []);
 
   const isP2PAvailable = useCallback(() => {
+    if (relayLockedRef.current && isRelayMode()) {
+      return false;
+    }
     return dcRef.current !== null && dcRef.current.readyState === 'open';
-  }, []);
+  }, [isRelayMode]);
 
   const isSendQueueFullError = useCallback((error: unknown): boolean => {
     if (!(error instanceof DOMException)) return false;
@@ -157,11 +169,24 @@ export function useWebRTCDataChannelManager(
   ) => {
     console.log(`[DataChannel] 数据通道已打开 (${role})`);
 
-    // P2P 恢复时关闭中继
-    if (relayWsRef.current) {
-      console.log('[DataChannel] P2P 恢复，关闭中继通道');
+    if (relayLockedRef.current && relayWsRef.current?.readyState === WebSocket.OPEN) {
+      if (transferActiveRef.current) {
+        console.log('[DataChannel] ⏭️ relay 已接管且正在传输，忽略晚到的 P2P open');
+        stateManager.updateState({
+          isWebSocketConnected: true,
+          isConnected: true,
+          isPeerConnected: true,
+          error: null,
+          isConnecting: false,
+          canRetry: false,
+        });
+        return;
+      }
+
+      console.log('[DataChannel] 🔁 relay 已接管但尚未开始传输，允许回切到 P2P');
       relayWsRef.current.close();
       relayWsRef.current = null;
+      relayLockedRef.current = false;
       stateManager.updateState({ transportMode: 'p2p' });
     }
 
@@ -243,7 +268,7 @@ export function useWebRTCDataChannelManager(
       if (shouldRetry) {
         if (fallbackCallbackRef.current) {
           console.log('[DataChannel] 📡 DataChannel 错误，触发中继降级回调');
-          fallbackCallbackRef.current();
+          fallbackCallbackRef.current('datachannel-error');
         } else {
           console.warn('[DataChannel] ⚠️ DataChannel 错误且需要降级，但降级回调未注册');
         }
@@ -262,12 +287,21 @@ export function useWebRTCDataChannelManager(
     role: string,
     isReconnect: boolean
   ) => {
-    dataChannel.onopen = () => handleChannelOpen(dataChannel, role, isReconnect);
+    let openedOnce = false;
+
+    dataChannel.onopen = () => {
+      openedOnce = true;
+      handleChannelOpen(dataChannel, role, isReconnect);
+    };
     dataChannel.onmessage = dispatchIncoming;
     dataChannel.onerror = () => {
       // 旧 DataChannel 被替换后其 onerror 仍会异步触发，忽略过时事件
       if (dcRef.current !== dataChannel) {
         console.log(`[DataChannel] ⏭️ 忽略旧通道的 onerror 事件 (${role})`);
+        return;
+      }
+      if (!openedOnce) {
+        console.warn(`[DataChannel] ⚠️ 通道未成功打开前触发 onerror，先不降级 (${role})`);
         return;
       }
       handleChannelError(dataChannel, pc, role);
@@ -279,11 +313,13 @@ export function useWebRTCDataChannelManager(
         return;
       }
       console.log(`[DataChannel] 数据通道已关闭 (${role})`);
-      // 仅当之前已建立连接（isPeerConnected 曾为 true）且不在中继模式时才触发降级
-      // 这可以避免 cleanup 期间或初始化期间的误触发
+      if (!openedOnce) {
+        console.warn(`[DataChannel] ⚠️ 通道未成功打开前触发 onclose，忽略降级 (${role})`);
+        return;
+      }
       if (!isRelayMode() && fallbackCallbackRef.current) {
         console.log('[DataChannel] 📡 DataChannel 意外关闭，触发中继降级回调');
-        fallbackCallbackRef.current();
+        fallbackCallbackRef.current('datachannel-close');
       }
     };
   }, [handleChannelOpen, dispatchIncoming, handleChannelError, isRelayMode]);
@@ -327,6 +363,7 @@ export function useWebRTCDataChannelManager(
 
   const switchToRelay = useCallback((relayWs: WebSocket) => {
     console.log('[DataChannel] 🔄 切换到 WS 中继模式');
+    relayLockedRef.current = true;
     relayWsRef.current = relayWs;
   }, []);
 
@@ -336,6 +373,7 @@ export function useWebRTCDataChannelManager(
       relayWsRef.current.close();
       relayWsRef.current = null;
     }
+    relayLockedRef.current = false;
   }, []);
 
   const cleanupChannel = useCallback(() => {
@@ -361,6 +399,16 @@ export function useWebRTCDataChannelManager(
   const sendMessage = useCallback((message: WebRTCMessage, channel?: string) => {
     const messageWithChannel = channel ? { ...message, channel } : message;
     const jsonStr = JSON.stringify(messageWithChannel);
+
+    if (relayLockedRef.current && isRelayMode()) {
+      try {
+        relayWsRef.current!.send(jsonStr);
+        return true;
+      } catch (error) {
+        console.error('[DataChannel:Relay] 发送消息失败:', error);
+        return false;
+      }
+    }
 
     if (isP2PAvailable()) {
       try {
@@ -390,6 +438,16 @@ export function useWebRTCDataChannelManager(
   }, [isP2PAvailable, isRelayMode, isSendQueueFullError]);
 
   const sendData = useCallback((data: ArrayBuffer) => {
+    if (relayLockedRef.current && isRelayMode()) {
+      try {
+        relayWsRef.current!.send(data);
+        return true;
+      } catch (error) {
+        console.error('[DataChannel:Relay] 发送数据失败:', error);
+        return false;
+      }
+    }
+
     if (isP2PAvailable()) {
       try {
         dcRef.current!.send(data);
@@ -439,6 +497,7 @@ export function useWebRTCDataChannelManager(
   // ────────────────────────────────────────
 
   const getChannelState = useCallback((): RTCDataChannelState => {
+    if (relayLockedRef.current && relayWsRef.current?.readyState === WebSocket.OPEN) return 'open';
     if (dcRef.current?.readyState === 'open') return 'open';
     if (relayWsRef.current?.readyState === WebSocket.OPEN) return 'open';
     if (dcRef.current?.readyState === 'connecting') return 'connecting';
@@ -446,12 +505,27 @@ export function useWebRTCDataChannelManager(
   }, []);
 
   const getBufferedAmount = useCallback((): number => {
+    if (relayLockedRef.current && relayWsRef.current?.readyState === WebSocket.OPEN) return relayWsRef.current.bufferedAmount;
     if (dcRef.current?.readyState === 'open') return dcRef.current.bufferedAmount;
     if (relayWsRef.current?.readyState === WebSocket.OPEN) return relayWsRef.current.bufferedAmount;
     return 0;
   }, []);
 
   const waitForBufferDrain = useCallback((threshold: number = 1 * 1024 * 1024): Promise<void> => {
+    if (relayLockedRef.current && relayWsRef.current?.readyState === WebSocket.OPEN) {
+      if (relayWsRef.current.bufferedAmount <= threshold) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const checkInterval = setInterval(() => {
+          if (!relayWsRef.current || relayWsRef.current.readyState !== WebSocket.OPEN ||
+              relayWsRef.current.bufferedAmount <= threshold) {
+            clearInterval(checkInterval);
+            resolve();
+          }
+        }, 50);
+        setTimeout(() => { clearInterval(checkInterval); resolve(); }, 5000);
+      });
+    }
+
     // P2P DataChannel — 使用 bufferedamountlow 事件
     if (dcRef.current?.readyState === 'open') {
       if (dcRef.current.bufferedAmount <= threshold) return Promise.resolve();
@@ -499,5 +573,6 @@ export function useWebRTCDataChannelManager(
     getBufferedAmount,
     waitForBufferDrain,
     setFallbackCallback,
+    setTransferActivity,
   };
 }

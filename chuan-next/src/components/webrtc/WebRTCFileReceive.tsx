@@ -55,7 +55,6 @@ interface WebRTCFileReceiveProps {
   isWebSocketConnected?: boolean;
   downloadedFiles?: Map<string, File>;
   error?: string | null;
-  onReset?: () => void;
   pickupCode?: string;
 }
 
@@ -68,7 +67,6 @@ export function WebRTCFileReceive({
   isWebSocketConnected = false,
   downloadedFiles,
   error = null,
-  onReset,
   pickupCode: propPickupCode
 }: WebRTCFileReceiveProps) {
   const [pickupCode, setPickupCode] = useState('');
@@ -153,14 +151,6 @@ export function WebRTCFileReceive({
               <ConnectionStatus 
                 currentRoom={displayPickupCode ? { code: displayPickupCode, role: 'receiver' } : null}
               />
-              
-              <Button
-                onClick={onReset}
-                variant="outline"
-                className="text-slate-600 hover:text-slate-800 border-slate-200 hover:border-slate-300"
-              >
-                重新开始
-              </Button>
             </div>
           </div>        <div className="text-center">
           {/* 连接状态指示器 */}
