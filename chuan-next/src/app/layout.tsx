@@ -15,7 +15,7 @@ export default function RootLayout({
   return (
     <html lang="zh-CN">
       <head>
-        <script defer src="https://track.icats.club/script.js" data-website-id="28f20618-8d31-421d-8ee2-16fcde0e299a"></script>
+        <script defer src="https://track.icats.club/script.js" data-website-id="df2f9e7d-5671-4906-b358-b985ba3a5f60"></script>
       </head>
       <body className="antialiased font-sans">
         <ToastProvider>
