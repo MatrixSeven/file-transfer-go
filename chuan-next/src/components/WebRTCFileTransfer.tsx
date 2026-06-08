@@ -1172,7 +1172,7 @@ export const WebRTCFileTransfer: React.FC = () => {
         cancelText="关闭"
         type="danger"
         hideConfirm
-        linkHref="/help"
+        linkHref="/official/help"
         linkText="查看更多"
       />
 

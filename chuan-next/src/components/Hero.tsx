@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { Github, HelpCircle } from 'lucide-react';
+import { Github, Globe, HelpCircle } from 'lucide-react';
 import Link from 'next/link';
 
 export default function Hero() {
@@ -16,22 +16,22 @@ export default function Hero() {
       
       {/* GitHub开源链接和帮助 */}
       <div className="flex items-center justify-center gap-2 mb-2 sm:mb-4">
-        <a 
-          href="https://github.com/MatrixSeven/file-transfer-go" 
-          target="_blank" 
+        <a
+          href="https://github.com/MatrixSeven/file-transfer-go"
+          target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1 px-3 py-1.5 text-xs sm:text-sm text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-full transition-colors duration-200 border border-slate-200 hover:border-slate-300"
         >
           <Github className="w-3 h-3 sm:w-4 sm:h-4" />
           <span className="font-medium">开源地址</span>
         </a>
-        
-        <Link 
-          href="/help"
-          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs sm:text-sm text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 rounded-full transition-colors duration-200 border border-blue-200 hover:border-blue-300"
+
+        <Link
+          href="/official"
+          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs sm:text-sm text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-full transition-colors duration-200 border border-slate-200 hover:border-slate-300"
         >
-          <HelpCircle className="w-3 h-3 sm:w-4 sm:h-4" />
-          <span className="font-medium">使用帮助</span>
+          <Globe className="w-3 h-3 sm:w-4 sm:h-4" />
+          <span className="font-medium">官方教程</span>
         </Link>
       </div>
       
