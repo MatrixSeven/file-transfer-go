@@ -557,10 +557,12 @@ export const WebRTCChat: React.FC = () => {
                     value={inputCode}
                     onChange={(e) =>
                       setInputCode(
-                        e.target.value.replace(
-                          /[^123456789ABCDEFGHIJKLMNPQRSTUVWXYZabcdefghijklmnpqrstuvwxyz]/g,
-                          '',
-                        ),
+                        e.target.value
+                          .replace(
+                            /[^123456789ABCDEFGHIJKLMNPQRSTUVWXYZabcdefghijklmnpqrstuvwxyz]/g,
+                            '',
+                          )
+                          .toUpperCase(),
                       )
                     }
                     placeholder="请输入取件码"

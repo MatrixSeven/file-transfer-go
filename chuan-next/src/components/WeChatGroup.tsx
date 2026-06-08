@@ -35,7 +35,7 @@ export default function WeChatGroup({ title, subtitle, qrUrl }: WeChatGroupProps
                         <div className="relative">
                             <img
                                 src={displayQrUrl}
-                                alt="微信群二维码"
+                                alt="QQ群二维码"
                                 className="w-64 h-64 rounded-xl"
                             />
                         </div>
