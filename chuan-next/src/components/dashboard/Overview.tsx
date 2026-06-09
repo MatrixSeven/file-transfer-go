@@ -70,81 +70,75 @@ export default function Overview() {
       label: "服务运行时间",
       value: stats ? formatUptime(stats.uptime_seconds) : "-",
       icon: <Clock className="w-5 h-5" />,
-      bgColor: "bg-blue-50",
-      textColor: "text-blue-700",
+      iconBg: "bg-blue-500",
     },
     {
       label: "总房间数",
       value: stats?.rooms.total ?? 0,
       icon: <Server className="w-5 h-5" />,
-      bgColor: "bg-slate-100",
-      textColor: "text-slate-700",
+      iconBg: "bg-orange-500",
     },
     {
       label: "活跃房间",
       value: stats?.rooms.active ?? 0,
       icon: <Activity className="w-5 h-5" />,
-      bgColor: "bg-blue-50",
-      textColor: "text-blue-700",
+      iconBg: "bg-violet-500",
     },
     {
       label: "在线连接",
       value: stats ? (stats.rooms.active * 2) : 0,
       subtext: "估算值",
       icon: <Users className="w-5 h-5" />,
-      bgColor: "bg-blue-50",
-      textColor: "text-blue-700",
+      iconBg: "bg-emerald-500",
     },
     {
       label: "P2P 成功率",
       value: stats ? `${stats.connection_quality?.p2p_success_rate ?? 0}%` : "0%",
       subtext: `成功 ${stats?.connection_quality?.p2p_success ?? 0} / 失败 ${stats?.connection_quality?.p2p_failed ?? 0}`,
       icon: <Activity className="w-5 h-5" />,
-      bgColor: "bg-blue-50",
-      textColor: "text-blue-700",
+      iconBg: "bg-orange-500",
     },
     {
       label: "WS 降级成功",
       value: stats?.connection_quality?.ws_fallback_success ?? 0,
       subtext: "P2P 失败后的可用性保障",
       icon: <Server className="w-5 h-5" />,
-      bgColor: "bg-slate-100",
-      textColor: "text-slate-700",
+      iconBg: "bg-slate-500",
     },
   ];
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-semibold text-slate-800">运行概览</h3>
-        <p className="mt-0.5 text-xs text-slate-500">核心运行指标每 10 秒自动更新，用于快速判断系统健康状态。</p>
+      <div>
+        <h2 className="text-xl font-bold text-gray-800">运行概览</h2>
+        <p className="mt-1 text-sm text-gray-500">核心运行指标每 10 秒自动更新，用于快速判断系统健康状态。</p>
       </div>
       {/* 统计卡片 */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {cards.map((card) => (
           <div
             key={card.label}
-            className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm hover:shadow-md transition-shadow"
+            className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm"
           >
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs text-slate-500">{card.label}</span>
-              <div className={`w-9 h-9 rounded-xl ${card.bgColor} ${card.textColor} flex items-center justify-center`}>
+            <div className="flex items-center gap-4">
+              <div className={`w-11 h-11 rounded-xl ${card.iconBg} flex items-center justify-center text-white`}>
                 {card.icon}
               </div>
+              <div>
+                <p className="text-sm text-gray-500">{card.label}</p>
+                <p className="text-xl font-bold text-gray-800">{card.value}</p>
+                {card.subtext && (
+                  <p className="text-xs text-gray-400 mt-0.5">{card.subtext}</p>
+                )}
+              </div>
             </div>
-            <div className="text-2xl font-bold text-slate-900">
-              {card.value}
-            </div>
-            {card.subtext && (
-              <div className="text-xs text-slate-500 mt-1">{card.subtext}</div>
-            )}
           </div>
         ))}
       </div>
 
       {/* 系统信息 */}
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
-        <h3 className="text-xs font-semibold text-slate-600 uppercase tracking-wide mb-4">
+      <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+        <h3 className="text-sm font-semibold text-gray-700 mb-4">
           系统信息
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-0 text-sm">

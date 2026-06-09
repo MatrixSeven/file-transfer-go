@@ -14,6 +14,7 @@ import {
   KeyRound,
   ShieldCheck,
   X,
+  Send,
 } from "lucide-react";
 import {
   isAuthenticated,
@@ -207,7 +208,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   }
 
   return (
-    <div className="flex h-full min-h-0 overflow-hidden bg-transparent text-slate-800">
+    <div className="dashboard-admin flex h-full min-h-0 overflow-hidden bg-gradient-to-br from-orange-50 via-stone-50 to-amber-50 text-gray-800">
       {/* 移动端遮罩 */}
       {mobileMenuOpen && (
         <div
@@ -220,19 +221,22 @@ export default function DashboardShell({ children }: { children: React.ReactNode
       <aside
         className={`
           fixed lg:relative z-40 h-screen lg:h-full flex flex-col
-          bg-gradient-to-b from-slate-800 to-slate-900 text-white
+          bg-white border-r border-gray-200
           transition-all duration-300 ease-in-out
           ${sidebarCollapsed ? "w-16" : "w-60"}
           ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}
         `}
       >
         {/* Logo */}
-        <div className="flex items-center gap-3 px-4 h-16 border-b border-white/20 flex-shrink-0">
-          <div className="w-8 h-8 rounded-lg bg-white/20 backdrop-blur-sm flex items-center justify-center flex-shrink-0">
-            <span className="text-sm font-bold">传</span>
+        <div className={`flex h-16 items-center flex-shrink-0 ${sidebarCollapsed ? "justify-center px-3" : "gap-3 px-5"}`}>
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-r from-[#e05d38] to-orange-500 flex items-center justify-center shadow-lg shadow-orange-500/25 flex-shrink-0">
+            <Send className="h-5 w-5 text-white" />
           </div>
           {!sidebarCollapsed && (
-            <span className="font-semibold text-sm whitespace-nowrap">文件快传 管理</span>
+            <div>
+              <h1 className="text-base font-bold leading-tight text-gray-800">文件快传</h1>
+              <p className="text-[10px] text-gray-400">后台管理系统</p>
+            </div>
           )}
         </div>
 
@@ -251,8 +255,8 @@ export default function DashboardShell({ children }: { children: React.ReactNode
                 w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all
                 ${
                   activeNav === item.key
-                    ? "bg-white/15 text-white font-medium"
-                    : "text-slate-300 hover:bg-white/8 hover:text-white"
+                    ? "bg-[#e05d38] text-white font-medium shadow-md shadow-orange-500/30"
+                    : "text-gray-500 hover:bg-orange-50 hover:text-gray-800"
                 }
               `}
               title={sidebarCollapsed ? item.label : undefined}
@@ -264,15 +268,15 @@ export default function DashboardShell({ children }: { children: React.ReactNode
         </nav>
 
         {/* 底部：用户信息和折叠按钮 */}
-        <div className="border-t border-white/20 p-2 space-y-1">
+        <div className="border-t border-gray-100 p-2 space-y-1">
           {/* 用户 */}
           <div
-            className={`flex items-center gap-3 px-3 py-2 text-sm text-slate-300 ${
+            className={`flex items-center gap-3 px-3 py-2 text-sm text-gray-500 ${
               sidebarCollapsed ? "justify-center" : ""
             }`}
           >
-            <div className="w-7 h-7 rounded-full bg-white/25 flex items-center justify-center flex-shrink-0">
-              <span className="text-xs font-medium text-white">
+            <div className="w-7 h-7 rounded-full bg-gradient-to-r from-[#e05d38] to-orange-500 flex items-center justify-center flex-shrink-0 text-white">
+              <span className="text-xs font-medium">
                 {username.charAt(0).toUpperCase()}
               </span>
             </div>
@@ -283,7 +287,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
 
           <button
             onClick={() => setPasswordDialogOpen(true)}
-            className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-slate-300 hover:text-blue-100 hover:bg-white/5 transition-all"
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-gray-400 hover:text-gray-700 hover:bg-gray-50 transition-all"
             title="修改密码"
           >
             <KeyRound className="w-5 h-5" />
@@ -293,7 +297,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
           {/* 退出登录 */}
           <button
             onClick={handleLogout}
-            className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-slate-400 hover:text-red-300 hover:bg-white/5 transition-all"
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-gray-400 hover:text-red-500 hover:bg-red-50 transition-all"
             title="退出登录"
           >
             <LogOut className="w-5 h-5" />
@@ -303,7 +307,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
           {/* 折叠按钮（桌面端） */}
           <button
             onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-            className="hidden lg:flex w-full items-center justify-center py-2 rounded-xl text-slate-500 hover:text-slate-300 hover:bg-white/5 transition-all"
+            className="hidden lg:flex w-full items-center justify-center py-2 rounded-xl text-gray-400 hover:text-gray-600 hover:bg-gray-50 transition-all"
           >
             {sidebarCollapsed ? (
               <ChevronRight className="w-4 h-4" />
@@ -317,25 +321,25 @@ export default function DashboardShell({ children }: { children: React.ReactNode
       {/* 主内容区 */}
       <div className="flex-1 flex min-w-0 min-h-0 flex-col overflow-hidden">
         {/* 顶栏 */}
-        <header className="h-16 flex items-center justify-between px-4 lg:px-6 border-b border-white/70 bg-white/80 backdrop-blur-sm flex-shrink-0">
+        <header className="h-16 flex items-center justify-between px-4 lg:px-8 border-b border-orange-100/70 bg-white/70 backdrop-blur-sm flex-shrink-0">
           {/* 移动端菜单按钮 */}
           <button
             onClick={() => setMobileMenuOpen(true)}
-            className="lg:hidden p-2 rounded-xl text-slate-500 hover:bg-slate-100"
+            className="lg:hidden p-2 rounded-xl text-gray-500 hover:bg-orange-50"
           >
             <Menu className="w-5 h-5" />
           </button>
 
           <div className="flex items-center gap-3">
-            <h2 className="text-lg font-semibold text-slate-800">
+            <h2 className="text-lg font-semibold text-gray-800">
               {navItems.find((n) => n.key === activeNav)?.label}
             </h2>
-            <span className="hidden md:inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+            <span className="hidden md:inline-flex items-center rounded-full border border-orange-100 bg-orange-50 px-2 py-0.5 text-[11px] font-medium text-[#e05d38]">
               运维面板
             </span>
           </div>
 
-          <div className="text-xs text-slate-500 font-medium">
+          <div className="text-xs text-gray-400 font-medium">
             CHUAN ADMIN
           </div>
         </header>
@@ -350,7 +354,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
         )}
 
         {/* 内容 */}
-        <main className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto p-4 lg:p-6">
+        <main className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto p-4 lg:p-8">
           <div className="min-h-full mx-auto w-full max-w-[1200px]">
             {children}
           </div>
@@ -359,10 +363,10 @@ export default function DashboardShell({ children }: { children: React.ReactNode
 
       {passwordDialogOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 backdrop-blur-sm px-4">
-          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-5">
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_16px_50px_-24px_rgba(120,53,15,0.22)]">
+            <div className="flex items-start justify-between gap-4 border-b border-gray-100 px-6 py-5">
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-50 text-[#e05d38]">
                   <ShieldCheck className="h-5 w-5" />
                 </div>
                 <div>
@@ -387,7 +391,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
                   autoComplete="current-password"
                   value={passwordForm.currentPassword}
                   onChange={(e) => setPasswordForm((prev) => ({ ...prev, currentPassword: e.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-800 outline-none transition-all focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
+                  className="w-full rounded-xl border border-orange-100 bg-orange-50 px-3.5 py-2.5 text-sm text-slate-800 outline-none transition-all focus:border-[#e05d38] focus:bg-white focus:ring-2 focus:ring-[#e05d38]/20"
                   placeholder="请输入当前密码"
                 />
               </div>
@@ -399,7 +403,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
                   autoComplete="new-password"
                   value={passwordForm.newPassword}
                   onChange={(e) => setPasswordForm((prev) => ({ ...prev, newPassword: e.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-800 outline-none transition-all focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
+                  className="w-full rounded-xl border border-orange-100 bg-orange-50 px-3.5 py-2.5 text-sm text-slate-800 outline-none transition-all focus:border-[#e05d38] focus:bg-white focus:ring-2 focus:ring-[#e05d38]/20"
                   placeholder="请输入新密码（至少 6 位）"
                 />
               </div>
@@ -411,7 +415,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
                   autoComplete="new-password"
                   value={passwordForm.confirmPassword}
                   onChange={(e) => setPasswordForm((prev) => ({ ...prev, confirmPassword: e.target.value }))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-800 outline-none transition-all focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
+                  className="w-full rounded-xl border border-orange-100 bg-orange-50 px-3.5 py-2.5 text-sm text-slate-800 outline-none transition-all focus:border-[#e05d38] focus:bg-white focus:ring-2 focus:ring-[#e05d38]/20"
                   placeholder="请再次输入新密码"
                 />
               </div>
@@ -439,7 +443,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
                 <button
                   type="submit"
                   disabled={passwordSubmitting || demoMode}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  className="rounded-xl bg-gradient-to-r from-[#e05d38] to-orange-500 px-4 py-2 text-sm font-medium text-white shadow-md shadow-orange-500/25 transition-all hover:from-[#d4522e] hover:to-orange-400 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {passwordSubmitting ? "提交中..." : "确认修改"}
                 </button>

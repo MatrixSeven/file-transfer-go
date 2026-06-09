@@ -58,22 +58,22 @@ export default function RoomMonitor() {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-semibold text-slate-800">房间监控</h3>
-        <p className="mt-0.5 text-xs text-slate-500">观察实时连接状态与房间生命周期，辅助快速排查链路问题。</p>
+      <div>
+        <h2 className="text-xl font-bold text-gray-800">房间监控</h2>
+        <p className="mt-1 text-sm text-gray-500">观察实时连接状态与房间生命周期，辅助快速排查链路问题。</p>
       </div>
       {/* 头部 */}
       <div className="flex items-center justify-between">
         <p className="text-sm text-slate-500">
           实时监控当前活跃的传输房间
-            <span className="ml-2 inline-flex items-center gap-1 text-xs text-blue-600">
-              <span className="w-1.5 h-1.5 bg-blue-500 rounded-full" />
+            <span className="ml-2 inline-flex items-center gap-1 text-xs text-[#e05d38]">
+              <span className="w-1.5 h-1.5 bg-orange-500 rounded-full" />
             自动刷新
           </span>
         </p>
         <button
           onClick={fetchRooms}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 hover:text-blue-800 bg-blue-50 border border-blue-200 rounded-xl hover:bg-blue-100 transition-colors"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#e05d38] hover:text-[#c94727] bg-orange-50 border border-orange-200 rounded-xl hover:bg-orange-100 transition-colors"
         >
           <RefreshCw className="w-3.5 h-3.5" />
           刷新
@@ -99,7 +99,7 @@ export default function RoomMonitor() {
             >
               {/* 房间号 */}
               <div className="flex items-center gap-2">
-                <Radio className="w-4 h-4 text-blue-500" />
+                <Radio className="w-4 h-4 text-[#e05d38]" />
                 <span className="font-mono text-sm font-semibold text-slate-900">
                   {room.code}
                 </span>
@@ -110,7 +110,7 @@ export default function RoomMonitor() {
                 <div className="flex items-center gap-1.5">
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      room.has_sender ? "bg-blue-500" : "bg-slate-300"
+                      room.has_sender ? "bg-orange-500" : "bg-slate-300"
                     }`}
                   />
                   <span className="text-xs text-slate-700">发送方</span>
@@ -118,7 +118,7 @@ export default function RoomMonitor() {
                 <div className="flex items-center gap-1.5">
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      room.has_receiver ? "bg-fuchsia-500" : "bg-slate-300"
+                      room.has_receiver ? "bg-amber-500" : "bg-slate-300"
                     }`}
                   />
                   <span className="text-xs text-slate-700">接收方</span>

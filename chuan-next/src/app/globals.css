@@ -92,6 +92,24 @@ body {
   padding: 0;
 }
 
+.dashboard-admin {
+  --background: 210 7% 94%;
+  --foreground: 0 0% 20%;
+  --card: 0 0% 100%;
+  --card-foreground: 0 0% 20%;
+  --primary: 14 72% 55%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 220 14% 96%;
+  --secondary-foreground: 217 16% 31%;
+  --muted: 210 17% 98%;
+  --muted-foreground: 220 9% 46%;
+  --accent: 35 100% 96%;
+  --accent-foreground: 14 72% 42%;
+  --border: 214 16% 90%;
+  --input: 35 100% 96%;
+  --ring: 14 72% 55%;
+}
+
 /* 现代化组件样式 */
 .hero-gradient {
   background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);

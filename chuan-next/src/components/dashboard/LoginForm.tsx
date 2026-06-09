@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Lock, User, ArrowLeft } from "lucide-react";
+import { Lock, User, ArrowLeft, Send } from "lucide-react";
 import Link from "next/link";
 import { dashboardApi } from "@/lib/dashboard-api";
 
@@ -33,13 +33,13 @@ export default function LoginForm() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4">
-      <div className="w-full max-w-md">
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-orange-50 via-stone-50 to-amber-50 px-4">
+      <div className="w-full max-w-sm">
         {/* 返回首页 */}
         <div className="mb-6">
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 transition-colors"
+            className="inline-flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-700 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             返回首页
@@ -47,21 +47,21 @@ export default function LoginForm() {
         </div>
 
         {/* 登录卡片 */}
-        <div className="bg-white rounded-2xl shadow-lg border border-slate-200/60 p-8">
+        <div className="bg-white rounded-2xl shadow-[0_16px_50px_-24px_rgba(120,53,15,0.18)] border border-slate-200 p-8">
           {/* 标题 */}
-          <div className="text-center mb-8">
-            <div className="inline-flex items-center justify-center w-14 h-14 rounded-xl bg-gradient-to-br from-blue-500 to-cyan-600 mb-4">
-              <Lock className="w-7 h-7 text-white" />
+          <div className="mb-7 flex items-center justify-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-r from-[#e05d38] to-orange-500 flex items-center justify-center shadow-lg shadow-orange-500/25">
+              <Send className="h-5 w-5 text-white" />
             </div>
-            <h1 className="text-2xl font-bold text-slate-800">
-              管理后台
-            </h1>
-            <p className="text-sm text-slate-500 mt-1">请输入管理员凭据登录</p>
+            <div>
+              <h1 className="text-xl font-bold text-slate-800">文件快传</h1>
+              <p className="text-xs text-slate-500">管理员登录</p>
+            </div>
           </div>
 
           {/* 错误提示 */}
           {error && (
-            <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600 flex items-center gap-2">
+            <div className="mb-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600">
               <div className="w-1.5 h-1.5 bg-red-500 rounded-full flex-shrink-0" />
               {error}
             </div>
@@ -74,13 +74,13 @@ export default function LoginForm() {
                 用户名
               </label>
               <div className="relative">
-                <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-orange-300" />
                 <input
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="请输入用户名"
-                  className="w-full pl-10 pr-4 py-2.5 border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all text-sm"
+                  className="w-full rounded-xl border border-orange-100 bg-orange-50 py-2.5 pl-10 pr-4 text-sm text-slate-800 placeholder:text-slate-400 transition-all focus:border-[#e05d38] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/30"
                   required
                   autoComplete="username"
                 />
@@ -92,13 +92,13 @@ export default function LoginForm() {
                 密码
               </label>
               <div className="relative">
-                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-orange-300" />
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="请输入密码"
-                  className="w-full pl-10 pr-4 py-2.5 border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all text-sm"
+                  className="w-full rounded-xl border border-orange-100 bg-orange-50 py-2.5 pl-10 pr-4 text-sm text-slate-800 placeholder:text-slate-400 transition-all focus:border-[#e05d38] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/30"
                   required
                   autoComplete="current-password"
                 />
@@ -108,7 +108,7 @@ export default function LoginForm() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 bg-blue-600 text-white rounded-lg font-medium text-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+              className="w-full rounded-xl border border-slate-200 bg-white py-2.5 text-sm font-medium text-slate-700 shadow-sm transition-all hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loading ? (
                 <span className="inline-flex items-center gap-2">
@@ -134,7 +134,7 @@ export default function LoginForm() {
                   登录中...
                 </span>
               ) : (
-                "登录"
+                "密码登录"
               )}
             </button>
           </form>

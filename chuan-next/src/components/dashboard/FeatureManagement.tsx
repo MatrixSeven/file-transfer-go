@@ -31,9 +31,9 @@ const featureIcons: Record<string, React.ReactNode> = {
 };
 
 const featureColors: Record<string, { bg: string; text: string }> = {
-  file_transfer: { bg: "bg-blue-50", text: "text-blue-700" },
+  file_transfer: { bg: "bg-orange-50", text: "text-[#e05d38]" },
   text_transfer: { bg: "bg-slate-100", text: "text-slate-700" },
-  desktop_share: { bg: "bg-blue-50", text: "text-blue-700" },
+  desktop_share: { bg: "bg-orange-50", text: "text-[#e05d38]" },
   voice_chat: { bg: "bg-slate-100", text: "text-slate-700" },
 };
 
@@ -52,7 +52,7 @@ function Toggle({
       onClick={onChange}
       disabled={disabled}
       className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors flex-shrink-0 ${
-        checked ? "bg-blue-600" : "bg-slate-300"
+        checked ? "bg-[#e05d38]" : "bg-slate-300"
       } ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
     >
       <span
@@ -186,9 +186,9 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-semibold text-slate-800">功能与策略配置</h3>
-        <p className="mt-0.5 text-xs text-slate-500">集中管理传输功能、中继策略、ICE 服务器与安全设置，变更需点击保存后生效。</p>
+      <div>
+        <h2 className="text-xl font-bold text-gray-800">功能与策略配置</h2>
+        <p className="mt-1 text-sm text-gray-500">集中管理传输功能、中继策略、ICE 服务器与安全设置，变更需点击保存后生效。</p>
       </div>
       {/* 子标签导航 */}
       <div className="flex items-center justify-between">
@@ -238,7 +238,7 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
               >
                 <div className="flex items-center gap-4">
                   <div
-                    className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center text-gray-600 flex-shrink-0"
+                    className={`w-10 h-10 rounded-xl ${colors.bg} ${colors.text} flex items-center justify-center flex-shrink-0`}
                   >
                     {icon}
                   </div>
@@ -250,7 +250,7 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
                       <span
                         className={`inline-flex items-center px-2 py-0.5 text-xs rounded-full ${
                           feature.enabled
-                            ? "bg-blue-100 text-blue-700"
+                            ? "bg-orange-100 text-[#e05d38]"
                             : "bg-slate-100 text-slate-500"
                         }`}
                       >
@@ -522,7 +522,7 @@ function ConfigInput({
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           rows={3}
-          className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all resize-none"
+          className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 focus:border-[#e05d38] transition-all resize-none"
         />
       ) : (
         <input
@@ -530,7 +530,7 @@ function ConfigInput({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
-          className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all"
+          className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 focus:border-[#e05d38] transition-all"
         />
       )}
     </div>
@@ -553,7 +553,7 @@ function SaveButton({
         disabled={saving || !dirty}
             className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg transition-all ${
           dirty
-            ? "bg-blue-600 text-white hover:bg-blue-700"
+            ? "bg-[#e05d38] text-white hover:bg-[#d4522e]"
             : "bg-gray-200 text-gray-400 cursor-not-allowed"
         } ${saving ? "opacity-50 cursor-not-allowed" : ""}`}
       >
@@ -644,7 +644,7 @@ function IceServersPanel({
                   className={`inline-flex items-center px-2 py-0.5 text-xs rounded-full font-medium ${
                     server.type === "turn"
                       ? "bg-gray-200 text-gray-700"
-                      : "bg-blue-50 text-blue-700"
+                      : "bg-orange-50 text-[#e05d38]"
                   }`}
                 >
                   {server.type?.toUpperCase() || "STUN"}
@@ -685,7 +685,7 @@ function IceServersPanel({
           <select
             value={newType}
             onChange={(e) => setNewType(e.target.value as "stun" | "turn")}
-            className="px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
+            className="px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 focus:border-[#e05d38]"
           >
             <option value="stun">STUN</option>
             <option value="turn">TURN</option>
@@ -695,7 +695,7 @@ function IceServersPanel({
             value={newUrl}
             onChange={(e) => setNewUrl(e.target.value)}
             placeholder={newType === "stun" ? "stun:stun.example.com:3478" : "turn:turn.example.com:3478"}
-            className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 font-mono"
+            className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 focus:border-[#e05d38] font-mono"
           />
         </div>
         {newType === "turn" && (
@@ -705,7 +705,7 @@ function IceServersPanel({
               value={newUsername}
               onChange={(e) => setNewUsername(e.target.value)}
               placeholder="用户名"
-              className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
+              className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 focus:border-[#e05d38]"
             />
             <input
               type="password"
@@ -713,14 +713,14 @@ function IceServersPanel({
               onChange={(e) => setNewCredential(e.target.value)}
               placeholder="密码"
               autoComplete="off"
-              className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
+              className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 focus:border-[#e05d38]"
             />
           </div>
         )}
         <button
           onClick={addServer}
           disabled={!newUrl.trim()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-white bg-[#e05d38] rounded-lg hover:bg-[#d4522e] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Plus className="w-3.5 h-3.5" />
           添加
@@ -832,7 +832,7 @@ function SecurityPanel({
           placeholder="留空则不限制"
           disabled={!enabled}
           autoComplete="off"
-          className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+          className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 focus:border-[#e05d38] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
         />
       </div>
 
@@ -887,7 +887,7 @@ function SecurityPanel({
               placeholder="留空则使用全局密码"
               disabled={!enabled}
               autoComplete="off"
-              className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 focus:border-[#e05d38] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             />
           </div>
         ))}
