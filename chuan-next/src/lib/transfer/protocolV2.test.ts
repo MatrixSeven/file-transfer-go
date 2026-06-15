@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import {
+  FILE_CHUNK_SIZE,
+  PROTOCOL_VERSION,
+  advanceIntegrityHash,
+  decodeFileChunkFrame,
+  encodeFileChunkFrame,
+  sha256Hex,
+  validateFileMetadata,
+} from './protocolV2.ts';
+
+const encoder = new TextEncoder();
+
+const validHeader = {
+  fileId: 'file_123',
+  chunkIndex: 0,
+  totalChunks: 1,
+};
+
+async function validFrame(): Promise<Uint8Array> {
+  return new Uint8Array(await encodeFileChunkFrame(validHeader, encoder.encode('hello')));
+}
+
+describe('protocol v2 file chunk frames', () => {
+  it('round-trips a valid chunk frame with its verified hash', async () => {
+    const payload = encoder.encode('hello');
+    const frame = await encodeFileChunkFrame(validHeader, payload);
+
+    assert.equal(new Uint8Array(frame)[4], 2);
+    assert.deepEqual(await decodeFileChunkFrame(frame), {
+      header: {
+        fileId: 'file_123',
+        chunkIndex: 0,
+        totalChunks: 1,
+        byteLength: 5,
+        chunkHash: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+      },
+      payload,
+    });
+  });
+
+  for (const [name, offset, replacement] of [
+    ['magic', 0, 0x58],
+    ['protocol version', 4, PROTOCOL_VERSION + 1],
+    ['frame kind', 5, 2],
+  ] as const) {
+    it(`rejects a frame with an invalid ${name}`, async () => {
+      const frame = await validFrame();
+      frame[offset] = replacement;
+
+      await assert.rejects(() => decodeFileChunkFrame(frame));
+    });
+  }
+
+  it('rejects a declared header length above the protocol cap before parsing', async () => {
+    const frame = await validFrame();
+    new DataView(frame.buffer, frame.byteOffset, frame.byteLength).setUint32(6, 8193, false);
+
+    await assert.rejects(() => decodeFileChunkFrame(frame));
+  });
+
+  for (const [name, header] of [
+    ['unsafe file id', { ...validHeader, fileId: '../file' }],
+    ['negative chunk index', { ...validHeader, chunkIndex: -1 }],
+    ['out-of-range chunk index', { ...validHeader, chunkIndex: 1 }],
+    ['malformed hash', { ...validHeader, chunkHash: 'not-a-sha256' }],
+  ] as const) {
+    it(`rejects a header with ${name}`, async () => {
+      await assert.rejects(() => encodeFileChunkFrame(header, encoder.encode('hello')));
+    });
+  }
+
+  it('rejects a payload larger than the 60 KiB chunk limit', async () => {
+    await assert.rejects(() =>
+      encodeFileChunkFrame(validHeader, new Uint8Array(FILE_CHUNK_SIZE + 1)),
+    );
+  });
+});
+
+describe('protocol v2 metadata validation', () => {
+  for (const [name, metadata] of [
+    [
+      'a total chunk count that does not match the declared size',
+      {
+        protocolVersion: PROTOCOL_VERSION,
+        id: 'file_123',
+        name: 'report.pdf',
+        size: FILE_CHUNK_SIZE + 1,
+        type: 'application/pdf',
+        chunkSize: FILE_CHUNK_SIZE,
+        totalChunks: 1,
+        resume: false,
+        startChunk: 0,
+        startIntegrityHash: '0'.repeat(64),
+      },
+    ],
+    [
+      'a resume position after the declared chunk count',
+      {
+        protocolVersion: PROTOCOL_VERSION,
+        id: 'file_123',
+        name: 'report.pdf',
+        size: 1,
+        type: 'application/pdf',
+        chunkSize: FILE_CHUNK_SIZE,
+        totalChunks: 1,
+        resume: true,
+        startChunk: 2,
+        startIntegrityHash: '0'.repeat(64),
+      },
+    ],
+    [
+      'a resume position when resume is disabled',
+      {
+        protocolVersion: PROTOCOL_VERSION,
+        id: 'file_123',
+        name: 'report.pdf',
+        size: 1,
+        type: 'application/pdf',
+        chunkSize: FILE_CHUNK_SIZE,
+        totalChunks: 1,
+        resume: false,
+        startChunk: 1,
+        startIntegrityHash: '0'.repeat(64),
+      },
+    ],
+  ] as const) {
+    it(`rejects metadata with ${name}`, () => {
+      assert.throws(() => validateFileMetadata(metadata));
+    });
+  }
+});
+
+describe('protocol v2 integrity chain', () => {
+  it('derives a deterministic checkpoint from the previous and chunk hashes', async () => {
+    const chunkHash = await sha256Hex(encoder.encode('abc'));
+
+    assert.equal(await advanceIntegrityHash('0'.repeat(64), chunkHash),
+      '589f9ffed4c477966bfb8d41f37895b08c69047df8f911d6f3b57fbe08faee8d',
+    );
+  });
+});
