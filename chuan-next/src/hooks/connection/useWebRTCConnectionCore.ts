@@ -7,6 +7,10 @@ import { WebRTCStateManager } from '../ui/webRTCStore';
 import { WebRTCDataChannelManager } from './useWebRTCDataChannelManager';
 import { WebRTCTrackManager } from './useWebRTCTrackManager';
 import {
+  WEBRTC_PROTOCOL_VERSION,
+  type WebRTCSessionReadyPayload,
+} from './types';
+import {
   FAILED_FALLBACK_GRACE_MS,
   ICE_DISCONNECTED_GRACE_MS,
   P2P_CONNECTING_TIMEOUT_MS,
@@ -45,6 +49,8 @@ type FallbackReason =
 export type RelayFallbackInterceptor = () => Promise<boolean>;
 
 export interface WebRTCConnectionCore {
+  readonly protocolVersion: number;
+
   // 连接到房间
   connect: (roomCode: string, role: 'sender' | 'receiver') => Promise<void>;
   
@@ -82,6 +88,9 @@ export function useWebRTCConnectionCore(
   const wsRef = useRef<WebSocket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const relayTokenRef = useRef<string | null>(null);
+  const protocolVersionRef = useRef<number>(WEBRTC_PROTOCOL_VERSION);
+  const signalingProtocolMismatchRef = useRef<boolean>(false);
 
   // 当前连接的房间信息
   const currentRoom = useRef<{ code: string; role: 'sender' | 'receiver' } | null>(null);
@@ -289,6 +298,9 @@ export function useWebRTCConnectionCore(
     }
     isRelayFallbackInProgress.current = false;
     relayRequestSent.current = false;
+    relayTokenRef.current = null;
+    protocolVersionRef.current = WEBRTC_PROTOCOL_VERSION;
+    signalingProtocolMismatchRef.current = false;
     p2pFailureHandled.current = false;
 
     // 在清理 WebSocket 之前发送断开通知
@@ -366,8 +378,28 @@ export function useWebRTCConnectionCore(
       return;
     }
 
-    const relayUrl = `${baseWsUrl}/api/ws/relay?code=${room.code}&role=${room.role}`;
-    console.log('[ConnectionCore] 🌐 连接中继服务器:', relayUrl);
+    const relayToken = relayTokenRef.current;
+    const protocolVersion = protocolVersionRef.current;
+    if (!relayToken || protocolVersion !== WEBRTC_PROTOCOL_VERSION) {
+      console.error('[ConnectionCore] 缺少有效的中继会话凭据');
+      isRelayFallbackInProgress.current = false;
+      setConnectionPhase('waiting-peer');
+      stateManager.updateState({
+        error: '中继连接凭据无效，请刷新页面后重试',
+        isConnecting: false,
+        canRetry: true,
+      });
+      return;
+    }
+
+    const relayQuery = new URLSearchParams({
+      code: room.code,
+      role: room.role,
+      protocol: String(protocolVersion),
+      token: relayToken,
+    });
+    const relayUrl = `${baseWsUrl}/api/ws/relay?${relayQuery.toString()}`;
+    console.log('[ConnectionCore] 🌐 使用当前会话凭据连接中继服务器');
 
     try {
       const relayWs = new WebSocket(relayUrl);
@@ -897,7 +929,13 @@ export function useWebRTCConnectionCore(
       }
       
       // 构建完整的WebSocket URL
-      const wsUrl = `${baseWsUrl}/api/ws/webrtc?code=${roomCode}&role=${role}&channel=shared`;
+      const signalingQuery = new URLSearchParams({
+        code: roomCode,
+        role,
+        channel: 'shared',
+        protocol: String(WEBRTC_PROTOCOL_VERSION),
+      });
+      const wsUrl = `${baseWsUrl}/api/ws/webrtc?${signalingQuery.toString()}`;
       console.log('[ConnectionCore] 🌐 连接WebSocket:', wsUrl);
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
@@ -928,6 +966,28 @@ export function useWebRTCConnectionCore(
           console.log('[ConnectionCore] 📨 收到信令消息:', message.type);
 
           switch (message.type) {
+            case 'session-ready': {
+              const payload = message.payload as Partial<WebRTCSessionReadyPayload> | undefined;
+              if (
+                payload?.protocolVersion !== WEBRTC_PROTOCOL_VERSION ||
+                typeof payload.relayToken !== 'string' ||
+                payload.relayToken.length === 0
+              ) {
+                relayTokenRef.current = null;
+                stateManager.updateState({
+                  error: '会话凭据无效，请刷新页面后重试',
+                  isConnecting: false,
+                  canRetry: true,
+                });
+                ws.close();
+                break;
+              }
+              protocolVersionRef.current = payload.protocolVersion;
+              relayTokenRef.current = payload.relayToken;
+              console.log('[ConnectionCore] ✅ 信令会话已协商协议版本:', payload.protocolVersion);
+              break;
+            }
+
             case 'peer-joined':
               // 对方加入房间的通知
               console.log('[ConnectionCore] 👥 对方已加入房间，角色:', message.payload?.role);
@@ -1131,7 +1191,27 @@ export function useWebRTCConnectionCore(
 
             case 'error':
               console.error('[ConnectionCore] ❌ 信令服务器错误:', message.error);
-              stateManager.updateState({ error: message.error, isConnecting: false, canRetry: true });
+              if (message.code === 'protocol-version-mismatch') {
+                relayTokenRef.current = null;
+                signalingProtocolMismatchRef.current = true;
+                stateManager.updateState({
+                  error: '双方页面协议版本不一致，请刷新双方页面后重试',
+                  isConnecting: false,
+                  canRetry: true,
+                });
+              } else {
+                stateManager.updateState({ error: message.error, isConnecting: false, canRetry: true });
+              }
+              break;
+
+            case 'protocol-version-mismatch':
+              relayTokenRef.current = null;
+              signalingProtocolMismatchRef.current = true;
+              stateManager.updateState({
+                error: '双方页面协议版本不一致，请刷新双方页面后重试',
+                isConnecting: false,
+                canRetry: true,
+              });
               break;
 
             case 'relay-request':
@@ -1250,6 +1330,9 @@ export function useWebRTCConnectionCore(
       ws.onerror = (error) => {
         console.error('[ConnectionCore] ❌ WebSocket 错误:', error);
         setConnectionPhase('idle');
+        if (signalingProtocolMismatchRef.current) {
+          return;
+        }
         stateManager.updateState({ error: 'WebSocket连接失败', isConnecting: false, canRetry: true });
       };
 
@@ -1257,6 +1340,11 @@ export function useWebRTCConnectionCore(
         console.log('[ConnectionCore] 🔌 WebSocket 连接已关闭, 代码:', event.code, '原因:', event.reason);
         setConnectionPhase('idle');
         stateManager.updateState({ isWebSocketConnected: false });
+
+        if (signalingProtocolMismatchRef.current) {
+          console.log('[ConnectionCore] 协议版本不一致后信令连接关闭，保留刷新提示');
+          return;
+        }
         
         // 检查是否是主动断开（自己或对方断开触发）
         if (isUserDisconnecting.current) {
@@ -1356,6 +1444,7 @@ export function useWebRTCConnectionCore(
   }, []);
 
   return {
+    protocolVersion: protocolVersionRef.current,
     connect,
     disconnect,
     retry,

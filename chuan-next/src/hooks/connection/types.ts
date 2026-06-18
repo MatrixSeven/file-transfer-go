@@ -1,5 +1,12 @@
 import type { TransportMode } from '../ui/webRTCStore';
 
+export const WEBRTC_PROTOCOL_VERSION = 2 as const;
+
+export interface WebRTCSessionReadyPayload {
+  protocolVersion: typeof WEBRTC_PROTOCOL_VERSION;
+  relayToken: string;
+}
+
 // ────────────────────────────────────────────
 // 基础类型
 // ────────────────────────────────────────────
