@@ -80,7 +80,7 @@ func (ws *WebRTCService) registerClient(code string, client *WebRTCClient) (*Web
 		occupied = room.Receiver
 		peer = room.Sender
 	}
-	if occupied != nil && occupied.ID != client.ID {
+	if occupied != nil && occupied != client {
 		return nil, &signalingError{
 			Code:    signalingErrorRoleOccupied,
 			Message: "当前角色已连接，请关闭旧页面后重试",

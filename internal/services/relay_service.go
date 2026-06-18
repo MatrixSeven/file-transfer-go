@@ -64,7 +64,7 @@ func NewRelayService(webrtcService *WebRTCService) *RelayService {
 
 // HandleRelayWebSocket 处理中继 WebSocket 连接
 func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Request) {
-	log.Printf("[Relay] 收到中继 WebSocket 连接请求: %s", r.URL.String())
+	logRelayRequest(r)
 
 	// 检查中继服务总开关
 	if relayEnabled, err := database.GetSiteConfig("relay_enabled"); err == nil && relayEnabled == "false" {
@@ -308,6 +308,10 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 		code, role, elapsed.Round(time.Second),
 		textMsgCount, formatBytes(totalTextBytes),
 		binaryMsgCount, formatBytes(totalBinaryBytes))
+}
+
+func logRelayRequest(r *http.Request) {
+	log.Printf("[Relay] 收到中继 WebSocket 连接请求: path=%s", r.URL.Path)
 }
 
 // peerRole 返回对方角色名
