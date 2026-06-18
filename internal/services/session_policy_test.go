@@ -338,8 +338,29 @@ func startWebSocketTestServer(t *testing.T, code string) (*WebRTCService, string
 			CheckOrigin: func(*http.Request) bool { return true },
 		},
 	}
-	server := httptest.NewServer(http.HandlerFunc(service.HandleWebSocket))
-	t.Cleanup(server.Close)
+	var activeHandlers sync.WaitGroup
+	var handlerAdmission sync.Mutex
+	closing := false
+	trackedHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlerAdmission.Lock()
+		if closing {
+			handlerAdmission.Unlock()
+			http.Error(w, "test server is closing", http.StatusServiceUnavailable)
+			return
+		}
+		activeHandlers.Add(1)
+		handlerAdmission.Unlock()
+		defer activeHandlers.Done()
+		service.HandleWebSocket(w, r)
+	})
+	server := httptest.NewServer(trackedHandler)
+	t.Cleanup(func() {
+		handlerAdmission.Lock()
+		closing = true
+		handlerAdmission.Unlock()
+		server.Close()
+		activeHandlers.Wait()
+	})
 	return service, "ws" + strings.TrimPrefix(server.URL, "http")
 }
 

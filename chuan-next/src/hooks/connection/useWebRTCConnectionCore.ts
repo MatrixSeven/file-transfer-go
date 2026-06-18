@@ -11,6 +11,10 @@ import {
   type WebRTCSessionReadyPayload,
 } from './types';
 import {
+  initialSignalingLifecycleState,
+  transitionSignalingLifecycle,
+} from './signalingLifecycle';
+import {
   FAILED_FALLBACK_GRACE_MS,
   ICE_DISCONNECTED_GRACE_MS,
   P2P_CONNECTING_TIMEOUT_MS,
@@ -90,7 +94,7 @@ export function useWebRTCConnectionCore(
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
   const relayTokenRef = useRef<string | null>(null);
   const protocolVersionRef = useRef<number>(WEBRTC_PROTOCOL_VERSION);
-  const signalingProtocolMismatchRef = useRef<boolean>(false);
+  const signalingLifecycleRef = useRef(initialSignalingLifecycleState());
 
   // 当前连接的房间信息
   const currentRoom = useRef<{ code: string; role: 'sender' | 'receiver' } | null>(null);
@@ -300,7 +304,7 @@ export function useWebRTCConnectionCore(
     relayRequestSent.current = false;
     relayTokenRef.current = null;
     protocolVersionRef.current = WEBRTC_PROTOCOL_VERSION;
-    signalingProtocolMismatchRef.current = false;
+    signalingLifecycleRef.current = initialSignalingLifecycleState();
     p2pFailureHandled.current = false;
 
     // 在清理 WebSocket 之前发送断开通知
@@ -1191,24 +1195,28 @@ export function useWebRTCConnectionCore(
 
             case 'error':
               console.error('[ConnectionCore] ❌ 信令服务器错误:', message.error);
-              if (message.code === 'protocol-version-mismatch') {
+              signalingLifecycleRef.current = transitionSignalingLifecycle(
+                signalingLifecycleRef.current,
+                { type: 'server-error', code: message.code, message: message.error },
+              );
+              if (signalingLifecycleRef.current.protocolMismatch) {
                 relayTokenRef.current = null;
-                signalingProtocolMismatchRef.current = true;
-                stateManager.updateState({
-                  error: '双方页面协议版本不一致，请刷新双方页面后重试',
-                  isConnecting: false,
-                  canRetry: true,
-                });
-              } else {
-                stateManager.updateState({ error: message.error, isConnecting: false, canRetry: true });
               }
+              stateManager.updateState({
+                error: signalingLifecycleRef.current.error,
+                isConnecting: false,
+                canRetry: true,
+              });
               break;
 
             case 'protocol-version-mismatch':
               relayTokenRef.current = null;
-              signalingProtocolMismatchRef.current = true;
+              signalingLifecycleRef.current = transitionSignalingLifecycle(
+                signalingLifecycleRef.current,
+                { type: 'server-error', code: 'protocol-version-mismatch', message: message.error },
+              );
               stateManager.updateState({
-                error: '双方页面协议版本不一致，请刷新双方页面后重试',
+                error: signalingLifecycleRef.current.error,
                 isConnecting: false,
                 canRetry: true,
               });
@@ -1330,10 +1338,15 @@ export function useWebRTCConnectionCore(
       ws.onerror = (error) => {
         console.error('[ConnectionCore] ❌ WebSocket 错误:', error);
         setConnectionPhase('idle');
-        if (signalingProtocolMismatchRef.current) {
-          return;
-        }
-        stateManager.updateState({ error: 'WebSocket连接失败', isConnecting: false, canRetry: true });
+        signalingLifecycleRef.current = transitionSignalingLifecycle(
+          signalingLifecycleRef.current,
+          { type: 'socket-error' },
+        );
+        stateManager.updateState({
+          error: signalingLifecycleRef.current.error,
+          isConnecting: false,
+          canRetry: true,
+        });
       };
 
       ws.onclose = (event) => {
@@ -1341,7 +1354,11 @@ export function useWebRTCConnectionCore(
         setConnectionPhase('idle');
         stateManager.updateState({ isWebSocketConnected: false });
 
-        if (signalingProtocolMismatchRef.current) {
+        signalingLifecycleRef.current = transitionSignalingLifecycle(
+          signalingLifecycleRef.current,
+          { type: 'socket-close', code: event.code, reason: event.reason },
+        );
+        if (signalingLifecycleRef.current.protocolMismatch) {
           console.log('[ConnectionCore] 协议版本不一致后信令连接关闭，保留刷新提示');
           return;
         }
@@ -1355,7 +1372,11 @@ export function useWebRTCConnectionCore(
         
         // 只有在非正常关闭且不是主动断开时才显示错误
         if (event.code !== 1000 && event.code !== 1001) {
-          stateManager.updateState({ error: `WebSocket异常关闭 (${event.code}): ${event.reason || '连接意外断开'}`, isConnecting: false, canRetry: true });
+          stateManager.updateState({
+            error: signalingLifecycleRef.current.error,
+            isConnecting: false,
+            canRetry: true,
+          });
         }
       };
 
