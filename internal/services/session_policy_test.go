@@ -1,8 +1,18 @@
 package services
 
 import (
+	"database/sql"
 	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"chuan/internal/database"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestParseProtocolVersion(t *testing.T) {
@@ -146,6 +156,26 @@ func TestRegisterClientRejectsOccupiedRoleWithoutOverwrite(t *testing.T) {
 	}
 }
 
+func TestRegisterClientRejectsDistinctClientWithSameID(t *testing.T) {
+	service := newPolicyTestService("SAME-ID")
+	active := &WebRTCClient{ID: "shared-id", Role: "sender", Room: "SAME-ID", ProtocolVersion: 2, RelayToken: "active-token"}
+	replacement := &WebRTCClient{ID: "shared-id", Role: "sender", Room: "SAME-ID", ProtocolVersion: 2, RelayToken: "replacement-token"}
+
+	if _, err := service.registerClient("SAME-ID", active); err != nil {
+		t.Fatalf("register active sender returned error: %v", err)
+	}
+	_, registrationErr := service.registerClient("SAME-ID", replacement)
+	if registrationErr == nil || registrationErr.Code != signalingErrorRoleOccupied {
+		t.Fatalf("same-ID occupied role error = %#v, want code %q", registrationErr, signalingErrorRoleOccupied)
+	}
+
+	service.roomsMux.RLock()
+	defer service.roomsMux.RUnlock()
+	if service.rooms["SAME-ID"].Sender != active {
+		t.Fatalf("active sender was overwritten by distinct same-ID client: %#v", service.rooms["SAME-ID"].Sender)
+	}
+}
+
 func TestValidateRelayAccessMatchesActiveSignalingIdentity(t *testing.T) {
 	service := newPolicyTestService("ACCESS")
 	sender := &WebRTCClient{ID: "sender", Role: "sender", Room: "ACCESS", ProtocolVersion: 2, RelayToken: "sender-token"}
@@ -180,6 +210,177 @@ func TestValidateRelayAccessMatchesActiveSignalingIdentity(t *testing.T) {
 				t.Fatalf("ValidateRelayAccess(%q, %q, %d, %q) = %v, want %v", tt.code, tt.role, tt.protocol, tt.token, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestHandleWebSocketRejectsProtocolMismatchWithStructuredError(t *testing.T) {
+	prepareWebSocketTestDatabase(t)
+	service, serverURL := startWebSocketTestServer(t, "MISMATCH")
+
+	sender := dialWebSocketTestClient(t, serverURL, "MISMATCH", "sender", "1")
+	var ready signalingTestMessage
+	if err := sender.ReadJSON(&ready); err != nil {
+		t.Fatalf("read sender session-ready: %v", err)
+	}
+	if ready.Type != "session-ready" {
+		t.Fatalf("first sender message type = %q, want session-ready", ready.Type)
+	}
+
+	receiver := dialWebSocketTestClient(t, serverURL, "MISMATCH", "receiver", "2")
+	var rejection signalingTestMessage
+	if err := receiver.ReadJSON(&rejection); err != nil {
+		t.Fatalf("read mismatch rejection: %v", err)
+	}
+	if rejection.Type != "error" {
+		t.Fatalf("mismatch message type = %q, want error", rejection.Type)
+	}
+	if rejection.Code != signalingErrorProtocolVersionMismatch {
+		t.Fatalf("mismatch error code = %q, want %q", rejection.Code, signalingErrorProtocolVersionMismatch)
+	}
+	if rejection.Error == "" || rejection.Message == "" {
+		t.Fatalf("mismatch error is not structured with user message: %#v", rejection)
+	}
+
+	service.roomsMux.RLock()
+	defer service.roomsMux.RUnlock()
+	if service.rooms["MISMATCH"].Receiver != nil {
+		t.Fatalf("mismatched receiver was registered: %#v", service.rooms["MISMATCH"].Receiver)
+	}
+}
+
+func TestHandleWebSocketSendsSessionReadyBeforePeerNotification(t *testing.T) {
+	prepareWebSocketTestDatabase(t)
+	_, serverURL := startWebSocketTestServer(t, "READY")
+
+	sender := dialWebSocketTestClient(t, serverURL, "READY", "sender", "2")
+	var senderReady signalingTestMessage
+	if err := sender.ReadJSON(&senderReady); err != nil {
+		t.Fatalf("read sender session-ready: %v", err)
+	}
+	assertSessionReadyMessage(t, senderReady)
+
+	receiver := dialWebSocketTestClient(t, serverURL, "READY", "receiver", "2")
+	var receiverReady signalingTestMessage
+	if err := receiver.ReadJSON(&receiverReady); err != nil {
+		t.Fatalf("read receiver session-ready: %v", err)
+	}
+	assertSessionReadyMessage(t, receiverReady)
+	if receiverReady.Payload.RelayToken == senderReady.Payload.RelayToken {
+		t.Fatal("sender and receiver received the same relay token")
+	}
+
+	var peerJoined signalingTestMessage
+	if err := sender.ReadJSON(&peerJoined); err != nil {
+		t.Fatalf("read sender peer-joined: %v", err)
+	}
+	if peerJoined.Type != "peer-joined" {
+		t.Fatalf("message after session-ready = %q, want peer-joined", peerJoined.Type)
+	}
+	if peerJoined.Payload.RelayToken != "" {
+		t.Fatalf("peer notification exposed relay token: %#v", peerJoined.Payload)
+	}
+	if peerJoined.RelayToken != "" {
+		t.Fatalf("peer notification exposed top-level relay token: %#v", peerJoined)
+	}
+}
+
+type signalingTestMessage struct {
+	Type            string `json:"type"`
+	Code            string `json:"code"`
+	Error           string `json:"error"`
+	Message         string `json:"message"`
+	RelayToken      string `json:"relayToken"`
+	ProtocolVersion int    `json:"protocolVersion"`
+	Payload         struct {
+		ProtocolVersion int    `json:"protocolVersion"`
+		RelayToken      string `json:"relayToken"`
+		Role            string `json:"role"`
+	} `json:"payload"`
+}
+
+var websocketTestDatabaseMux sync.Mutex
+
+func prepareWebSocketTestDatabase(t *testing.T) {
+	t.Helper()
+	websocketTestDatabaseMux.Lock()
+	t.Cleanup(websocketTestDatabaseMux.Unlock)
+	originalDB := database.DB
+	testDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	if _, err := testDB.Exec(`CREATE TABLE site_config (config_key TEXT PRIMARY KEY, config_value TEXT NOT NULL)`); err != nil {
+		testDB.Close()
+		t.Fatalf("create test site_config table: %v", err)
+	}
+	if _, err := testDB.Exec(`INSERT INTO site_config (config_key, config_value) VALUES ('audit_enabled', 'false')`); err != nil {
+		testDB.Close()
+		t.Fatalf("disable audit logging: %v", err)
+	}
+	database.DB = testDB
+	t.Cleanup(func() {
+		database.DB = originalDB
+		testDB.Close()
+	})
+}
+
+func startWebSocketTestServer(t *testing.T, code string) (*WebRTCService, string) {
+	t.Helper()
+	service := &WebRTCService{
+		rooms: map[string]*WebRTCRoom{
+			code: {
+				Code:      code,
+				CreatedAt: time.Now(),
+				ExpiresAt: time.Now().Add(time.Hour),
+			},
+		},
+		upgrader: websocket.Upgrader{
+			CheckOrigin: func(*http.Request) bool { return true },
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(service.HandleWebSocket))
+	t.Cleanup(server.Close)
+	return service, "ws" + strings.TrimPrefix(server.URL, "http")
+}
+
+func dialWebSocketTestClient(t *testing.T, serverURL, code, role, protocol string) *websocket.Conn {
+	t.Helper()
+	url := serverURL + "?code=" + code + "&role=" + role + "&protocol=" + protocol
+	conn, response, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		if response != nil {
+			t.Fatalf("dial WebSocket: status=%s err=%v", response.Status, err)
+		}
+		t.Fatalf("dial WebSocket: %v", err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		conn.Close()
+		t.Fatalf("set WebSocket read deadline: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func assertSessionReadyMessage(t *testing.T, message signalingTestMessage) {
+	t.Helper()
+	if message.Type != "session-ready" {
+		t.Fatalf("first message type = %q, want session-ready", message.Type)
+	}
+	if message.Code != "" || message.Error != "" || message.Message != "" {
+		t.Fatalf("session-ready unexpectedly contains error fields: %#v", message)
+	}
+	if message.RelayToken != "" || message.ProtocolVersion != 0 {
+		t.Fatalf("session-ready credentials must be nested in payload: %#v", message)
+	}
+	if message.Payload.ProtocolVersion != 2 {
+		t.Fatalf("session-ready protocol = %d, want 2", message.Payload.ProtocolVersion)
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(message.Payload.RelayToken)
+	if err != nil {
+		t.Fatalf("session-ready relay token is not unpadded base64url: %v", err)
+	}
+	if len(decoded) != 32 {
+		t.Fatalf("session-ready decoded relay token length = %d, want 32", len(decoded))
 	}
 }
 
