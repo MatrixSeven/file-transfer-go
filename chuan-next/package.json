@@ -15,7 +15,7 @@
     "start": "next start",
     "start:dev": "NODE_ENV=development next start",
     "start:prod": "NODE_ENV=production next start",
-    "test": "node --experimental-strip-types --test src/lib/transfer/*.test.ts",
+    "test": "node --experimental-strip-types --test src/lib/transfer/*.test.ts src/hooks/connection/*.test.ts",
     "lint": "next lint",
     "env:check": "node -e \"console.log('Environment:', process.env.NODE_ENV); console.log('GO_BACKEND_URL:', process.env.GO_BACKEND_URL);\""
   },
