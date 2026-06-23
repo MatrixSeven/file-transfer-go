@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -136,6 +137,49 @@ func TestRelayFilePolicyRejectsInvalidOrOversizedMetadata(t *testing.T) {
 			}
 			if policy.active != nil {
 				t.Fatalf("invalid metadata created accounting state: %#v", policy.active)
+			}
+		})
+	}
+}
+
+func TestRelayFilePolicyRequiresInitialIntegrityHashAtChunkZero(t *testing.T) {
+	const initialIntegrityHash = "0000000000000000000000000000000000000000000000000000000000000000"
+	advancedIntegrityHash := strings.Repeat("a", 64)
+
+	tests := []struct {
+		name       string
+		resume     bool
+		startChunk int
+		hash       string
+		wantErr    bool
+	}{
+		{name: "fresh transfer accepts the initial hash", hash: initialIntegrityHash},
+		{name: "resume from zero accepts the initial hash", resume: true, hash: initialIntegrityHash},
+		{name: "fresh transfer rejects an advanced hash", hash: advancedIntegrityHash, wantErr: true},
+		{name: "resume from zero rejects an advanced hash", resume: true, hash: advancedIntegrityHash, wantErr: true},
+		{name: "resume after a committed chunk accepts its checkpoint hash", resume: true, startChunk: 1, hash: advancedIntegrityHash},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			metadata := validRelayMetadata("file_123", 60*1024+1, 2)
+			metadata["resume"] = tt.resume
+			metadata["startChunk"] = tt.startChunk
+			metadata["startIntegrityHash"] = tt.hash
+
+			policy := relayFilePolicy{}
+			err := policy.acceptText(relayMetadataMessage(t, metadata))
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("accepted a non-initial integrity hash at chunk zero")
+				}
+				if policy.active != nil {
+					t.Fatalf("invalid metadata created accounting state: %#v", policy.active)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("accept valid resume metadata: %v", err)
 			}
 		})
 	}

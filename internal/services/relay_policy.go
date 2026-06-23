@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	relayProtocolVersion        = 2
-	relayFileChunkKind          = 1
-	relayFileChunkSize    int64 = 60 * 1024
-	relayMaxHeaderBytes         = 8 * 1024
-	relayFramePrefixBytes       = 10
-	relayMaxSafeInteger   int64 = 1<<53 - 1
+	relayProtocolVersion            = 2
+	relayFileChunkKind              = 1
+	relayFileChunkSize        int64 = 60 * 1024
+	relayMaxHeaderBytes             = 8 * 1024
+	relayFramePrefixBytes           = 10
+	relayMaxSafeInteger       int64 = 1<<53 - 1
+	relayInitialIntegrityHash       = "0000000000000000000000000000000000000000000000000000000000000000"
 )
 
 var (
@@ -281,6 +282,9 @@ func parseRelayFileMetadata(data []byte, maxFileBytes int64) (*relayFileDeclarat
 	}
 	if !relaySHA256Pattern.MatchString(wire.StartIntegrityHash) {
 		return nil, fmt.Errorf("file metadata integrity hash is invalid")
+	}
+	if startChunk == 0 && wire.StartIntegrityHash != relayInitialIntegrityHash {
+		return nil, fmt.Errorf("file metadata at chunk zero must use the initial integrity hash")
 	}
 	receivedBytes := startChunk * relayFileChunkSize
 	if receivedBytes > size {
