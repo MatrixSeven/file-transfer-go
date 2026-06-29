@@ -1,0 +1,254 @@
+export type TransportErrorCode =
+  | 'transport-changed'
+  | 'channel-closed'
+  | 'channel-unavailable'
+  | 'buffer-drain-timeout';
+
+export class TransportError extends Error {
+  readonly code: TransportErrorCode;
+
+  constructor(code: TransportErrorCode, message: string) {
+    super(message);
+    this.name = 'TransportError';
+    this.code = code;
+  }
+}
+
+type TransportTransition = {
+  code: 'transport-changed' | 'channel-closed';
+  previous: object | null;
+  current: object | null;
+  epoch: number;
+};
+
+type TransportTransitionListener = (transition: TransportTransition) => void;
+
+/**
+ * Owns the identity and monotonically increasing generation of the active
+ * application-data transport. It intentionally has no browser dependencies so
+ * transfer state machines can enforce the same admission rule in tests.
+ */
+export class TransportEpochController {
+  private epoch = 0;
+  private active: object | null = null;
+  private readonly listeners = new Set<TransportTransitionListener>();
+
+  get current(): number {
+    return this.epoch;
+  }
+
+  get activeTransport(): object | null {
+    return this.active;
+  }
+
+  capture(): number {
+    return this.epoch;
+  }
+
+  activate(transport: object): number {
+    if (this.active === transport) {
+      return this.epoch;
+    }
+
+    const previous = this.active;
+    this.active = transport;
+    this.epoch++;
+    this.emit({
+      code: 'transport-changed',
+      previous,
+      current: transport,
+      epoch: this.epoch,
+    });
+    return this.epoch;
+  }
+
+  close(transport?: object): boolean {
+    if (this.active === null || (transport !== undefined && this.active !== transport)) {
+      return false;
+    }
+
+    const previous = this.active;
+    this.active = null;
+    this.epoch++;
+    this.emit({
+      code: 'channel-closed',
+      previous,
+      current: null,
+      epoch: this.epoch,
+    });
+    return true;
+  }
+
+  assertExpected(expectedEpoch?: number): void {
+    if (expectedEpoch !== undefined && expectedEpoch !== this.epoch) {
+      throw new TransportError(
+        'transport-changed',
+        `Transport changed from epoch ${expectedEpoch} to ${this.epoch}`,
+      );
+    }
+  }
+
+  assertUsable(transport: object, expectedEpoch?: number): void {
+    this.assertExpected(expectedEpoch);
+    if (this.active === null) {
+      throw new TransportError('channel-unavailable', 'No active transport is available');
+    }
+    if (this.active !== transport) {
+      throw new TransportError('transport-changed', 'The selected transport is no longer active');
+    }
+  }
+
+  subscribe(listener: TransportTransitionListener): () => void {
+    this.listeners.add(listener);
+    let subscribed = true;
+    return () => {
+      if (!subscribed) return;
+      subscribed = false;
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(transition: TransportTransition): void {
+    for (const listener of [...this.listeners]) {
+      listener(transition);
+    }
+  }
+}
+
+export interface BufferDrainTarget {
+  readonly identity: object;
+  isOpen(): boolean;
+  getBufferedAmount(): number;
+}
+
+export interface BufferDrainClock {
+  setTimeout(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>;
+  clearTimeout(timer: ReturnType<typeof setTimeout>): void;
+  setInterval(callback: () => void, delayMs: number): ReturnType<typeof setInterval>;
+  clearInterval(timer: ReturnType<typeof setInterval>): void;
+}
+
+const systemClock: BufferDrainClock = {
+  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  clearTimeout: (timer) => clearTimeout(timer),
+  setInterval: (callback, delayMs) => setInterval(callback, delayMs),
+  clearInterval: (timer) => clearInterval(timer),
+};
+
+export interface WaitForTransportBufferDrainOptions {
+  readonly epochs: TransportEpochController;
+  readonly target: BufferDrainTarget;
+  readonly expectedEpoch?: number;
+  readonly threshold?: number;
+  readonly timeoutMs?: number;
+  readonly pollIntervalMs?: number;
+  readonly clock?: BufferDrainClock;
+}
+
+/** A late P2P candidate cannot take ownership while an open relay is locked. */
+export function shouldActivateCandidateTransport(relayLocked: boolean, relayOpen: boolean): boolean {
+  return !(relayLocked && relayOpen);
+}
+
+/**
+ * Polling is deliberate: RTCDataChannel.bufferedAmountLowThreshold is shared
+ * mutable state, so multiple consumers cannot safely install independent low
+ * thresholds. Polling supports concurrent waiters without overwriting channel
+ * callbacks while epoch subscriptions provide synchronous switch/close aborts.
+ */
+export function waitForTransportBufferDrain({
+  epochs,
+  target,
+  expectedEpoch,
+  threshold = 1024 * 1024,
+  timeoutMs = 5000,
+  pollIntervalMs = 50,
+  clock = systemClock,
+}: WaitForTransportBufferDrainOptions): Promise<void> {
+  if (!Number.isFinite(threshold) || threshold < 0) {
+    return Promise.reject(new RangeError('Buffer drain threshold must be a finite non-negative number'));
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 ||
+      !Number.isFinite(pollIntervalMs) || pollIntervalMs <= 0) {
+    return Promise.reject(new RangeError('Buffer drain timing must use finite positive values'));
+  }
+
+  const capturedEpoch = expectedEpoch ?? epochs.capture();
+  try {
+    epochs.assertUsable(target.identity, capturedEpoch);
+    if (!target.isOpen()) {
+      throw new TransportError('channel-closed', 'The active transport is closed');
+    }
+    if (target.getBufferedAmount() <= threshold) {
+      // The fast path still re-checks immediately before reporting success.
+      epochs.assertUsable(target.identity, capturedEpoch);
+      return Promise.resolve();
+    }
+  } catch (error) {
+    return Promise.reject(error);
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const timers: {
+      timeout?: ReturnType<typeof setTimeout>;
+      interval?: ReturnType<typeof setInterval>;
+    } = {};
+    let unsubscribe: () => void = () => {};
+
+    const cleanup = () => {
+      if (timers.timeout !== undefined) {
+        clock.clearTimeout(timers.timeout);
+      }
+      if (timers.interval !== undefined) {
+        clock.clearInterval(timers.interval);
+      }
+      unsubscribe();
+    };
+
+    const settle = (error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error !== undefined) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+
+    const check = () => {
+      try {
+        epochs.assertUsable(target.identity, capturedEpoch);
+        if (!target.isOpen()) {
+          throw new TransportError('channel-closed', 'The active transport closed while draining');
+        }
+        if (target.getBufferedAmount() <= threshold) {
+          // This is the post-await epoch check consumed by send loops.
+          epochs.assertUsable(target.identity, capturedEpoch);
+          settle();
+        }
+      } catch (error) {
+        settle(error);
+      }
+    };
+
+    timers.timeout = clock.setTimeout(() => {
+      settle(new TransportError(
+        'buffer-drain-timeout',
+        `The transport buffer did not drain below ${threshold} bytes within ${timeoutMs}ms`,
+      ));
+    }, timeoutMs);
+    timers.interval = clock.setInterval(check, pollIntervalMs);
+    unsubscribe = epochs.subscribe((transition) => {
+      if (transition.code === 'channel-closed' && transition.previous === target.identity) {
+        settle(new TransportError('channel-closed', 'The active transport closed while draining'));
+        return;
+      }
+      settle(new TransportError(
+        'transport-changed',
+        `Transport changed from epoch ${capturedEpoch} to ${transition.epoch}`,
+      ));
+    });
+  });
+}

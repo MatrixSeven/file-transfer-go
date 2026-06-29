@@ -55,6 +55,7 @@ export type RelayFallbackInterceptor = () => Promise<boolean>;
 
 export interface WebRTCConnectionCore {
   readonly protocolVersion: number;
+  readonly transportEpoch: number;
 
   // 连接到房间
   connect: (roomCode: string, role: 'sender' | 'receiver') => Promise<void>;
@@ -547,6 +548,7 @@ export function useWebRTCConnectionCore(
         if (!isCurrentSocketEvent(relayWsRef.current, relayWs)) return;
         console.log('[ConnectionCore] 🔌 中继 WebSocket 关闭:', event.code, event.reason);
         relayWsRef.current = null;
+        dataChannelManager.closeRelay(relayWs);
         isRelayFallbackInProgress.current = false;
         relayRequestSent.current = false; // 重置以允许后续重试
         if (relayConnectTimeoutRef.current) {
@@ -1470,6 +1472,9 @@ export function useWebRTCConnectionCore(
 
   return {
     protocolVersion: protocolVersionRef.current,
+    get transportEpoch() {
+      return dataChannelManager.transportEpoch;
+    },
     connect,
     disconnect,
     retry,

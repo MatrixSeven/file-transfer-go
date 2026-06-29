@@ -74,6 +74,9 @@ export function useSharedWebRTCManager(): WebRTCConnection {
 
   return {
     // 只读状态
+    get transportEpoch() {
+      return connectionCore.transportEpoch;
+    },
     isConnected: store.isConnected,
     isConnecting: store.isConnecting,
     isWebSocketConnected: store.isWebSocketConnected,

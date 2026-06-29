@@ -42,6 +42,8 @@ export type TrackHandler = (event: RTCTrackEvent) => void;
 
 export interface WebRTCConnection {
   // ── 只读状态 ──
+  /** 当前应用数据传输世代；多消息传输必须捕获一次并在后续调用中传回 */
+  readonly transportEpoch: number;
   readonly isConnected: boolean;
   readonly isConnecting: boolean;
   readonly isWebSocketConnected: boolean;
@@ -60,13 +62,13 @@ export interface WebRTCConnection {
   setTransferActivity(active: boolean): void;
 
   // ── 数据通道（DataChannel / Relay 透明切换）──
-  sendMessage(message: WebRTCMessage, channel?: string): boolean;
-  sendData(data: ArrayBuffer): boolean;
+  sendMessage(message: WebRTCMessage, channel?: string, expectedEpoch?: number): boolean;
+  sendData(data: ArrayBuffer, expectedEpoch?: number): boolean;
   registerMessageHandler(channel: string, handler: MessageHandler): Unsubscribe;
   registerDataHandler(channel: string, handler: DataHandler): Unsubscribe;
   getChannelState(): RTCDataChannelState;
   getBufferedAmount(): number;
-  waitForBufferDrain(threshold?: number): Promise<void>;
+  waitForBufferDrain(threshold?: number, expectedEpoch?: number): Promise<void>;
 
   // ── 媒体轨道（支持多监听器） ──
   addTrack(track: MediaStreamTrack, stream: MediaStream): RTCRtpSender | null;
