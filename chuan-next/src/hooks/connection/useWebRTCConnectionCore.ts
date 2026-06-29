@@ -21,6 +21,7 @@ import {
   PEER_CONNECTED_GUARD_MS,
   RELAY_CONNECT_TIMEOUT_MS,
 } from './connectionPolicy';
+import { isCurrentSocketEvent } from './socketEventAdmission';
 
 type ConnectionPhase =
   | 'idle'
@@ -412,6 +413,7 @@ export function useWebRTCConnectionCore(
       relayWs.binaryType = 'arraybuffer';
 
       relayWs.onopen = () => {
+        if (!isCurrentSocketEvent(relayWsRef.current, relayWs)) return;
         console.log('[ConnectionCore] ✅ 中继 WebSocket 连接已建立');
       };
 
@@ -419,8 +421,9 @@ export function useWebRTCConnectionCore(
         clearTimeout(relayConnectTimeoutRef.current);
       }
       relayConnectTimeoutRef.current = setTimeout(() => {
+        if (!isCurrentSocketEvent(relayWsRef.current, relayWs)) return;
         relayConnectTimeoutRef.current = null;
-        if (relayWsRef.current === relayWs && !isUserDisconnecting.current) {
+        if (!isUserDisconnecting.current) {
           console.error('[ConnectionCore] ⏰ 中继连接超时');
           relayWs.close();
           stateManager.updateState({
@@ -433,6 +436,7 @@ export function useWebRTCConnectionCore(
 
       // 统一的消息处理器：控制消息在这里处理，数据消息转发给 dataChannelManager
       relayWs.onmessage = (event: MessageEvent) => {
+        if (!isCurrentSocketEvent(relayWsRef.current, relayWs)) return;
         // 文本消息：先检查是否是中继控制消息
         if (typeof event.data === 'string') {
           try {
@@ -523,6 +527,7 @@ export function useWebRTCConnectionCore(
       };
 
       relayWs.onerror = (error) => {
+        if (!isCurrentSocketEvent(relayWsRef.current, relayWs)) return;
         console.error('[ConnectionCore] ❌ 中继 WebSocket 错误:', error);
         isRelayFallbackInProgress.current = false;
         relayRequestSent.current = false; // 重置以允许重试
@@ -539,10 +544,9 @@ export function useWebRTCConnectionCore(
       };
 
       relayWs.onclose = (event) => {
+        if (!isCurrentSocketEvent(relayWsRef.current, relayWs)) return;
         console.log('[ConnectionCore] 🔌 中继 WebSocket 关闭:', event.code, event.reason);
-        if (relayWsRef.current === relayWs) {
-          relayWsRef.current = null;
-        }
+        relayWsRef.current = null;
         isRelayFallbackInProgress.current = false;
         relayRequestSent.current = false; // 重置以允许后续重试
         if (relayConnectTimeoutRef.current) {
