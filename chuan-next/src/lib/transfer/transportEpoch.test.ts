@@ -4,7 +4,11 @@ import { describe, it } from 'node:test';
 import {
   TransportEpochController,
   TransportError,
-  shouldActivateCandidateTransport,
+  activateTransportCandidate,
+  captureTransportAdmission,
+  decideP2POpenAdmission,
+  isTransportAdmissionCurrent,
+  shutdownCurrentTransport,
   waitForTransportBufferDrain,
   type BufferDrainClock,
   type BufferDrainTarget,
@@ -68,10 +72,23 @@ class ManualClock implements BufferDrainClock {
 }
 
 describe('transport epoch admission', () => {
-  it('does not let a late P2P candidate replace an active locked relay', () => {
-    assert.equal(shouldActivateCandidateTransport(true, true), false);
-    assert.equal(shouldActivateCandidateTransport(true, false), true);
-    assert.equal(shouldActivateCandidateTransport(false, true), true);
+  it('keeps a locked open relay authoritative when a P2P channel opens late', () => {
+    assert.equal(decideP2POpenAdmission(true, true), 'keep-relay');
+    assert.equal(decideP2POpenAdmission(true, false), 'activate-p2p');
+    assert.equal(decideP2POpenAdmission(false, true), 'activate-p2p');
+  });
+
+  it('does not advance or publish a relay candidate that is not open', () => {
+    const epochs = new TransportEpochController();
+    const relay = {};
+
+    assert.equal(activateTransportCandidate(epochs, relay, false), false);
+    assert.equal(epochs.current, 0);
+    assert.equal(epochs.activeTransport, null);
+
+    assert.equal(activateTransportCandidate(epochs, relay, true), true);
+    assert.equal(epochs.current, 1);
+    assert.equal(epochs.activeTransport, relay);
   });
 
   it('invalidates a captured epoch when the active transport is replaced', () => {
@@ -117,6 +134,66 @@ describe('transport epoch admission', () => {
     assert.equal(epochs.close(oldTransport), false);
     assert.equal(epochs.current, replacementEpoch);
     assert.equal(epochs.activeTransport, replacement);
+  });
+
+  it('rejects a stale inbound source both by epoch and current object identity', async () => {
+    const epochs = new TransportEpochController();
+    const source = {};
+    epochs.activate(source);
+    const admission = captureTransportAdmission(epochs, source);
+
+    assert.equal(isTransportAdmissionCurrent(epochs, admission, true), true);
+
+    // Models Blob.arrayBuffer(): ownership may change while conversion awaits.
+    await Promise.resolve();
+    epochs.activate({});
+    assert.equal(isTransportAdmissionCurrent(epochs, admission, true), false);
+
+    const currentAdmission = captureTransportAdmission(epochs, epochs.activeTransport!);
+    assert.equal(isTransportAdmissionCurrent(epochs, currentAdmission, false), false);
+  });
+
+  it('skips a delayed P2P sync request after transport ownership changes', () => {
+    const epochs = new TransportEpochController();
+    const p2p = {};
+    epochs.activate(p2p);
+    const delayedSyncAdmission = captureTransportAdmission(epochs, p2p);
+
+    epochs.activate({});
+
+    assert.equal(isTransportAdmissionCurrent(epochs, delayedSyncAdmission, true), false);
+  });
+
+  it('shuts down only the current socket and releases manager ownership before clearing and close', () => {
+    const socket = {};
+    const socketRef: { current: object | null } = { current: socket };
+    const order: string[] = [];
+
+    assert.equal(shutdownCurrentTransport(
+      socketRef,
+      socket,
+      (current) => {
+        assert.equal(current, socket);
+        assert.equal(socketRef.current, socket);
+        order.push('release-manager');
+      },
+      () => {
+        assert.equal(socketRef.current, null);
+        order.push('close-socket');
+      },
+    ), true);
+    assert.deepEqual(order, ['release-manager', 'close-socket']);
+
+    const replacement = {};
+    socketRef.current = replacement;
+    assert.equal(shutdownCurrentTransport(
+      socketRef,
+      socket,
+      () => order.push('stale-release'),
+      () => order.push('stale-close'),
+    ), false);
+    assert.equal(socketRef.current, replacement);
+    assert.deepEqual(order, ['release-manager', 'close-socket']);
   });
 });
 
@@ -203,6 +280,23 @@ describe('strict buffer drain', () => {
         target: target(identity, { open: false, bufferedAmount: 0 }),
       }),
       expectTransportError('channel-unavailable'),
+    );
+  });
+
+  it('reports transport-changed before unavailable for a stale expected epoch', async () => {
+    const epochs = new TransportEpochController();
+    const identity = {};
+    epochs.activate(identity);
+    const captured = epochs.capture();
+    epochs.close(identity);
+
+    await assert.rejects(
+      waitForTransportBufferDrain({
+        epochs,
+        target: target(identity, { open: false, bufferedAmount: 0 }),
+        expectedEpoch: captured,
+      }),
+      expectTransportError('transport-changed'),
     );
   });
 
