@@ -8,6 +8,8 @@ import {
   captureTransportAdmission,
   decideP2POpenAdmission,
   isTransportAdmissionCurrent,
+  relayShutdownPublicationPatch,
+  selectAuthoritativeTransport,
   shutdownCurrentTransport,
   waitForTransportBufferDrain,
   type BufferDrainClock,
@@ -73,9 +75,36 @@ class ManualClock implements BufferDrainClock {
 
 describe('transport epoch admission', () => {
   it('keeps a locked open relay authoritative when a P2P channel opens late', () => {
-    assert.equal(decideP2POpenAdmission(true, true), 'keep-relay');
-    assert.equal(decideP2POpenAdmission(true, false), 'activate-p2p');
-    assert.equal(decideP2POpenAdmission(false, true), 'activate-p2p');
+    assert.equal(decideP2POpenAdmission(true), 'keep-relay');
+    assert.equal(decideP2POpenAdmission(false), 'activate-p2p');
+  });
+
+  it('keeps P2P blocked while a locked relay is open, closing, or closed', () => {
+    for (const { state, relayUsable } of [
+      { state: 'open', relayUsable: true },
+      { state: 'closing', relayUsable: false },
+      { state: 'closed', relayUsable: false },
+    ]) {
+      const relay = {};
+      const p2p = {};
+      assert.equal(decideP2POpenAdmission(true), 'keep-relay', state);
+      assert.equal(selectAuthoritativeTransport({
+        relayLocked: true,
+        relay,
+        relayUsable,
+        p2p,
+        p2pUsable: true,
+      }), relayUsable ? relay : null, state);
+    }
+
+    const p2p = {};
+    assert.equal(selectAuthoritativeTransport({
+      relayLocked: false,
+      relay: {},
+      relayUsable: false,
+      p2p,
+      p2pUsable: true,
+    }), p2p);
   });
 
   it('does not advance or publish a relay candidate that is not open', () => {
@@ -181,8 +210,12 @@ describe('transport epoch admission', () => {
         assert.equal(socketRef.current, null);
         order.push('close-socket');
       },
+      () => {
+        assert.equal(socketRef.current, socket);
+        order.push('clear-timeout');
+      },
     ), true);
-    assert.deepEqual(order, ['release-manager', 'close-socket']);
+    assert.deepEqual(order, ['release-manager', 'clear-timeout', 'close-socket']);
 
     const replacement = {};
     socketRef.current = replacement;
@@ -191,9 +224,35 @@ describe('transport epoch admission', () => {
       socket,
       () => order.push('stale-release'),
       () => order.push('stale-close'),
+      () => order.push('stale-clear-timeout'),
     ), false);
     assert.equal(socketRef.current, replacement);
-    assert.deepEqual(order, ['release-manager', 'close-socket']);
+    assert.deepEqual(order, ['release-manager', 'clear-timeout', 'close-socket']);
+  });
+
+  it('unpublishes only a failed or cancelled active relay without replacing caller errors', () => {
+    const publishedRelay = {
+      isConnected: true,
+      isPeerConnected: true,
+      transportMode: 'relay' as const,
+      error: 'caller-owned error',
+    };
+
+    assert.deepEqual(relayShutdownPublicationPatch(publishedRelay, 'failure'), {
+      isConnected: false,
+      isPeerConnected: false,
+      transportMode: 'p2p',
+    });
+    assert.deepEqual(relayShutdownPublicationPatch(publishedRelay, 'cancel'), {
+      isConnected: false,
+      isPeerConnected: false,
+      transportMode: 'p2p',
+    });
+    assert.equal(relayShutdownPublicationPatch(publishedRelay, 'preserve'), null);
+    assert.equal(relayShutdownPublicationPatch({
+      ...publishedRelay,
+      transportMode: 'p2p',
+    }, 'failure'), null);
   });
 });
 
