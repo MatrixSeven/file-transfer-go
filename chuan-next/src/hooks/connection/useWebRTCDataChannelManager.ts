@@ -1,6 +1,12 @@
 import { useRef, useCallback } from 'react';
 import { WebRTCStateManager } from '../ui/webRTCStore';
 import type { WebRTCMessage, MessageHandler, DataHandler, Unsubscribe } from './types';
+import {
+  TransportEpochController,
+  TransportError,
+  shouldActivateCandidateTransport,
+  waitForTransportBufferDrain,
+} from '../../lib/transfer/transportEpoch';
 
 // Re-export types for backward compatibility
 export type { WebRTCMessage, MessageHandler, DataHandler };
@@ -10,23 +16,26 @@ export type { WebRTCMessage, MessageHandler, DataHandler };
  * 负责数据通道的创建和管理，支持 P2P DataChannel 和 WS Relay 两种传输模式
  */
 export interface WebRTCDataChannelManager {
+  /** 当前应用数据传输世代，只能由通道生命周期推进 */
+  readonly transportEpoch: number;
+
   // ── 通道生命周期 ──
 
   /** 创建 P2P 数据通道 */
   createDataChannel: (pc: RTCPeerConnection, role: 'sender' | 'receiver', isReconnect?: boolean) => void;
   /** 切换到 WS 中继模式（仅设置发送引用）*/
-  switchToRelay: (relayWs: WebSocket) => void;
+  switchToRelay: (relayWs: WebSocket) => boolean;
   /** 关闭中继连接 */
-  closeRelay: () => void;
+  closeRelay: (relayWs?: WebSocket) => void;
   /** 清理当前 DataChannel（移除事件处理器 + 关闭 + 解除引用）*/
   cleanupChannel: () => void;
 
   // ── 消息收发 ──
 
   /** 发送 JSON 消息（自动选择可用通道：P2P 优先，Relay 降级）*/
-  sendMessage: (message: WebRTCMessage, channel?: string) => boolean;
+  sendMessage: (message: WebRTCMessage, channel?: string, expectedEpoch?: number) => boolean;
   /** 发送二进制数据（自动选择可用通道）*/
-  sendData: (data: ArrayBuffer) => boolean;
+  sendData: (data: ArrayBuffer, expectedEpoch?: number) => boolean;
   /** 处理中继收到的数据（由 ConnectionCore 的 onmessage 转发）*/
   handleRelayMessage: (event: MessageEvent) => void;
 
@@ -44,7 +53,7 @@ export interface WebRTCDataChannelManager {
   /** 获取当前发送缓冲区大小 */
   getBufferedAmount: () => number;
   /** 等待缓冲区排空到指定阈值以下 */
-  waitForBufferDrain: (threshold?: number) => Promise<void>;
+  waitForBufferDrain: (threshold?: number, expectedEpoch?: number) => Promise<void>;
 
   // ── 降级回调 ──
 
@@ -70,6 +79,12 @@ export function useWebRTCDataChannelManager(
   const relayWsRef = useRef<WebSocket | null>(null);
   const relayLockedRef = useRef<boolean>(false);
   const transferActiveRef = useRef<boolean>(false);
+  const activePeerConnectionRef = useRef<RTCPeerConnection | null>(null);
+  const transportEpochControllerRef = useRef<TransportEpochController | null>(null);
+  if (transportEpochControllerRef.current === null) {
+    transportEpochControllerRef.current = new TransportEpochController();
+  }
+  const transportEpochController = transportEpochControllerRef.current;
 
   // 降级回调：由 ConnectionCore 注册
   const fallbackCallbackRef = useRef<((reason: 'datachannel-error' | 'datachannel-close') => void) | null>(null);
@@ -95,17 +110,18 @@ export function useWebRTCDataChannelManager(
     return relayWsRef.current !== null && relayWsRef.current.readyState === WebSocket.OPEN;
   }, []);
 
-  const isP2PAvailable = useCallback(() => {
-    if (relayLockedRef.current && isRelayMode()) {
-      return false;
-    }
-    return dcRef.current !== null && dcRef.current.readyState === 'open';
-  }, [isRelayMode]);
-
   const isSendQueueFullError = useCallback((error: unknown): boolean => {
     if (!(error instanceof DOMException)) return false;
     if (error.name !== 'OperationError') return false;
     return String(error.message || '').toLowerCase().includes('send queue is full');
+  }, []);
+
+  const detachAndCloseDataChannel = useCallback((dataChannel: RTCDataChannel) => {
+    dataChannel.onopen = null;
+    dataChannel.onmessage = null;
+    dataChannel.onerror = null;
+    dataChannel.onclose = null;
+    dataChannel.close();
   }, []);
 
   // ── 统一消息分发 ──
@@ -167,6 +183,10 @@ export function useWebRTCDataChannelManager(
     role: string,
     isReconnect: boolean
   ) => {
+    if (dcRef.current !== dataChannel) {
+      console.log(`[DataChannel] ⏭️ 忽略旧通道的 onopen 事件 (${role})`);
+      return;
+    }
     console.log(`[DataChannel] 数据通道已打开 (${role})`);
 
     if (relayLockedRef.current && relayWsRef.current?.readyState === WebSocket.OPEN) {
@@ -184,11 +204,15 @@ export function useWebRTCDataChannelManager(
       }
 
       console.log('[DataChannel] 🔁 relay 已接管但尚未开始传输，允许回切到 P2P');
-      relayWsRef.current.close();
+      const activeRelay = relayWsRef.current;
       relayWsRef.current = null;
       relayLockedRef.current = false;
+      transportEpochController.activate(dataChannel);
+      activeRelay.close();
       stateManager.updateState({ transportMode: 'p2p' });
     }
+
+    transportEpochController.activate(dataChannel);
 
     stateManager.updateState({
       isWebSocketConnected: true,
@@ -211,7 +235,7 @@ export function useWebRTCDataChannelManager(
         }
       }, 300);
     }
-  }, [stateManager]);
+  }, [stateManager, transportEpochController]);
 
   /**
    * 数据通道错误的统一处理
@@ -313,6 +337,8 @@ export function useWebRTCDataChannelManager(
         return;
       }
       console.log(`[DataChannel] 数据通道已关闭 (${role})`);
+      dcRef.current = null;
+      transportEpochController.close(dataChannel);
       if (!openedOnce) {
         console.warn(`[DataChannel] ⚠️ 通道未成功打开前触发 onclose，忽略降级 (${role})`);
         return;
@@ -322,7 +348,7 @@ export function useWebRTCDataChannelManager(
         fallbackCallbackRef.current('datachannel-close');
       }
     };
-  }, [handleChannelOpen, dispatchIncoming, handleChannelError, isRelayMode]);
+  }, [handleChannelOpen, dispatchIncoming, handleChannelError, isRelayMode, transportEpochController]);
 
   // ── 创建数据通道 ──
 
@@ -333,60 +359,103 @@ export function useWebRTCDataChannelManager(
   ) => {
     console.log('[DataChannel] 创建数据通道...', { role, isReconnect });
 
-    // 关闭已有通道，先清除事件处理器防止 close() 触发旧回调
-    if (dcRef.current) {
-      console.log('[DataChannel] 关闭已存在的数据通道');
-      dcRef.current.onopen = null;
-      dcRef.current.onmessage = null;
-      dcRef.current.onerror = null;
-      dcRef.current.onclose = null;
-      dcRef.current.close();
-      dcRef.current = null;
+    const previousPeerConnection = activePeerConnectionRef.current;
+    if (previousPeerConnection && previousPeerConnection !== pc) {
+      previousPeerConnection.ondatachannel = null;
     }
+    activePeerConnectionRef.current = pc;
 
     if (role === 'sender') {
       const dc = pc.createDataChannel('shared-channel', { ordered: true });
+      const previousChannel = dcRef.current;
+      if (previousChannel && previousChannel !== dc) {
+        console.log('[DataChannel] 以新数据通道替换旧通道');
+        detachAndCloseDataChannel(previousChannel);
+      }
       dcRef.current = dc;
+      if (shouldActivateCandidateTransport(
+        relayLockedRef.current,
+        relayWsRef.current?.readyState === WebSocket.OPEN,
+      )) {
+        transportEpochController.activate(dc);
+      }
       setupChannelHandlers(dc, pc, '发送方', isReconnect);
     } else {
+      if (dcRef.current) {
+        console.log('[DataChannel] 关闭旧通道并等待接收新通道');
+        const previousChannel = dcRef.current;
+        dcRef.current = null;
+        transportEpochController.close(previousChannel);
+        detachAndCloseDataChannel(previousChannel);
+      }
       pc.ondatachannel = (event) => {
+        if (activePeerConnectionRef.current !== pc) {
+          event.channel.close();
+          return;
+        }
         const dc = event.channel;
+        const previousChannel = dcRef.current;
+        if (previousChannel && previousChannel !== dc) {
+          detachAndCloseDataChannel(previousChannel);
+        }
         dcRef.current = dc;
+        if (shouldActivateCandidateTransport(
+          relayLockedRef.current,
+          relayWsRef.current?.readyState === WebSocket.OPEN,
+        )) {
+          transportEpochController.activate(dc);
+        }
         setupChannelHandlers(dc, pc, '接收方', isReconnect);
       };
     }
 
     console.log('[DataChannel] 数据通道创建完成，角色:', role);
-  }, [setupChannelHandlers]);
+  }, [detachAndCloseDataChannel, setupChannelHandlers, transportEpochController]);
 
   // ── Relay 管理 ──
 
   const switchToRelay = useCallback((relayWs: WebSocket) => {
+    if (relayWs.readyState !== WebSocket.OPEN) {
+      console.warn('[DataChannel] 中继尚未打开或已经关闭，拒绝接管传输');
+      return false;
+    }
+    if (relayLockedRef.current && relayWsRef.current === relayWs) {
+      return true;
+    }
     console.log('[DataChannel] 🔄 切换到 WS 中继模式');
     relayLockedRef.current = true;
     relayWsRef.current = relayWs;
-  }, []);
+    transportEpochController.activate(relayWs);
+    return true;
+  }, [transportEpochController]);
 
-  const closeRelay = useCallback(() => {
-    if (relayWsRef.current) {
+  const closeRelay = useCallback((expectedRelay?: WebSocket) => {
+    const activeRelay = relayWsRef.current;
+    if (activeRelay && (!expectedRelay || expectedRelay === activeRelay)) {
       console.log('[DataChannel] 关闭中继连接');
-      relayWsRef.current.close();
       relayWsRef.current = null;
+      relayLockedRef.current = false;
+      transportEpochController.close(activeRelay);
+      if (activeRelay.readyState < WebSocket.CLOSING) {
+        activeRelay.close();
+      }
     }
-    relayLockedRef.current = false;
-  }, []);
+  }, [transportEpochController]);
 
   const cleanupChannel = useCallback(() => {
+    const activePeerConnection = activePeerConnectionRef.current;
+    activePeerConnectionRef.current = null;
+    if (activePeerConnection) {
+      activePeerConnection.ondatachannel = null;
+    }
     if (dcRef.current) {
       console.log('[DataChannel] 清理当前数据通道');
-      dcRef.current.onopen = null;
-      dcRef.current.onmessage = null;
-      dcRef.current.onerror = null;
-      dcRef.current.onclose = null;
-      dcRef.current.close();
+      const dataChannel = dcRef.current;
       dcRef.current = null;
+      transportEpochController.close(dataChannel);
+      detachAndCloseDataChannel(dataChannel);
     }
-  }, []);
+  }, [detachAndCloseDataChannel, transportEpochController]);
 
   const handleRelayMessage = useCallback((event: MessageEvent) => {
     dispatchIncoming(event);
@@ -396,83 +465,68 @@ export function useWebRTCDataChannelManager(
   // 消息发送（P2P 优先，Relay 降级）
   // ────────────────────────────────────────
 
-  const sendMessage = useCallback((message: WebRTCMessage, channel?: string) => {
+  const getActiveSendTransport = useCallback((): RTCDataChannel | WebSocket | null => {
+    if (relayLockedRef.current && relayWsRef.current?.readyState === WebSocket.OPEN) {
+      return relayWsRef.current;
+    }
+    if (dcRef.current?.readyState === 'open') {
+      return dcRef.current;
+    }
+    if (relayWsRef.current?.readyState === WebSocket.OPEN) {
+      return relayWsRef.current;
+    }
+    return null;
+  }, []);
+
+  const sendMessage = useCallback((message: WebRTCMessage, channel?: string, expectedEpoch?: number) => {
+    const transport = getActiveSendTransport();
+    if (!transport) {
+      console.error('[DataChannel] 没有可用的传输通道');
+      return false;
+    }
+
+    try {
+      transportEpochController.assertUsable(transport, expectedEpoch);
+    } catch (error) {
+      if (error instanceof TransportError) return false;
+      throw error;
+    }
+
     const messageWithChannel = channel ? { ...message, channel } : message;
     const jsonStr = JSON.stringify(messageWithChannel);
+    try {
+      // Keep this check adjacent to send: future asynchronous preparation cannot
+      // accidentally make an earlier admission decision stale.
+      transportEpochController.assertUsable(transport, expectedEpoch);
+      transport.send(jsonStr);
+      return true;
+    } catch (error) {
+      if (error instanceof TransportError || isSendQueueFullError(error)) return false;
+      console.error('[DataChannel] 发送消息失败:', error);
+      return false;
+    }
+  }, [getActiveSendTransport, isSendQueueFullError, transportEpochController]);
 
-    if (relayLockedRef.current && isRelayMode()) {
-      try {
-        relayWsRef.current!.send(jsonStr);
-        return true;
-      } catch (error) {
-        console.error('[DataChannel:Relay] 发送消息失败:', error);
-        return false;
-      }
+  const sendData = useCallback((data: ArrayBuffer, expectedEpoch?: number) => {
+    const transport = getActiveSendTransport();
+    if (!transport) {
+      console.error('[DataChannel] 没有可用的传输通道');
+      return false;
     }
 
-    if (isP2PAvailable()) {
-      try {
-        dcRef.current!.send(jsonStr);
-        return true;
-      } catch (error) {
-        if (isSendQueueFullError(error)) {
-          // 背压场景：队列已满，交由上层重试逻辑处理
-          return false;
-        }
-        console.error('[DataChannel:P2P] 发送消息失败:', error);
-      }
+    try {
+      transportEpochController.assertUsable(transport, expectedEpoch);
+      // Binary payload preparation happens in callers; this final identity check
+      // is intentionally immediately adjacent to the browser send operation.
+      transportEpochController.assertUsable(transport, expectedEpoch);
+      transport.send(data);
+      return true;
+    } catch (error) {
+      if (error instanceof TransportError || isSendQueueFullError(error)) return false;
+      console.error('[DataChannel] 发送数据失败:', error);
+      return false;
     }
-
-    if (isRelayMode()) {
-      try {
-        relayWsRef.current!.send(jsonStr);
-        return true;
-      } catch (error) {
-        console.error('[DataChannel:Relay] 发送消息失败:', error);
-        return false;
-      }
-    }
-
-    console.error('[DataChannel] 没有可用的传输通道');
-    return false;
-  }, [isP2PAvailable, isRelayMode, isSendQueueFullError]);
-
-  const sendData = useCallback((data: ArrayBuffer) => {
-    if (relayLockedRef.current && isRelayMode()) {
-      try {
-        relayWsRef.current!.send(data);
-        return true;
-      } catch (error) {
-        console.error('[DataChannel:Relay] 发送数据失败:', error);
-        return false;
-      }
-    }
-
-    if (isP2PAvailable()) {
-      try {
-        dcRef.current!.send(data);
-        return true;
-      } catch (error) {
-        if (isSendQueueFullError(error)) {
-          return false;
-        }
-        console.error('[DataChannel:P2P] 发送数据失败:', error);
-      }
-    }
-
-    if (isRelayMode()) {
-      try {
-        relayWsRef.current!.send(data);
-        return true;
-      } catch (error) {
-        console.error('[DataChannel:Relay] 发送数据失败:', error);
-        return false;
-      }
-    }
-
-    console.error('[DataChannel] 没有可用的传输通道');
-    return false;
-  }, [isP2PAvailable, isRelayMode, isSendQueueFullError]);
+  }, [getActiveSendTransport, isSendQueueFullError, transportEpochController]);
 
   // ────────────────────────────────────────
   // 处理器注册
@@ -511,55 +565,36 @@ export function useWebRTCDataChannelManager(
     return 0;
   }, []);
 
-  const waitForBufferDrain = useCallback((threshold: number = 1 * 1024 * 1024): Promise<void> => {
-    if (relayLockedRef.current && relayWsRef.current?.readyState === WebSocket.OPEN) {
-      if (relayWsRef.current.bufferedAmount <= threshold) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const checkInterval = setInterval(() => {
-          if (!relayWsRef.current || relayWsRef.current.readyState !== WebSocket.OPEN ||
-              relayWsRef.current.bufferedAmount <= threshold) {
-            clearInterval(checkInterval);
-            resolve();
-          }
-        }, 50);
-        setTimeout(() => { clearInterval(checkInterval); resolve(); }, 5000);
-      });
+  const waitForBufferDrain = useCallback((
+    threshold: number = 1 * 1024 * 1024,
+    expectedEpoch?: number,
+  ): Promise<void> => {
+    const transport = getActiveSendTransport();
+    if (!transport) {
+      return Promise.reject(new TransportError(
+        'channel-unavailable',
+        '没有可用的传输通道',
+      ));
     }
 
-    // P2P DataChannel — 使用 bufferedamountlow 事件
-    if (dcRef.current?.readyState === 'open') {
-      if (dcRef.current.bufferedAmount <= threshold) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const dc = dcRef.current!;
-        dc.bufferedAmountLowThreshold = threshold;
-        const onLow = () => {
-          dc.removeEventListener('bufferedamountlow', onLow);
-          resolve();
-        };
-        dc.addEventListener('bufferedamountlow', onLow);
-        setTimeout(() => { dc.removeEventListener('bufferedamountlow', onLow); resolve(); }, 5000);
-      });
-    }
-
-    // Relay WebSocket — 轮询 bufferedAmount
-    if (relayWsRef.current?.readyState === WebSocket.OPEN) {
-      if (relayWsRef.current.bufferedAmount <= threshold) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const checkInterval = setInterval(() => {
-          if (!relayWsRef.current || relayWsRef.current.readyState !== WebSocket.OPEN ||
-              relayWsRef.current.bufferedAmount <= threshold) {
-            clearInterval(checkInterval);
-            resolve();
-          }
-        }, 50);
-        setTimeout(() => { clearInterval(checkInterval); resolve(); }, 5000);
-      });
-    }
-
-    return Promise.resolve();
-  }, []);
+    return waitForTransportBufferDrain({
+      epochs: transportEpochController,
+      target: {
+        identity: transport,
+        isOpen: () => transport instanceof WebSocket
+          ? transport.readyState === WebSocket.OPEN
+          : transport.readyState === 'open',
+        getBufferedAmount: () => transport.bufferedAmount,
+      },
+      expectedEpoch,
+      threshold,
+    });
+  }, [getActiveSendTransport, transportEpochController]);
 
   return {
+    get transportEpoch() {
+      return transportEpochController.current;
+    },
     createDataChannel,
     switchToRelay,
     closeRelay,
