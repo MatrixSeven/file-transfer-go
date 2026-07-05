@@ -22,6 +22,7 @@ import {
   RELAY_CONNECT_TIMEOUT_MS,
 } from './connectionPolicy';
 import { isCurrentSocketEvent } from './socketEventAdmission';
+import { shutdownCurrentTransport } from '../../lib/transfer/transportEpoch';
 
 type ConnectionPhase =
   | 'idle'
@@ -249,6 +250,19 @@ export function useWebRTCConnectionCore(
     return stateManager.getState().transportMode === 'relay';
   }, [stateManager]);
 
+  const shutdownRelaySocket = useCallback((expectedRelay?: WebSocket): boolean => {
+    return shutdownCurrentTransport(
+      relayWsRef,
+      expectedRelay,
+      (relayWs) => dataChannelManager.closeRelay(relayWs),
+      (relayWs) => {
+        if (relayWs.readyState < WebSocket.CLOSING) {
+          relayWs.close();
+        }
+      },
+    );
+  }, [dataChannelManager]);
+
   // 清理连接
   const cleanup = useCallback((shouldNotifyDisconnect: boolean = false) => {
     console.log('[ConnectionCore] 清理连接, 是否发送断开通知:', shouldNotifyDisconnect);
@@ -297,11 +311,7 @@ export function useWebRTCConnectionCore(
     }
 
     // 关闭中继连接
-    dataChannelManager.closeRelay();
-    if (relayWsRef.current) {
-      relayWsRef.current.close();
-      relayWsRef.current = null;
-    }
+    shutdownRelaySocket();
     isRelayFallbackInProgress.current = false;
     relayRequestSent.current = false;
     relayTokenRef.current = null;
@@ -338,7 +348,7 @@ export function useWebRTCConnectionCore(
     });
     // 注意：不在此处重置 isUserDisconnecting，
     // 因为 ws.onclose 是异步触发的，需要保持标志直到 onclose 处理完毕
-  }, [dataChannelManager, stateManager]);
+  }, [dataChannelManager, shutdownRelaySocket, stateManager]);
 
   // ===== 连接到中继服务器（实际的 WS 连接逻辑） =====
   const connectToRelay = useCallback(() => {
@@ -356,6 +366,15 @@ export function useWebRTCConnectionCore(
     if (isUserDisconnecting.current) {
       console.log('[ConnectionCore] 用户正在主动断开，跳过中继');
       return;
+    }
+
+    const existingRelay = relayWsRef.current;
+    if (existingRelay) {
+      if (existingRelay.readyState === WebSocket.CONNECTING || existingRelay.readyState === WebSocket.OPEN) {
+        console.log('[ConnectionCore] ⏭️ 已有有效中继连接，跳过重复创建');
+        return;
+      }
+      shutdownRelaySocket(existingRelay);
     }
 
     pendingRemoteCandidatesRef.current = [];
@@ -426,7 +445,7 @@ export function useWebRTCConnectionCore(
         relayConnectTimeoutRef.current = null;
         if (!isUserDisconnecting.current) {
           console.error('[ConnectionCore] ⏰ 中继连接超时');
-          relayWs.close();
+          shutdownRelaySocket(relayWs);
           stateManager.updateState({
             error: 'WS 中继连接超时，请重试',
             isConnecting: false,
@@ -444,20 +463,34 @@ export function useWebRTCConnectionCore(
             const msg = JSON.parse(event.data);
             
             // 中继服务的控制消息
-              if (msg.type === 'relay-ready') {
-                console.log('[ConnectionCore] 📡 中继已就绪, 对方在线:', msg.peer_connected);
-                if (msg.peer_connected) {
-                  if (relayConnectTimeoutRef.current) {
+            if (msg.type === 'relay-ready') {
+              console.log('[ConnectionCore] 📡 中继已就绪, 对方在线:', msg.peer_connected);
+              if (msg.peer_connected) {
+                if (relayConnectTimeoutRef.current) {
                   clearTimeout(relayConnectTimeoutRef.current);
                   relayConnectTimeoutRef.current = null;
                 }
                 console.log('[ConnectionCore] 🎉 双方已通过中继连接，切换传输通道');
-                dataChannelManager.switchToRelay(relayWs);
+                if (!dataChannelManager.switchToRelay(relayWs)) {
+                  console.error('[ConnectionCore] 中继通道接管失败，终止当前中继尝试');
+                  shutdownRelaySocket(relayWs);
                   isRelayFallbackInProgress.current = false;
-                  setConnectionPhase('relay-ready');
+                  relayRequestSent.current = false;
+                  setConnectionPhase('waiting-peer');
                   stateManager.updateState({
-                    isConnected: true,
+                    isConnected: false,
                     isConnecting: false,
+                    isPeerConnected: false,
+                    error: '中继通道未就绪，请重试连接',
+                    canRetry: true,
+                  });
+                  return;
+                }
+                isRelayFallbackInProgress.current = false;
+                setConnectionPhase('relay-ready');
+                stateManager.updateState({
+                  isConnected: true,
+                  isConnecting: false,
                   isPeerConnected: true,
                   error: null,
                   canRetry: false,
@@ -478,7 +511,21 @@ export function useWebRTCConnectionCore(
                 relayConnectTimeoutRef.current = null;
               }
               console.log('[ConnectionCore] 🎉 对方已加入中继房间，切换传输通道');
-              dataChannelManager.switchToRelay(relayWs);
+              if (!dataChannelManager.switchToRelay(relayWs)) {
+                console.error('[ConnectionCore] 中继通道接管失败，终止当前中继尝试');
+                shutdownRelaySocket(relayWs);
+                isRelayFallbackInProgress.current = false;
+                relayRequestSent.current = false;
+                setConnectionPhase('waiting-peer');
+                stateManager.updateState({
+                  isConnected: false,
+                  isConnecting: false,
+                  isPeerConnected: false,
+                  error: '中继通道未就绪，请重试连接',
+                  canRetry: true,
+                });
+                return;
+              }
               isRelayFallbackInProgress.current = false;
               setConnectionPhase('relay-ready');
               stateManager.updateState({
@@ -509,7 +556,9 @@ export function useWebRTCConnectionCore(
 
             if (msg.type === 'error') {
               console.error('[ConnectionCore] 中继服务错误:', msg.error);
+              shutdownRelaySocket(relayWs);
               isRelayFallbackInProgress.current = false;
+              relayRequestSent.current = false;
               setConnectionPhase('waiting-peer');
               stateManager.updateState({
                 error: `中继连接失败: ${msg.error}`,
@@ -524,7 +573,7 @@ export function useWebRTCConnectionCore(
         }
 
         // 非控制消息 → 交给 dataChannelManager 分发给业务层
-        dataChannelManager.handleRelayMessage(event);
+        dataChannelManager.handleRelayMessage(event, relayWs);
       };
 
       relayWs.onerror = (error) => {
@@ -536,6 +585,7 @@ export function useWebRTCConnectionCore(
           clearTimeout(relayConnectTimeoutRef.current);
           relayConnectTimeoutRef.current = null;
         }
+        shutdownRelaySocket(relayWs);
         setConnectionPhase('waiting-peer');
         stateManager.updateState({
           error: 'WS 中继连接失败，请重试',
@@ -547,8 +597,7 @@ export function useWebRTCConnectionCore(
       relayWs.onclose = (event) => {
         if (!isCurrentSocketEvent(relayWsRef.current, relayWs)) return;
         console.log('[ConnectionCore] 🔌 中继 WebSocket 关闭:', event.code, event.reason);
-        relayWsRef.current = null;
-        dataChannelManager.closeRelay(relayWs);
+        shutdownRelaySocket(relayWs);
         isRelayFallbackInProgress.current = false;
         relayRequestSent.current = false; // 重置以允许后续重试
         if (relayConnectTimeoutRef.current) {
@@ -579,7 +628,14 @@ export function useWebRTCConnectionCore(
         canRetry: true,
       });
     }
-  }, [clearPendingRelayFallback, dataChannelManager, reportConnectionAudit, setConnectionPhase, stateManager]);
+  }, [
+    clearPendingRelayFallback,
+    dataChannelManager,
+    reportConnectionAudit,
+    setConnectionPhase,
+    shutdownRelaySocket,
+    stateManager,
+  ]);
 
   // ===== 发起中继降级（通知对方 + 自己连接） =====
   const initiateRelayFallback = useCallback(() => {
@@ -844,15 +900,15 @@ export function useWebRTCConnectionCore(
           // 如果是重新连接，触发数据同步
           if (isReconnect) {
             console.log('[ConnectionCore] 🔄 检测到重新连接，触发数据同步');
+            const syncEpoch = dataChannelManager.transportEpoch;
             setTimeout(() => {
-              const dc = pcRef.current?.createDataChannel('sync-channel');
-              if (dc && dc.readyState === 'open') {
-                dc.send(JSON.stringify({
-                  type: 'sync-request',
-                  payload: { timestamp: Date.now() }
-                }));
+              if (pcRef.current !== pc) return;
+              const sent = dataChannelManager.sendMessage({
+                type: 'sync-request',
+                payload: { timestamp: Date.now() }
+              }, undefined, syncEpoch);
+              if (sent) {
                 console.log('[ConnectionCore] 📤 发送数据同步请求');
-                dc.close();
               }
             }, 500);
           }
@@ -1241,10 +1297,7 @@ export function useWebRTCConnectionCore(
               if (!p2pFailureHandled.current && !isUserDisconnecting.current) {
                 p2pFailureHandled.current = true;
                 // 取消中继尝试（可能因配置未加载而误触发）
-                if (relayWsRef.current) {
-                  relayWsRef.current.close();
-                  relayWsRef.current = null;
-                }
+                shutdownRelaySocket();
                 isRelayFallbackInProgress.current = false;
                 relayRequestSent.current = false;
                 // 清除所有降级定时器
@@ -1269,7 +1322,7 @@ export function useWebRTCConnectionCore(
                 p2pFailureHandled.current = true;
                 if (p2pFailedNotifyRef.current) {
                   // 取消中继尝试
-                  if (relayWsRef.current) { relayWsRef.current.close(); relayWsRef.current = null; }
+                  shutdownRelaySocket();
                   isRelayFallbackInProgress.current = false;
                   relayRequestSent.current = false;
                   p2pFailedNotifyRef.current('p2p-failed');
@@ -1304,11 +1357,7 @@ export function useWebRTCConnectionCore(
               }
 
               // 关闭中继连接（如果存在）并重置 DataChannelManager 中继状态
-              dataChannelManager.closeRelay();
-              if (relayWsRef.current) {
-                relayWsRef.current.close();
-                relayWsRef.current = null;
-              }
+              shutdownRelaySocket();
 
               // 重置所有中继/降级相关标志，确保对方重新加入时可以重新建连
               isRelayFallbackInProgress.current = false;
@@ -1404,6 +1453,7 @@ export function useWebRTCConnectionCore(
     queueRemoteIceCandidate,
     requestRelayFallback,
     setConnectionPhase,
+    shutdownRelaySocket,
   ]);
 
   // 断开连接

@@ -145,9 +145,70 @@ export interface WaitForTransportBufferDrainOptions {
   readonly clock?: BufferDrainClock;
 }
 
+export type P2POpenAdmission = 'keep-relay' | 'activate-p2p';
+
 /** A late P2P candidate cannot take ownership while an open relay is locked. */
-export function shouldActivateCandidateTransport(relayLocked: boolean, relayOpen: boolean): boolean {
-  return !(relayLocked && relayOpen);
+export function decideP2POpenAdmission(
+  relayLocked: boolean,
+  relayOpen: boolean,
+): P2POpenAdmission {
+  return relayLocked && relayOpen ? 'keep-relay' : 'activate-p2p';
+}
+
+export function activateTransportCandidate(
+  epochs: TransportEpochController,
+  transport: object,
+  open: boolean,
+): boolean {
+  if (!open) return false;
+  epochs.activate(transport);
+  return true;
+}
+
+export interface TransportAdmission {
+  readonly source: object;
+  readonly epoch: number;
+}
+
+export function captureTransportAdmission(
+  epochs: TransportEpochController,
+  source: object,
+): TransportAdmission {
+  return { source, epoch: epochs.capture() };
+}
+
+export function isTransportAdmissionCurrent(
+  epochs: TransportEpochController,
+  admission: TransportAdmission,
+  sourceIsCurrent: boolean,
+): boolean {
+  if (!sourceIsCurrent) return false;
+  try {
+    epochs.assertUsable(admission.source, admission.epoch);
+    return true;
+  } catch (error) {
+    if (error instanceof TransportError) return false;
+    throw error;
+  }
+}
+
+export interface MutableTransportRef<T extends object> {
+  current: T | null;
+}
+
+export function shutdownCurrentTransport<T extends object>(
+  transportRef: MutableTransportRef<T>,
+  expectedTransport: T | undefined,
+  releaseManagerOwnership: (transport: T) => void,
+  closeTransport: (transport: T) => void,
+): boolean {
+  const transport = expectedTransport ?? transportRef.current;
+  if (!transport || transportRef.current !== transport) return false;
+
+  releaseManagerOwnership(transport);
+  transportRef.current = null;
+  closeTransport(transport);
+  return true;
 }
 
 /**
