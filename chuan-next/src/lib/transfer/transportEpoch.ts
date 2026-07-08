@@ -147,12 +147,62 @@ export interface WaitForTransportBufferDrainOptions {
 
 export type P2POpenAdmission = 'keep-relay' | 'activate-p2p';
 
-/** A late P2P candidate cannot take ownership while an open relay is locked. */
-export function decideP2POpenAdmission(
-  relayLocked: boolean,
-  relayOpen: boolean,
-): P2POpenAdmission {
-  return relayLocked && relayOpen ? 'keep-relay' : 'activate-p2p';
+/** A late P2P candidate cannot take ownership until relay authority is released. */
+export function decideP2POpenAdmission(relayLocked: boolean): P2POpenAdmission {
+  return relayLocked ? 'keep-relay' : 'activate-p2p';
+}
+
+export interface AuthoritativeTransportOptions<T> {
+  readonly relayLocked: boolean;
+  readonly relay: T | null;
+  readonly relayUsable: boolean;
+  readonly p2p: T | null;
+  readonly p2pUsable: boolean;
+}
+
+/**
+ * Selects the transport that currently owns application data. A relay lock is
+ * authoritative even while its socket is unavailable, so callers must fail
+ * instead of silently sending through a late P2P channel.
+ */
+export function selectAuthoritativeTransport<T>({
+  relayLocked,
+  relay,
+  relayUsable,
+  p2p,
+  p2pUsable,
+}: AuthoritativeTransportOptions<T>): T | null {
+  if (relayLocked) {
+    return relay && relayUsable ? relay : null;
+  }
+  if (p2p && p2pUsable) return p2p;
+  return relay && relayUsable ? relay : null;
+}
+
+export type RelayShutdownCause = 'preserve' | 'failure' | 'cancel';
+
+export interface RelayPublicationState {
+  readonly isConnected: boolean;
+  readonly isPeerConnected: boolean;
+  readonly transportMode: 'p2p' | 'relay';
+}
+
+export type RelayShutdownPublicationPatch = Pick<
+  RelayPublicationState,
+  'isConnected' | 'isPeerConnected' | 'transportMode'
+>;
+
+/** State patch for an active, published relay that has stopped serving data. */
+export function relayShutdownPublicationPatch(
+  state: RelayPublicationState,
+  cause: RelayShutdownCause,
+): RelayShutdownPublicationPatch | null {
+  if (cause === 'preserve' || state.transportMode !== 'relay') return null;
+  return {
+    isConnected: false,
+    isPeerConnected: false,
+    transportMode: 'p2p',
+  };
 }
 
 export function activateTransportCandidate(
@@ -201,11 +251,13 @@ export function shutdownCurrentTransport<T extends object>(
   expectedTransport: T | undefined,
   releaseManagerOwnership: (transport: T) => void,
   closeTransport: (transport: T) => void,
+  clearAssociatedTimeout?: () => void,
 ): boolean {
   const transport = expectedTransport ?? transportRef.current;
   if (!transport || transportRef.current !== transport) return false;
 
   releaseManagerOwnership(transport);
+  clearAssociatedTimeout?.();
   transportRef.current = null;
   closeTransport(transport);
   return true;

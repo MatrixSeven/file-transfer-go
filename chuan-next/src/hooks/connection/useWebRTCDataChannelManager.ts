@@ -4,10 +4,10 @@ import type { WebRTCMessage, MessageHandler, DataHandler, Unsubscribe } from './
 import {
   TransportEpochController,
   TransportError,
-  activateTransportCandidate,
   captureTransportAdmission,
   decideP2POpenAdmission,
   isTransportAdmissionCurrent,
+  selectAuthoritativeTransport,
   waitForTransportBufferDrain,
   type TransportAdmission,
 } from '../../lib/transfer/transportEpoch';
@@ -213,19 +213,18 @@ export function useWebRTCDataChannelManager(
     }
     console.log(`[DataChannel] 数据通道已打开 (${role})`);
 
-    if (decideP2POpenAdmission(
-      relayLockedRef.current,
-      relayWsRef.current?.readyState === WebSocket.OPEN,
-    ) === 'keep-relay') {
+    if (decideP2POpenAdmission(relayLockedRef.current) === 'keep-relay') {
       console.log('[DataChannel] ⏭️ relay 已接管，忽略晚到的 P2P open');
-      stateManager.updateState({
-        isWebSocketConnected: true,
-        isConnected: true,
-        isPeerConnected: true,
-        error: null,
-        isConnecting: false,
-        canRetry: false,
-      });
+      if (relayWsRef.current?.readyState === WebSocket.OPEN) {
+        stateManager.updateState({
+          isWebSocketConnected: true,
+          isConnected: true,
+          isPeerConnected: true,
+          error: null,
+          isConnecting: false,
+          canRetry: false,
+        });
+      }
       return;
     }
 
@@ -408,10 +407,7 @@ export function useWebRTCDataChannelManager(
         detachAndCloseDataChannel(previousChannel);
       }
       dcRef.current = dc;
-      if (decideP2POpenAdmission(
-        relayLockedRef.current,
-        relayWsRef.current?.readyState === WebSocket.OPEN,
-      ) === 'activate-p2p') {
+      if (decideP2POpenAdmission(relayLockedRef.current) === 'activate-p2p') {
         transportEpochController.activate(dc);
       }
       setupChannelHandlers(dc, pc, '发送方', isReconnect);
@@ -434,10 +430,7 @@ export function useWebRTCDataChannelManager(
           detachAndCloseDataChannel(previousChannel);
         }
         dcRef.current = dc;
-        if (decideP2POpenAdmission(
-          relayLockedRef.current,
-          relayWsRef.current?.readyState === WebSocket.OPEN,
-        ) === 'activate-p2p') {
+        if (decideP2POpenAdmission(relayLockedRef.current) === 'activate-p2p') {
           transportEpochController.activate(dc);
         }
         setupChannelHandlers(dc, pc, '接收方', isReconnect);
@@ -450,11 +443,7 @@ export function useWebRTCDataChannelManager(
   // ── Relay 管理 ──
 
   const switchToRelay = useCallback((relayWs: WebSocket) => {
-    if (!activateTransportCandidate(
-      transportEpochController,
-      relayWs,
-      relayWs.readyState === WebSocket.OPEN,
-    )) {
+    if (relayWs.readyState !== WebSocket.OPEN) {
       console.warn('[DataChannel] 中继尚未打开或已经关闭，拒绝接管传输');
       return false;
     }
@@ -464,6 +453,7 @@ export function useWebRTCDataChannelManager(
     console.log('[DataChannel] 🔄 切换到 WS 中继模式');
     relayLockedRef.current = true;
     relayWsRef.current = relayWs;
+    transportEpochController.activate(relayWs);
     return true;
   }, [transportEpochController]);
 
@@ -507,16 +497,15 @@ export function useWebRTCDataChannelManager(
   // ────────────────────────────────────────
 
   const getActiveSendTransport = useCallback((): RTCDataChannel | WebSocket | null => {
-    if (relayLockedRef.current && relayWsRef.current?.readyState === WebSocket.OPEN) {
-      return relayWsRef.current;
-    }
-    if (dcRef.current?.readyState === 'open') {
-      return dcRef.current;
-    }
-    if (relayWsRef.current?.readyState === WebSocket.OPEN) {
-      return relayWsRef.current;
-    }
-    return null;
+    const relay = relayWsRef.current;
+    const p2p = dcRef.current;
+    return selectAuthoritativeTransport<RTCDataChannel | WebSocket>({
+      relayLocked: relayLockedRef.current,
+      relay,
+      relayUsable: relay?.readyState === WebSocket.OPEN,
+      p2p,
+      p2pUsable: p2p?.readyState === 'open',
+    });
   }, []);
 
   const sendMessage = useCallback((message: WebRTCMessage, channel?: string, expectedEpoch?: number) => {
@@ -592,7 +581,11 @@ export function useWebRTCDataChannelManager(
   // ────────────────────────────────────────
 
   const getChannelState = useCallback((): RTCDataChannelState => {
-    if (relayLockedRef.current && relayWsRef.current?.readyState === WebSocket.OPEN) return 'open';
+    if (relayLockedRef.current) {
+      if (relayWsRef.current?.readyState === WebSocket.OPEN) return 'open';
+      if (relayWsRef.current?.readyState === WebSocket.CONNECTING) return 'connecting';
+      return 'closed';
+    }
     if (dcRef.current?.readyState === 'open') return 'open';
     if (relayWsRef.current?.readyState === WebSocket.OPEN) return 'open';
     if (dcRef.current?.readyState === 'connecting') return 'connecting';
@@ -600,7 +593,7 @@ export function useWebRTCDataChannelManager(
   }, []);
 
   const getBufferedAmount = useCallback((): number => {
-    if (relayLockedRef.current && relayWsRef.current?.readyState === WebSocket.OPEN) return relayWsRef.current.bufferedAmount;
+    if (relayLockedRef.current) return relayWsRef.current?.bufferedAmount ?? 0;
     if (dcRef.current?.readyState === 'open') return dcRef.current.bufferedAmount;
     if (relayWsRef.current?.readyState === WebSocket.OPEN) return relayWsRef.current.bufferedAmount;
     return 0;
