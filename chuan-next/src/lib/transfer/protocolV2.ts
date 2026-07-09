@@ -158,7 +158,16 @@ export function validateFileMetadata(value: unknown): FileMetadataV2 {
     protocolError('metadata uses an unsupported protocol version');
   }
   validateFileId(value.id);
-  if (typeof value.name !== 'string' || value.name.length === 0 || utf8ByteLength(value.name) > MAX_FILE_NAME_BYTES) {
+  if (
+    typeof value.name !== 'string' ||
+    value.name.length === 0 ||
+    value.name === '.' ||
+    value.name === '..' ||
+    value.name.includes('/') ||
+    value.name.includes('\\') ||
+    value.name.includes('\0') ||
+    utf8ByteLength(value.name) > MAX_FILE_NAME_BYTES
+  ) {
     protocolError('file name must contain at most 1,024 UTF-8 bytes');
   }
   if (!isSafeNonNegativeInteger(value.size)) {
@@ -186,6 +195,9 @@ export function validateFileMetadata(value: unknown): FileMetadataV2 {
     protocolError('non-resume metadata must start at chunk zero');
   }
   validateSha256Hex(value.startIntegrityHash);
+  if (value.startChunk === 0 && value.startIntegrityHash !== '0'.repeat(64)) {
+    protocolError('chunk zero must use the initial integrity hash');
+  }
 
   return {
     protocolVersion: value.protocolVersion,
