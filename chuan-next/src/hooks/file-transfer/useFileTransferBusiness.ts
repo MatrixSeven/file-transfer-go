@@ -537,7 +537,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             throw new Error('该文件 ID 已完成，不能复用于另一份文件');
           }
           const existingFile = receivingFiles.current.get(metadata.id);
-          if (existingFile && !existingFile.writeError) {
+          if (existingFile) {
             if (!metadata.resume) {
               throw new Error('同一文件已有活跃接收任务');
             }
