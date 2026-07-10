@@ -46,6 +46,7 @@ type relayFileChunkFrame struct {
 
 type relayFileDeclaration struct {
 	fileID        string
+	generation    string
 	size          int64
 	totalChunks   int64
 	nextChunk     int64
@@ -60,6 +61,7 @@ type relayFilePolicy struct {
 type relayFileMetadataWire struct {
 	ProtocolVersion    json.Number `json:"protocolVersion"`
 	ID                 string      `json:"id"`
+	Generation         string      `json:"generation"`
 	Name               string      `json:"name"`
 	Size               json.Number `json:"size"`
 	Type               string      `json:"type"`
@@ -68,6 +70,11 @@ type relayFileMetadataWire struct {
 	Resume             *bool       `json:"resume"`
 	StartChunk         json.Number `json:"startChunk"`
 	StartIntegrityHash string      `json:"startIntegrityHash"`
+}
+
+type relayFileAbortWire struct {
+	FileID     string `json:"fileId"`
+	Generation string `json:"generation"`
 }
 
 type relayFileChunkHeaderWire struct {
@@ -173,19 +180,43 @@ func (policy *relayFilePolicy) acceptText(data []byte) error {
 		Type    string          `json:"type"`
 		Payload json.RawMessage `json:"payload"`
 	}
-	if err := json.Unmarshal(data, &envelope); err != nil || envelope.Type != "file-metadata" {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return nil
 	}
-	if policy.active != nil {
-		return fmt.Errorf("another file declaration is still active")
+	switch envelope.Type {
+	case "file-abort":
+		return policy.acceptAbort(envelope.Payload)
+	case "file-metadata":
+		if policy.active != nil {
+			return fmt.Errorf("another file declaration is still active")
+		}
+
+		declaration, err := parseRelayFileMetadata(envelope.Payload, policy.maxFileBytes)
+		if err != nil {
+			return err
+		}
+		if declaration.nextChunk < declaration.totalChunks {
+			policy.active = declaration
+		}
+	}
+	return nil
+}
+
+func (policy *relayFilePolicy) acceptAbort(data []byte) error {
+	var wire relayFileAbortWire
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return fmt.Errorf("file abort is invalid JSON: %w", err)
+	}
+	if !relayFileIDPattern.MatchString(wire.FileID) {
+		return fmt.Errorf("file abort ID is invalid")
+	}
+	if !relayFileIDPattern.MatchString(wire.Generation) {
+		return fmt.Errorf("file abort generation is invalid")
 	}
 
-	declaration, err := parseRelayFileMetadata(envelope.Payload, policy.maxFileBytes)
-	if err != nil {
-		return err
-	}
-	if declaration.nextChunk < declaration.totalChunks {
-		policy.active = declaration
+	active := policy.active
+	if active != nil && active.fileID == wire.FileID && active.generation == wire.Generation {
+		policy.active = nil
 	}
 	return nil
 }
@@ -242,6 +273,9 @@ func parseRelayFileMetadata(data []byte, maxFileBytes int64) (*relayFileDeclarat
 	if !relayFileIDPattern.MatchString(wire.ID) {
 		return nil, fmt.Errorf("file metadata ID is invalid")
 	}
+	if !relayFileIDPattern.MatchString(wire.Generation) {
+		return nil, fmt.Errorf("file metadata generation is invalid")
+	}
 	if wire.Name == "" || !utf8.ValidString(wire.Name) || len([]byte(wire.Name)) > 1024 {
 		return nil, fmt.Errorf("file metadata name is invalid")
 	}
@@ -292,6 +326,7 @@ func parseRelayFileMetadata(data []byte, maxFileBytes int64) (*relayFileDeclarat
 	}
 	return &relayFileDeclaration{
 		fileID:        wire.ID,
+		generation:    wire.Generation,
 		size:          size,
 		totalChunks:   totalChunks,
 		nextChunk:     startChunk,

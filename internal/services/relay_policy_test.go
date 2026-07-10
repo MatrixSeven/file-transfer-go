@@ -142,6 +142,38 @@ func TestRelayFilePolicyRejectsInvalidOrOversizedMetadata(t *testing.T) {
 	}
 }
 
+func TestRelayFilePolicyRequiresSafeGeneration(t *testing.T) {
+	tests := []struct {
+		name       string
+		generation interface{}
+		remove     bool
+	}{
+		{name: "missing generation", remove: true},
+		{name: "empty generation", generation: ""},
+		{name: "unsafe generation", generation: "../generation"},
+		{name: "non-string generation", generation: 7},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			metadata := validRelayMetadata("file_123", 5, 1)
+			if tt.remove {
+				delete(metadata, "generation")
+			} else {
+				metadata["generation"] = tt.generation
+			}
+
+			policy := relayFilePolicy{}
+			if err := policy.acceptText(relayMetadataMessage(t, metadata)); err == nil {
+				t.Fatal("accepted metadata without a safe generation")
+			}
+			if policy.active != nil {
+				t.Fatalf("invalid generation created accounting state: %#v", policy.active)
+			}
+		})
+	}
+}
+
 func TestRelayFilePolicyRequiresInitialIntegrityHashAtChunkZero(t *testing.T) {
 	const initialIntegrityHash = "0000000000000000000000000000000000000000000000000000000000000000"
 	advancedIntegrityHash := strings.Repeat("a", 64)
@@ -245,6 +277,70 @@ func TestRelayFilePolicyRequiresOneDeclarationAndContiguousExactBytes(t *testing
 	}
 }
 
+func TestRelayFilePolicyAbortRequiresExactActiveIdentity(t *testing.T) {
+	policy := relayFilePolicy{}
+	metadata := validRelayMetadata("file_123", 60*1024+2, 2)
+	metadata["generation"] = "generation_a"
+	if err := policy.acceptText(relayMetadataMessage(t, metadata)); err != nil {
+		t.Fatalf("accept metadata: %v", err)
+	}
+	if err := policy.acceptBinary(buildRelayFrameFixture(t, "file_123", 0, 2, make([]byte, 60*1024))); err != nil {
+		t.Fatalf("accept partial file: %v", err)
+	}
+
+	for _, abort := range []struct {
+		name       string
+		fileID     string
+		generation string
+	}{
+		{name: "wrong file", fileID: "other", generation: "generation_a"},
+		{name: "stale generation", fileID: "file_123", generation: "generation_old"},
+	} {
+		t.Run(abort.name, func(t *testing.T) {
+			if err := policy.acceptText(relayFileAbortMessage(t, abort.fileID, abort.generation)); err != nil {
+				t.Fatalf("ignore non-matching abort: %v", err)
+			}
+			if policy.active == nil || policy.active.fileID != "file_123" || policy.active.nextChunk != 1 {
+				t.Fatalf("non-matching abort reset active declaration: %#v", policy.active)
+			}
+		})
+	}
+
+	if err := policy.acceptText(relayFileAbortMessage(t, "file_123", "generation_a")); err != nil {
+		t.Fatalf("accept exact abort: %v", err)
+	}
+	if policy.active != nil {
+		t.Fatalf("exact abort left active declaration: %#v", policy.active)
+	}
+}
+
+func TestRelayFilePolicyCanRestartAfterPartialTransferAbort(t *testing.T) {
+	policy := relayFilePolicy{}
+	first := validRelayMetadata("file_123", 60*1024+2, 2)
+	first["generation"] = "generation_a"
+	if err := policy.acceptText(relayMetadataMessage(t, first)); err != nil {
+		t.Fatalf("accept first metadata: %v", err)
+	}
+	if err := policy.acceptBinary(buildRelayFrameFixture(t, "file_123", 0, 2, make([]byte, 60*1024))); err != nil {
+		t.Fatalf("accept partial first transfer: %v", err)
+	}
+	if err := policy.acceptText(relayFileAbortMessage(t, "file_123", "generation_a")); err != nil {
+		t.Fatalf("abort first generation: %v", err)
+	}
+
+	replacement := validRelayMetadata("file_123", 2, 1)
+	replacement["generation"] = "generation_b"
+	if err := policy.acceptText(relayMetadataMessage(t, replacement)); err != nil {
+		t.Fatalf("accept replacement metadata: %v", err)
+	}
+	if err := policy.acceptBinary(buildRelayFrameFixture(t, "file_123", 0, 1, []byte("ok"))); err != nil {
+		t.Fatalf("complete replacement transfer: %v", err)
+	}
+	if policy.active != nil {
+		t.Fatalf("completed replacement left active declaration: %#v", policy.active)
+	}
+}
+
 func TestRelayFilePolicyRejectsCumulativeBytesAboveDeclarationWithoutAdvancing(t *testing.T) {
 	policy := relayFilePolicy{}
 	if err := policy.acceptText(relayMetadataMessage(t, validRelayMetadata("file_123", 5, 1))); err != nil {
@@ -331,6 +427,7 @@ func validRelayMetadata(id string, size int64, totalChunks int64) map[string]int
 	return map[string]interface{}{
 		"protocolVersion":    2,
 		"id":                 id,
+		"generation":         "generation_default",
 		"name":               "file.bin",
 		"size":               size,
 		"type":               "application/octet-stream",
@@ -340,6 +437,22 @@ func validRelayMetadata(id string, size int64, totalChunks int64) map[string]int
 		"startChunk":         0,
 		"startIntegrityHash": "0000000000000000000000000000000000000000000000000000000000000000",
 	}
+}
+
+func relayFileAbortMessage(t *testing.T, fileID, generation string) []byte {
+	t.Helper()
+	data, err := json.Marshal(map[string]interface{}{
+		"type":    "file-abort",
+		"channel": "file-transfer",
+		"payload": map[string]interface{}{
+			"fileId":     fileID,
+			"generation": generation,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal file abort: %v", err)
+	}
+	return data
 }
 
 func relayMetadataMessage(t *testing.T, metadata map[string]interface{}) []byte {
