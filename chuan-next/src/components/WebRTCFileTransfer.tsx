@@ -132,7 +132,6 @@ export const WebRTCFileTransfer: React.FC = () => {
     onFileProgress,
     // 断点续传
     trackSentFile,
-    untrackSentFile,
     acceptResume,
     rejectResume,
     requestResume,
@@ -663,7 +662,8 @@ export const WebRTCFileTransfer: React.FC = () => {
             progress: progressInfo.progress
           };
         });
-        updateFileProgress(progressInfo.fileId, progressInfo.fileName, progressInfo.progress, progressInfo.speed, progressInfo.eta);
+        // 协议 v2 的 fileId 是唯一身份；空名称禁用旧版按文件名回退，避免同名文件串进度。
+        updateFileProgress(progressInfo.fileId, '', progressInfo.progress, progressInfo.speed, progressInfo.eta);
         if (sendMode === 'folder' || receiveType === 'folder') {
           setFolderFileProgress(prev => {
             const existing = prev.get(progressInfo.fileId);
@@ -719,14 +719,19 @@ export const WebRTCFileTransfer: React.FC = () => {
         // 断点续传：追踪发送的文件
         trackSentFile(file, fileId);
         updateFileStatus(fileId, 'downloading', 0);
-        try {
-          sendFile(file, fileId);
-        } catch (sendError) {
-          console.error('发送文件失败:', sendError);
-          showToast(`发送文件失败: ${fileName}`, "error");
-          updateFileStatus(fileId, 'ready', 0);
-          untrackSentFile(fileId);
-        }
+        void (async () => {
+          try {
+            const sent = await sendFile(file, fileId);
+            if (!sent) {
+              showToast(`发送未完成: ${fileName}，请检查连接后重试或恢复传输`, "error");
+              updateFileStatus(fileId, 'ready', 0);
+            }
+          } catch (sendError) {
+            console.error('发送文件失败:', sendError);
+            showToast(`发送文件失败: ${fileName}，请检查连接后重试`, "error");
+            updateFileStatus(fileId, 'ready', 0);
+          }
+        })();
       }),
       onTransferKind((kind) => {
         if (mode !== 'receive') return;
@@ -788,7 +793,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     return () => cleanups.forEach(cleanup => cleanup());
   }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onProgressUpdate, onFileRequested, onTransferKind, onFolderListRequested,
       mode, receiveType, selectedFiles, sendMode, sendFile, showToast, updateFileStatus, updateFileProgress, updateProgress,
-      folderPayload, sendFolderList, requestFolderList, error, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported]);
+      folderPayload, sendFolderList, requestFolderList, error, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported, trackSentFile]);
 
   useEffect(() => {
     if (mode !== 'send') return;
