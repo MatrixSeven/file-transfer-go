@@ -127,6 +127,17 @@ func TestRelayFilePolicyRejectsInvalidOrOversizedMetadata(t *testing.T) {
 			value["protocolVersion"] = 1
 			return value
 		}()},
+		{name: "start bytes inconsistent with chunk", metadata: func() map[string]interface{} {
+			value := validRelayMetadata("file_123", 5, 1)
+			value["startBytes"] = 1
+			return value
+		}()},
+		{name: "awaiting completion before all chunks", metadata: func() map[string]interface{} {
+			value := validRelayMetadata("file_123", 5, 1)
+			value["resume"] = true
+			value["awaitingCompletion"] = true
+			return value
+		}()},
 	}
 
 	for _, tt := range tests {
@@ -197,6 +208,7 @@ func TestRelayFilePolicyRequiresInitialIntegrityHashAtChunkZero(t *testing.T) {
 			metadata := validRelayMetadata("file_123", 60*1024+1, 2)
 			metadata["resume"] = tt.resume
 			metadata["startChunk"] = tt.startChunk
+			metadata["startBytes"] = int64(tt.startChunk) * 60 * 1024
 			metadata["startIntegrityHash"] = tt.hash
 
 			policy := relayFilePolicy{}
@@ -435,7 +447,9 @@ func validRelayMetadata(id string, size int64, totalChunks int64) map[string]int
 		"totalChunks":        totalChunks,
 		"resume":             false,
 		"startChunk":         0,
+		"startBytes":         0,
 		"startIntegrityHash": "0000000000000000000000000000000000000000000000000000000000000000",
+		"awaitingCompletion": false,
 	}
 }
 

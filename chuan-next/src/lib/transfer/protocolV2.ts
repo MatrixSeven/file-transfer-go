@@ -43,7 +43,9 @@ export interface FileMetadataV2 {
   totalChunks: number;
   resume: boolean;
   startChunk: number;
+  startBytes: number;
   startIntegrityHash: string;
+  awaitingCompletion: boolean;
 }
 
 function protocolError(message: string): never {
@@ -195,6 +197,22 @@ export function validateFileMetadata(value: unknown): FileMetadataV2 {
     protocolError('non-resume metadata must start at chunk zero');
   }
   validateSha256Hex(value.startIntegrityHash);
+  if (!isSafeNonNegativeInteger(value.startBytes)) {
+    protocolError('resume byte checkpoint must be a non-negative safe integer');
+  }
+  const expectedStartBytes = Math.min(value.size, value.startChunk * value.chunkSize);
+  if (value.startBytes !== expectedStartBytes) {
+    protocolError('resume byte checkpoint does not match the chunk checkpoint');
+  }
+  if (typeof value.awaitingCompletion !== 'boolean') {
+    protocolError('awaiting completion must be a boolean');
+  }
+  if (value.awaitingCompletion && value.startChunk !== value.totalChunks) {
+    protocolError('awaiting completion requires a fully committed file');
+  }
+  if (!value.resume && value.awaitingCompletion) {
+    protocolError('a new transfer cannot await completion');
+  }
   if (value.startChunk === 0 && value.startIntegrityHash !== '0'.repeat(64)) {
     protocolError('chunk zero must use the initial integrity hash');
   }
@@ -209,7 +227,9 @@ export function validateFileMetadata(value: unknown): FileMetadataV2 {
     totalChunks: value.totalChunks,
     resume: value.resume,
     startChunk: value.startChunk,
+    startBytes: value.startBytes,
     startIntegrityHash: value.startIntegrityHash,
+    awaitingCompletion: value.awaitingCompletion,
   };
 }
 

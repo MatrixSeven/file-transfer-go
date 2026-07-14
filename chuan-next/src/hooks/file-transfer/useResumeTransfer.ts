@@ -5,6 +5,8 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { transferStorage } from '@/services/transfer/TransferStorage';
 import { StreamFileWriter } from '@/services/transfer/StreamFileWriter';
+import { createEmptyCheckpoint, type PersistedResumeIdentity, type ResumeCheckpointV2 } from '@/lib/transfer/resumeCheckpoint';
+import { FILE_CHUNK_SIZE, advanceIntegrityHash, sha256Hex } from '@/lib/transfer/protocolV2';
 
 export interface PendingTransferInfo {
   id: string;
@@ -20,20 +22,30 @@ interface UseResumeTransferProps {
   roomCode: string;
   isConnected: boolean;
   isDataChannelReady: boolean;  // DataChannel 是否就绪
-  onSendResumeRequest: (fileId: string, receivedChunks: number) => boolean;
+  onSendResumeRequest: (checkpoint: PersistedResumeIdentity) => boolean;
   registerStreamWriter: (
     fileId: string,
     writer: FileSystemWritableFileStream,
-    handle?: FileSystemFileHandle
-  ) => void;
+    handle: FileSystemFileHandle,
+    expected: PersistedResumeIdentity,
+  ) => Promise<void>;
+  unregisterStreamWriter: (fileId: string) => Promise<void>;
 }
 
-const CHUNK_SIZE = 256 * 1024;
-const STREAM_COMMIT_INTERVAL = 256;
 const STALE_CLEANUP_MIN_AGE_MS = 30 * 60 * 1000;
 const RESUME_REQUEST_RETRY_TIMES = 8;
 const RESUME_REQUEST_RETRY_DELAY_MS = 150;
 const HANDLE_PERMISSION_RETRY_DELAY_MS = 120;
+
+async function calculateFileIntegrity(file: Blob, committedChunks: number): Promise<string> {
+  let integrityHash = '0'.repeat(64);
+  for (let chunk = 0; chunk < committedChunks; chunk += 1) {
+    const start = chunk * FILE_CHUNK_SIZE;
+    const bytes = await file.slice(start, Math.min(start + FILE_CHUNK_SIZE, file.size)).arrayBuffer();
+    integrityHash = await advanceIntegrityHash(integrityHash, await sha256Hex(bytes));
+  }
+  return integrityHash;
+}
 
 export function useResumeTransfer({
   enabled,
@@ -42,6 +54,7 @@ export function useResumeTransfer({
   isDataChannelReady,
   onSendResumeRequest,
   registerStreamWriter,
+  unregisterStreamWriter,
 }: UseResumeTransferProps) {
   const [pendingTransfers, setPendingTransfers] = useState<PendingTransferInfo[]>([]);
   const [showResumeDialog, setShowResumeDialog] = useState(false);
@@ -86,7 +99,7 @@ export function useResumeTransfer({
         fileId: t.fileId,
         fileName: t.fileName,
         fileSize: t.fileSize,
-        progress: (t.receivedChunks / t.totalChunks) * 100,
+        progress: t.totalChunks > 0 ? (t.committedChunks / t.totalChunks) * 100 : (t.awaitingCompletion ? 100 : 0),
         roomCode: t.roomCode,
       })).filter(info => !suppressedIds.has(info.id));
 
@@ -131,28 +144,29 @@ export function useResumeTransfer({
     fileSize: number,
     fileType: string,
     handle: FileSystemFileHandle
-  ): Promise<void> => {
-    const totalChunks = Math.ceil(fileSize / CHUNK_SIZE);
-
-    await transferStorage.saveTransfer({
-      id: fileId,
+  ): Promise<PersistedResumeIdentity> => {
+    const expected: PersistedResumeIdentity = {
       fileId,
       fileName,
       fileSize,
       fileType,
-      totalChunks,
-      receivedChunks: 0,
+      ...createEmptyCheckpoint(fileSize),
+    };
+    await transferStorage.saveTransfer({
+      id: fileId,
+      ...expected,
       roomCode,
       fileHandle: handle,
     });
 
     console.log(`[useResumeTransfer] 初始化传输记录: ${fileName}`);
+    return expected;
   }, [roomCode]);
 
   // 更新传输进度（每收到一个块调用）
-  const updateProgress = useCallback(async (fileId: string, receivedChunks: number) => {
+  const updateProgress = useCallback(async (fileId: string, checkpoint: ResumeCheckpointV2, allowReset: boolean = false) => {
     try {
-      await transferStorage.updateProgress(fileId, receivedChunks);
+      await transferStorage.updateCheckpoint(fileId, checkpoint, allowReset);
     } catch (error) {
       console.error('[useResumeTransfer] 更新进度失败:', error);
     }
@@ -199,6 +213,7 @@ export function useResumeTransfer({
       }
     };
 
+    let writerRegistered = false;
     try {
       // 获取完整记录
       const record = await transferStorage.getTransfer(info.id);
@@ -223,69 +238,46 @@ export function useResumeTransfer({
 
       // 关键：断点续传必须以“磁盘已提交大小”为准，而不是仅依赖内存中的 receivedChunks 记录。
       // FileSystemWritableFileStream 在 close 前可能尚未把数据提交到最终文件。
-      let safeResumeChunks = record.receivedChunks;
+      let safeCheckpoint: ResumeCheckpointV2 = {
+        protocolVersion: record.protocolVersion,
+        chunkSize: record.chunkSize,
+        totalChunks: record.totalChunks,
+        committedChunks: record.committedChunks,
+        committedBytes: record.committedBytes,
+        integrityHash: record.integrityHash,
+        awaitingCompletion: record.awaitingCompletion,
+      };
       try {
         const committedFile = await record.fileHandle.getFile();
         const committedBytes = committedFile.size;
-        const committedChunks = Math.floor(committedBytes / CHUNK_SIZE);
-        safeResumeChunks = Math.min(record.receivedChunks, committedChunks);
-        if (safeResumeChunks !== record.receivedChunks) {
-          console.warn('[useResumeTransfer] 检测到进度与磁盘不一致，回退续传点:', {
+        const diskIntegrity = committedBytes >= record.committedBytes
+          ? await calculateFileIntegrity(committedFile.slice(0, record.committedBytes), record.committedChunks)
+          : '';
+        if (committedBytes < record.committedBytes || diskIntegrity !== record.integrityHash) {
+          safeCheckpoint = createEmptyCheckpoint(record.fileSize);
+          console.warn('[useResumeTransfer] 磁盘数据与已验证断点不一致，安全重启:', {
             fileId: record.fileId,
-            recordedChunks: record.receivedChunks,
-            committedChunks: safeResumeChunks,
+            recordedBytes: record.committedBytes,
             committedBytes,
           });
-          // 注意：updateProgress 为单调递增，这里需要强制回写更小的安全断点
           await transferStorage.saveTransfer({
             id: record.id,
             fileId: record.fileId,
             fileName: record.fileName,
             fileSize: record.fileSize,
             fileType: record.fileType,
-            totalChunks: record.totalChunks,
-            receivedChunks: safeResumeChunks,
+            ...safeCheckpoint,
             roomCode: record.roomCode,
             fileHandle: record.fileHandle,
           });
         }
       } catch (error) {
-        // 某些浏览器/上下文下 getFile 会抛 NotAllowedError
-        // 为避免使用历史“非 checkpoint 进度”造成文件损坏，降级为 checkpoint 对齐点
-        const fallbackChunks = record.receivedChunks > 0 && record.receivedChunks % STREAM_COMMIT_INTERVAL === 0
-          ? record.receivedChunks
-          : 0;
-        if (fallbackChunks !== record.receivedChunks) {
-          console.warn('[useResumeTransfer] 无法验证磁盘大小且进度非 checkpoint，对齐为安全起点:', {
-            fileId: record.fileId,
-            recordedChunks: record.receivedChunks,
-            fallbackChunks,
-          });
-          await transferStorage.saveTransfer({
-            id: record.id,
-            fileId: record.fileId,
-            fileName: record.fileName,
-            fileSize: record.fileSize,
-            fileType: record.fileType,
-            totalChunks: record.totalChunks,
-            receivedChunks: fallbackChunks,
-            roomCode: record.roomCode,
-            fileHandle: record.fileHandle,
-          });
-        } else {
-          console.warn('[useResumeTransfer] 无法读取磁盘已提交大小，使用 checkpoint 进度恢复:', {
-            fileId: record.fileId,
-            safeResumeChunks: fallbackChunks,
-          });
-        }
-        safeResumeChunks = fallbackChunks;
+        console.warn('[useResumeTransfer] 无法读取磁盘大小，使用最近一次完整落盘断点:', error);
       }
-
-      const safeResumeBytes = safeResumeChunks * CHUNK_SIZE;
 
       // 验证文件句柄权限并创建恢复写入器
       const writer = new StreamFileWriter();
-      const success = await writer.resume(record.fileHandle, safeResumeBytes);
+      const success = await writer.resume(record.fileHandle, safeCheckpoint.committedBytes);
 
       if (!success) {
         console.error('[useResumeTransfer] 恢复写入器失败');
@@ -298,37 +290,53 @@ export function useResumeTransfer({
 
       if (!writable) {
         console.error('[useResumeTransfer] 获取写入流失败');
+        await writer.abort(new Error('无法取得写入流'));
+        activeWriterRef.current = null;
         rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
         return false;
       }
 
       // 注册写入器到业务层
-      registerStreamWriter(info.fileId, writable, record.fileHandle);
+      const expected: PersistedResumeIdentity = {
+        fileId: record.fileId,
+        fileName: record.fileName,
+        fileSize: record.fileSize,
+        fileType: record.fileType,
+        ...safeCheckpoint,
+      };
+      await registerStreamWriter(info.fileId, writable, record.fileHandle, expected);
+      writerRegistered = true;
+      activeWriterRef.current = null;
 
       // 发送恢复请求
       let requestSent = false;
       for (let attempt = 0; attempt < RESUME_REQUEST_RETRY_TIMES; attempt++) {
-        requestSent = onSendResumeRequest(info.fileId, safeResumeChunks);
+        requestSent = onSendResumeRequest(expected);
         if (requestSent) break;
         await new Promise(resolve => setTimeout(resolve, RESUME_REQUEST_RETRY_DELAY_MS));
       }
       if (!requestSent) {
         console.error('[useResumeTransfer] 发送恢复请求失败');
+        await unregisterStreamWriter(info.fileId);
+        writerRegistered = false;
         rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
         return false;
       }
 
-      console.log(`[useResumeTransfer] 开始恢复传输: ${info.fileName}, 从块 ${safeResumeChunks} 开始`);
+      console.log(`[useResumeTransfer] 开始恢复传输: ${info.fileName}, 从块 ${safeCheckpoint.committedChunks} 开始`);
       return true;
     } catch (error) {
       console.error('[useResumeTransfer] 恢复传输失败:', error);
+      if (writerRegistered) await unregisterStreamWriter(info.fileId).catch(() => undefined);
+      else await activeWriterRef.current?.abort(error);
+      activeWriterRef.current = null;
       rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
       return false;
     } finally {
       resumingTransferRef.current = null;
       setResumingTransfer(null);
     }
-  }, [isDataChannelReady, onSendResumeRequest, registerStreamWriter]);
+  }, [isDataChannelReady, onSendResumeRequest, registerStreamWriter, unregisterStreamWriter]);
 
   // 跳过恢复
   const skipResume = useCallback(async (info: PendingTransferInfo) => {

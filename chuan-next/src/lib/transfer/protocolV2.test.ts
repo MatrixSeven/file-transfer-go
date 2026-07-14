@@ -93,7 +93,9 @@ describe('protocol v2 metadata validation', () => {
         totalChunks: 1,
         resume: false,
         startChunk: 0,
+        startBytes: 0,
         startIntegrityHash: '0'.repeat(64),
+        awaitingCompletion: false,
       },
     ],
     [
@@ -108,7 +110,9 @@ describe('protocol v2 metadata validation', () => {
         totalChunks: 1,
         resume: true,
         startChunk: 2,
+        startBytes: 1,
         startIntegrityHash: '0'.repeat(64),
+        awaitingCompletion: false,
       },
     ],
     [
@@ -123,7 +127,9 @@ describe('protocol v2 metadata validation', () => {
         totalChunks: 1,
         resume: false,
         startChunk: 1,
+        startBytes: 1,
         startIntegrityHash: '0'.repeat(64),
+        awaitingCompletion: false,
       },
     ],
   ] as const) {

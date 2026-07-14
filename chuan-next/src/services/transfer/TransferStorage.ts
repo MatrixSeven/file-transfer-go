@@ -4,9 +4,14 @@
  */
 
 import { getOrCreateClientId } from '@/lib/client-id';
+import {
+  createEmptyCheckpoint,
+  normalizePersistedCheckpoint,
+  type ResumeCheckpointV2,
+} from '@/lib/transfer/resumeCheckpoint';
 
 const DB_NAME = 'chuan-transfer-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'transfers';
 
 // 扩展 FileSystemFileHandle 类型以包含权限方法
@@ -24,8 +29,13 @@ export interface PersistedTransfer {
   fileName: string;
   fileSize: number;
   fileType: string;
+  protocolVersion: ResumeCheckpointV2['protocolVersion'];
+  chunkSize: ResumeCheckpointV2['chunkSize'];
   totalChunks: number;
-  receivedChunks: number;          // 已接收的块数
+  committedChunks: number;
+  committedBytes: number;
+  integrityHash: string;
+  awaitingCompletion: boolean;
   roomCode: string;
   fileHandle: FileSystemFileHandle; // FSA 文件句柄
   createdAt: number;
@@ -35,6 +45,21 @@ export interface PersistedTransfer {
 class TransferStorageImpl {
   private db: IDBDatabase | null = null;
   private initPromise: Promise<IDBDatabase> | null = null;
+
+  private normalizeRecord(record: Record<string, unknown>): PersistedTransfer {
+    const fileSize = typeof record.fileSize === 'number' ? record.fileSize : 0;
+    const { checkpoint } = normalizePersistedCheckpoint(record, fileSize);
+    return { ...record, ...checkpoint } as unknown as PersistedTransfer;
+  }
+
+  private async getRawTransfer(id: string): Promise<Record<string, unknown> | null> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const request = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(id);
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error);
+    });
+  }
 
   private async getDB(): Promise<IDBDatabase> {
     if (this.db) return this.db;
@@ -77,8 +102,8 @@ class TransferStorageImpl {
     const now = Date.now();
 
     // 检查是否已存在，保留 createdAt
-    const existing = await this.getTransfer(transfer.id);
-    const createdAt = existing ? existing.createdAt : now;
+    const existing = await this.getRawTransfer(transfer.id);
+    const createdAt = typeof existing?.createdAt === 'number' ? existing.createdAt : now;
 
     const record: PersistedTransfer = {
       ...transfer,
@@ -104,7 +129,7 @@ class TransferStorageImpl {
   /**
    * 更新传输进度
    */
-  async updateProgress(id: string, receivedChunks: number): Promise<void> {
+  async updateCheckpoint(id: string, checkpoint: ResumeCheckpointV2, allowReset: boolean = false): Promise<void> {
     const db = await this.getDB();
 
     return new Promise((resolve, reject) => {
@@ -113,14 +138,31 @@ class TransferStorageImpl {
       const getRequest = store.get(id);
 
       getRequest.onsuccess = () => {
-        const record = getRequest.result;
+        const rawRecord = getRequest.result as Record<string, unknown> | undefined;
+        const record = rawRecord ? this.normalizeRecord(rawRecord) : null;
         if (!record) {
-          resolve();
+          return;
+        }
+        const validated = normalizePersistedCheckpoint(checkpoint as unknown as Record<string, unknown>, record.fileSize);
+        if (!validated.compatible) {
+          tx.abort();
+          reject(new Error('invalid transfer checkpoint'));
+          return;
+        }
+        if (checkpoint.committedChunks < record.committedChunks && !allowReset) return;
+        if (
+          !allowReset
+          &&
+          checkpoint.committedChunks === record.committedChunks
+          && record.committedChunks > 0
+          && (checkpoint.committedBytes !== record.committedBytes || checkpoint.integrityHash !== record.integrityHash)
+        ) {
+          tx.abort();
+          reject(new Error('checkpoint conflicts with the committed prefix'));
           return;
         }
 
-        // 只允许单调递增，避免并发异步写入导致的进度回退
-        record.receivedChunks = Math.max(record.receivedChunks || 0, receivedChunks);
+        Object.assign(record, checkpoint);
         record.updatedAt = Date.now();
 
         store.put(record);
@@ -140,19 +182,23 @@ class TransferStorageImpl {
    * 获取单个传输记录
    */
   async getTransfer(id: string): Promise<PersistedTransfer | null> {
-    const db = await this.getDB();
-
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const store = tx.objectStore(STORE_NAME);
-      const request = store.get(id);
-
-      request.onsuccess = () => resolve(request.result || null);
-      request.onerror = () => {
-        console.error('[TransferStorage] 获取传输记录失败:', request.error);
-        reject(request.error);
-      };
-    });
+    const raw = await this.getRawTransfer(id);
+    if (!raw) return null;
+    const normalized = this.normalizeRecord(raw);
+    const { compatible } = normalizePersistedCheckpoint(raw, normalized.fileSize);
+    if (!compatible) {
+      await this.saveTransfer({
+        id: normalized.id,
+        fileId: normalized.fileId,
+        fileName: normalized.fileName,
+        fileSize: normalized.fileSize,
+        fileType: normalized.fileType,
+        ...createEmptyCheckpoint(normalized.fileSize),
+        roomCode: normalized.roomCode,
+        fileHandle: normalized.fileHandle,
+      });
+    }
+    return normalized;
   }
 
   /**
@@ -163,16 +209,19 @@ class TransferStorageImpl {
     const clientId = getOrCreateClientId();
 
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
+      const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       const index = store.index('clientId_roomCode');
       const request = index.getAll([clientId, roomCode]);
 
       request.onsuccess = () => {
-        const records = request.result || [];
-        // 过滤出未完成的（receivedChunks < totalChunks）
-        const pending = records.filter(r => r.receivedChunks < r.totalChunks);
-        resolve(pending);
+        const records = (request.result || []).map((raw: Record<string, unknown>) => {
+          const normalized = this.normalizeRecord(raw);
+          if (!normalizePersistedCheckpoint(raw, normalized.fileSize).compatible) store.put(normalized);
+          return normalized;
+        });
+        // 记录只会在完成 ACK 成功发送后删除；零字节文件也必须保留并恢复完成握手。
+        resolve(records);
       };
       request.onerror = () => {
         console.error('[TransferStorage] 获取待恢复传输失败:', request.error);
@@ -189,15 +238,18 @@ class TransferStorageImpl {
     const clientId = getOrCreateClientId();
 
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
+      const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       const index = store.index('clientId');
       const request = index.getAll(clientId);
 
       request.onsuccess = () => {
-        const records = request.result || [];
-        const pending = records.filter(r => r.receivedChunks < r.totalChunks);
-        resolve(pending);
+        const records = (request.result || []).map((raw: Record<string, unknown>) => {
+          const normalized = this.normalizeRecord(raw);
+          if (!normalizePersistedCheckpoint(raw, normalized.fileSize).compatible) store.put(normalized);
+          return normalized;
+        });
+        resolve(records);
       };
       request.onerror = () => {
         console.error('[TransferStorage] 获取所有待恢复传输失败:', request.error);

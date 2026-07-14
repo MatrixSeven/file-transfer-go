@@ -206,8 +206,8 @@ export function WebRTCFileUpload({
 
         <div className="space-y-3 mb-4 sm:mb-6">
           {selectedFiles.map((file, index) => {
-            // 查找对应的文件信息（包含状态和进度）
-            const fileInfo = fileList.find(f => f.name === file.name && f.size === file.size);
+            // 选择状态管理器保证 File 与 FileInfo 使用同一稳定顺序/ID 绑定。
+            const fileInfo = fileList[index];
             const isTransferringThisFile = fileInfo?.status === 'downloading';
             const currentProgress = fileInfo?.progress || 0;
             const fileStatus = fileInfo?.status || 'ready';

@@ -19,12 +19,21 @@ import {
   commitReceivedChunk,
   createReceiveTransferState,
   createSendTransferState,
+  isDuplicateReceiveMetadata,
   validateCompletionAck,
   validateReceiveCompletion,
   type FileCompleteAckPayload,
   type FileReceiveTransferState,
   type FileSendTransferState,
 } from '@/lib/transfer/fileTransferState';
+import {
+  createEmptyCheckpoint,
+  validateCheckpointAgainstMetadata,
+  type PersistedResumeIdentity,
+  type ResumeCheckpointV2,
+} from '@/lib/transfer/resumeCheckpoint';
+import { WriterOwnershipRegistry } from '@/lib/transfer/writerOwnership';
+import { TransferGenerationRegistry } from '@/lib/transfer/transferGeneration';
 
 // 文件传输状态
 interface FileTransferState {
@@ -63,7 +72,6 @@ interface TransferStatus {
   fileId: string;
   fileName: string;
   totalChunks: number;
-  sentChunks: Set<number>;
   lastChunkTime: number;
   // 滑动窗口测速
   speedWindowBytes: number;
@@ -83,10 +91,12 @@ type FileListReceivedCallback = (fileList: FileInfo[]) => void;
 type FolderListReceivedCallback = (payload: FolderSyncPayload) => void;
 type TransferKindCallback = (kind: 'file' | 'folder') => void;
 type FolderListRequestedCallback = () => void;
-type ResumeRequestCallback = (payload: { clientId: string; fileId: string; receivedChunks: number }) => void;
-type ResumeAcceptCallback = (payload: { fileId: string; startChunk: number; totalChunks: number }) => void;
+type ResumeRequestPayload = PersistedResumeIdentity & { clientId: string };
+type ResumeAcceptPayload = PersistedResumeIdentity;
+type ResumeRequestCallback = (payload: ResumeRequestPayload) => void;
+type ResumeAcceptCallback = (payload: ResumeAcceptPayload) => void;
 type ResumeRejectCallback = (payload: { fileId: string; reason: string }) => void;
-type ProgressUpdateCallback = (fileId: string, receivedChunks: number) => void;
+type ProgressUpdateCallback = (fileId: string, checkpoint: ResumeCheckpointV2, allowReset?: boolean) => void | Promise<void>;
 
 const CHANNEL_NAME = 'file-transfer';
 const CHUNK_SIZE = FILE_CHUNK_SIZE;
@@ -99,18 +109,53 @@ const PROGRESS_EMIT_MIN_DELTA = 0.2; // 进度至少变化 0.2% 才上报一次
 
 // === 接收方驱动的流量控制 ===
 // 防止发送方以网速推数据，而接收方磁盘写入跟不上导致内存爆炸
-const FLOW_CONTROL_WINDOW_NORMAL = 256;  // 普通传输最多领先 64MB
-const FLOW_CONTROL_WINDOW_RESUME = 512;  // 恢复传输最多领先 128MB
-const FLOW_ACK_INTERVAL_NORMAL = 64;     // 普通传输每 16MB ACK 一次
-const FLOW_ACK_INTERVAL_RESUME = 128;    // 恢复传输每 32MB ACK 一次
+const FLOW_CONTROL_WINDOW_NORMAL = 256;  // 普通传输最多领先约 15 MiB
+const FLOW_CONTROL_WINDOW_RESUME = 512;  // 恢复传输最多领先约 30 MiB
+const FLOW_ACK_INTERVAL_NORMAL = 64;     // 普通传输每约 3.75 MiB ACK 一次
+const FLOW_ACK_INTERVAL_RESUME = 128;    // 恢复传输每约 7.5 MiB ACK 一次
 const FLOW_ACK_WAIT_TIMEOUT_MS = 15000; // 最长等待 ACK 15 秒，超时视为链路异常
-const STREAM_COMMIT_INTERVAL = 256; // 每 256 个块（64MB）提交一次 checkpoint，平衡吞吐与恢复精度
+const STREAM_COMMIT_INTERVAL = 256; // 每约 15 MiB 提交一次 checkpoint，平衡吞吐与恢复精度
 const STREAM_COMMIT_INTERVAL_RESUME = 512; // 恢复传输用更低频 checkpoint，降低 close/reopen 抖动
-const ACTIVE_TRANSFER_STALE_MS = 4000; // 发送侧活跃传输超过该时间无进展，视为僵尸传输
 const CONTROL_RETRY_DELAY_MS = 250; // 控制消息重试间隔
 const CONTROL_MAX_RETRY = 20; // 控制消息最多重试次数
 const CONTROL_BUFFER_DRAIN_THRESHOLD = 1024 * 1024; // 控制消息发送前等待缓冲区降到 1MB
 const FILE_COMPLETION_ACK_TIMEOUT_MS = 30_000;
+
+function checkpointFromReceiveState(
+  state: FileReceiveTransferState,
+  awaitingCompletion: boolean,
+): ResumeCheckpointV2 {
+  return {
+    protocolVersion: PROTOCOL_VERSION,
+    chunkSize: FILE_CHUNK_SIZE,
+    totalChunks: state.metadata.totalChunks,
+    committedChunks: state.committedChunks,
+    committedBytes: state.committedBytes,
+    integrityHash: state.integrityHash,
+    awaitingCompletion,
+  };
+}
+
+class ScopedFileDataError extends Error {
+  constructor(readonly fileId: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'ScopedFileDataError';
+  }
+}
+
+function sameResumeIdentity(left: PersistedResumeIdentity, right: PersistedResumeIdentity): boolean {
+  return left.fileId === right.fileId
+    && left.fileName === right.fileName
+    && left.fileSize === right.fileSize
+    && left.fileType === right.fileType
+    && left.protocolVersion === right.protocolVersion
+    && left.chunkSize === right.chunkSize
+    && left.totalChunks === right.totalChunks
+    && left.committedChunks === right.committedChunks
+    && left.committedBytes === right.committedBytes
+    && left.integrityHash === right.integrityHash
+    && left.awaitingCompletion === right.awaitingCompletion;
+}
 
 /**
  * 文件传输业务层
@@ -141,6 +186,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     streamWriter?: FileSystemWritableFileStream;  // 流式模式：直接写入磁盘
     streamHandle?: FileSystemFileHandle; // 流式模式：用于周期性提交 checkpoint
     committedChunks: number;    // 已提交到磁盘的块数（仅用于断点续传进度持久化）
+    durableCheckpoint: ResumeCheckpointV2;
     commitInterval: number;     // 该文件使用的 checkpoint 间隔
     flowAckInterval: number;    // 该文件使用的 ACK 间隔
     writeChain: Promise<void>;  // 流式写入链：保证串行写入 + 背压控制
@@ -153,13 +199,14 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     transportEpoch: number;
     state: FileReceiveTransferState;
   }>>(new Map());
-  const incomingDataChain = useRef<Promise<void>>(Promise.resolve());
-
   // 预注册的流写入器（在请求文件前由 UI 层通过 showSaveFilePicker 创建）
   const pendingStreamWriters = useRef<Map<string, {
-    writer: FileSystemWritableFileStream;
-    handle?: FileSystemFileHandle;
+    ownerGeneration: string;
+    handle: FileSystemFileHandle;
+    expected: PersistedResumeIdentity;
   }>>(new Map());
+  const pendingWriterOwnership = useRef(new WriterOwnershipRegistry());
+  const pendingWriterSequence = useRef(0);
 
   // 发送端流量控制状态（接收 file-flow-ack 后唤醒发送循环）
   const flowControl = useRef<Map<string, {
@@ -194,6 +241,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   const resumeAcceptCallbacks = useRef<Set<ResumeAcceptCallback>>(new Set());
   const resumeRejectCallbacks = useRef<Set<ResumeRejectCallback>>(new Set());
   const progressUpdateCallbacks = useRef<Set<ProgressUpdateCallback>>(new Set());
+  const requestedResumeCheckpoints = useRef<Map<string, PersistedResumeIdentity>>(new Map());
 
   // 发送方追踪已发送的文件（用于断点续传）
   const sentFilesRef = useRef<Map<string, {
@@ -206,6 +254,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   // 传输状态管理
   const transferStatus = useRef<Map<string, TransferStatus>>(new Map());
   const activeOutgoingTransfers = useRef<Set<string>>(new Set());
+  const outgoingGenerations = useRef(new TransferGenerationRegistry());
   const pendingControlMessages = useRef<Map<string, any>>(new Map());
   const controlRetryTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const controlRetryAttempts = useRef<Map<string, number>>(new Map());
@@ -219,6 +268,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   }, []);
 
   const connectionRef = useRef(connection);
+  const lastTransportEpochRef = useRef(connection.transportEpoch);
   useEffect(() => {
     connectionRef.current = connection;
   }, [connection]);
@@ -251,6 +301,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     const outgoingFlow = flowControl.current;
     const outgoingCompletion = completionWaiters.current;
     const receipts = completedReceipts.current;
+    const receiveOwners = receivingFiles.current;
+    const pendingOwners = pendingWriterOwnership.current;
+    const pendingDetails = pendingStreamWriters.current;
+    const generations = outgoingGenerations.current;
     return () => {
       retryTimers.forEach(timer => clearTimeout(timer));
       retryTimers.clear();
@@ -262,6 +316,15 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       outgoingFlow.clear();
       outgoingCompletion.clear();
       receipts.clear();
+      generations.abortAll(new Error('页面已关闭，文件传输已取消'));
+      void pendingOwners.abortAll(new Error('页面已关闭，文件写入已取消'));
+      pendingDetails.clear();
+      for (const [fileId, receive] of receiveOwners) {
+        receiveOwners.delete(fileId);
+        void receive.writeChain.catch(() => undefined).then(async () => {
+          if (receive.streamWriter) await receive.streamWriter.abort(new Error('页面已关闭'));
+        }).catch(error => console.warn('[文件传输] 清理写入器失败:', error));
+      }
       activeMemoryReceiveFile.current = null;
     };
   }, [rejectOutgoingTransfer]);
@@ -270,6 +333,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     if (connection.isConnected || activeOutgoingTransfers.current.size === 0) return;
     for (const fileId of activeOutgoingTransfers.current) {
       rejectOutgoingTransfer(fileId, new Error('连接已断开，文件可稍后恢复传输'));
+      outgoingGenerations.current.abort(fileId, undefined, new Error('连接已断开'));
     }
   }, [connection.isConnected, rejectOutgoingTransfer]);
 
@@ -353,7 +417,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     protocolState?: FileReceiveTransferState,
     expectedEpoch?: number,
     generation?: string,
-  ) => {
+  ): boolean => {
     const payload = {
       fileId,
       generation: generation ?? protocolState?.generation ?? 'unknown',
@@ -363,7 +427,65 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       committedBytes: protocolState?.committedBytes ?? 0,
       integrityHash: protocolState?.integrityHash ?? ZERO_INTEGRITY_HASH,
     };
-    connectionRef.current.sendMessage({ type: 'file-complete-ack', payload }, CHANNEL_NAME, expectedEpoch);
+    const sent = connectionRef.current.sendMessage({ type: 'file-complete-ack', payload }, CHANNEL_NAME, expectedEpoch);
+    if (!sent) updateState({ error: `无法发送文件失败确认: ${reason}` });
+    return sent;
+  }, [updateState]);
+
+  const disposeReceiveFile = useCallback(async (
+    fileId: string,
+    generation?: string,
+    reason: unknown = new Error('receive transfer disposed'),
+  ): Promise<boolean> => {
+    const fileInfo = receivingFiles.current.get(fileId);
+    if (!fileInfo || (generation !== undefined && fileInfo.protocolState.generation !== generation)) return false;
+    receivingFiles.current.delete(fileId);
+    receiveProgress.current.delete(fileId);
+    if (activeReceiveFile.current === fileId) activeReceiveFile.current = null;
+    if (activeMemoryReceiveFile.current === fileId) activeMemoryReceiveFile.current = null;
+    await fileInfo.writeChain.catch(() => undefined);
+    if (fileInfo.streamWriter) {
+      const writer = fileInfo.streamWriter;
+      fileInfo.streamWriter = undefined;
+      await writer.abort(reason);
+    }
+    return true;
+  }, []);
+
+  useEffect(() => {
+    if (lastTransportEpochRef.current === connection.transportEpoch) return;
+    lastTransportEpochRef.current = connection.transportEpoch;
+    for (const [fileId, receive] of receivingFiles.current) {
+      void disposeReceiveFile(fileId, receive.protocolState.generation, new Error('传输通道已切换'));
+    }
+    pendingStreamWriters.current.clear();
+    void pendingWriterOwnership.current.abortAll(new Error('传输通道已切换'));
+  }, [connection.transportEpoch, disposeReceiveFile]);
+
+  const restartPendingWriterAtZero = useCallback(async (
+    fileId: string,
+    pending: { ownerGeneration: string; handle: FileSystemFileHandle; expected: PersistedResumeIdentity },
+    reason: string,
+  ): Promise<void> => {
+    await pendingWriterOwnership.current.abort(fileId, pending.ownerGeneration, new Error(reason)).catch(() => undefined);
+    pendingStreamWriters.current.delete(fileId);
+    const writer = await pending.handle.createWritable();
+    const checkpoint = createEmptyCheckpoint(pending.expected.fileSize);
+    const expected: PersistedResumeIdentity = { ...pending.expected, ...checkpoint };
+    const ownerGeneration = `pending_${++pendingWriterSequence.current}`;
+    await pendingWriterOwnership.current.replace(fileId, ownerGeneration, writer);
+    pendingStreamWriters.current.set(fileId, { ownerGeneration, handle: pending.handle, expected });
+    await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(fileId, checkpoint, true)));
+    const clientId = localStorage.getItem('chuan-client-id') || '';
+    const sent = connectionRef.current.sendMessage({
+      type: 'resume-request',
+      payload: { clientId, ...expected },
+    }, CHANNEL_NAME);
+    if (!sent) {
+      await pendingWriterOwnership.current.abort(fileId, ownerGeneration, new Error('restart request failed')).catch(() => undefined);
+      pendingStreamWriters.current.delete(fileId);
+      throw new Error('无法请求从零重新传输');
+    }
   }, []);
 
   const finalizeReceive = useCallback(async (fileId: string, completionPayload: unknown) => {
@@ -380,11 +502,16 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           { ...completed.state, completionAccepted: false },
           completionPayload,
         );
-        connectionRef.current.sendMessage(
+        const ackSent = connectionRef.current.sendMessage(
           { type: 'file-complete-ack', payload: completed.ack },
           CHANNEL_NAME,
-          completed.transportEpoch,
+          connectionRef.current.transportEpoch,
         );
+        if (!ackSent) throw new Error('无法重发文件完成确认');
+        await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(
+          fileId,
+          checkpointFromReceiveState(completed.state, false),
+        )));
       } catch (error) {
         sendReceiveFailure(
           fileId,
@@ -419,7 +546,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         await finalWriter.close();
         fileInfo.streamWriter = undefined;
         fileInfo.committedChunks = fileInfo.metadata.totalChunks;
-        progressUpdateCallbacks.current.forEach(cb => cb(fileId, fileInfo.metadata.totalChunks));
+        fileInfo.durableCheckpoint = checkpointFromReceiveState(completedState, true);
+        await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(fileId, fileInfo.durableCheckpoint)));
         resultFile = new File([], fileInfo.metadata.name, { type: fileInfo.metadata.type });
         streamed = true;
       } else {
@@ -444,11 +572,19 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         transportEpoch: fileInfo.transportEpoch,
         state: completedState,
       });
-      connectionRef.current.sendMessage(
+      const ackSent = connectionRef.current.sendMessage(
         { type: 'file-complete-ack', payload: ack },
         CHANNEL_NAME,
         fileInfo.transportEpoch,
       );
+      if (!ackSent) {
+        updateState({ error: '文件已落盘，但完成确认发送失败；将在恢复时重试' });
+      } else {
+        await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(
+          fileId,
+          checkpointFromReceiveState(completedState, false),
+        )));
+      }
 
       console.log('文件接收完成:', fileInfo.metadata.name, streamed ? '(流式写入磁盘)' : '(内存模式)');
       const room = connectionRef.current.currentRoom;
@@ -485,12 +621,13 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         fileInfo.transportEpoch,
         requestedGeneration,
       );
+      await disposeReceiveFile(fileId, fileInfo.protocolState.generation, error).catch(() => undefined);
       updateState({ isTransferring: false, error: `文件接收失败: ${reason}` });
     }
-  }, [sendReceiveFailure, updateState]);
+  }, [disposeReceiveFile, sendReceiveFailure, updateState]);
 
   // 消息处理器
-  const handleMessage = useCallback((message: any) => {
+  const handleMessage = useCallback(async (message: any) => {
     const msgType = message?.type;
     const isFileMessage = typeof msgType === 'string' && msgType.startsWith('file-');
     const isResumeMessage = typeof msgType === 'string' && msgType.startsWith('resume-');
@@ -503,12 +640,18 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     }
     switch (message.type) {
       case 'file-metadata': {
+        let metadata: FileMetadataV2 | null = null;
+        let pending = typeof message.payload?.id === 'string'
+          ? pendingStreamWriters.current.get(message.payload.id)
+          : undefined;
         try {
-          const metadata = validateFileMetadata(message.payload);
+          metadata = validateFileMetadata(message.payload);
           const completed = completedReceipts.current.get(metadata.id);
           if (completed) {
             const isCompletionOnlyRetry = metadata.resume
               && metadata.startChunk === metadata.totalChunks
+              && metadata.startBytes === metadata.size
+              && metadata.awaitingCompletion
               && metadata.size === completed.state.metadata.size
               && metadata.name === completed.state.metadata.name
               && metadata.type === completed.state.metadata.type
@@ -522,7 +665,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
               });
               completedReceipts.current.set(metadata.id, {
                 transportEpoch: connectionRef.current.transportEpoch,
-                state: { ...retryState, completionAccepted: true },
+                state: retryState,
                 ack: {
                   fileId: metadata.id,
                   generation: retryState.generation,
@@ -538,26 +681,51 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           }
           const existingFile = receivingFiles.current.get(metadata.id);
           if (existingFile) {
+            const duplicateMetadata = isDuplicateReceiveMetadata(
+              existingFile.protocolState,
+              metadata,
+              message.payload.generation,
+            );
+            if (duplicateMetadata) break;
             if (!metadata.resume) {
               throw new Error('同一文件已有活跃接收任务');
             }
-            if (existingFile.streamWriter) {
-              void existingFile.streamWriter.close().catch(closeError => {
-                console.warn('[断点续传] 关闭旧写入流失败:', closeError);
+            const resumeHandle = existingFile.streamHandle;
+            const resumeExpected: PersistedResumeIdentity = {
+              fileId: existingFile.metadata.id,
+              fileName: existingFile.metadata.name,
+              fileSize: existingFile.metadata.size,
+              fileType: existingFile.metadata.type,
+              ...existingFile.durableCheckpoint,
+            };
+            await disposeReceiveFile(metadata.id, existingFile.protocolState.generation, new Error('resume generation replaced'));
+            if (resumeHandle) {
+              const replacementWriter = await resumeHandle.createWritable({ keepExistingData: true });
+              await replacementWriter.truncate(resumeExpected.committedBytes);
+              const ownerGeneration = `pending_${++pendingWriterSequence.current}`;
+              await pendingWriterOwnership.current.replace(metadata.id, ownerGeneration, replacementWriter);
+              pendingStreamWriters.current.set(metadata.id, {
+                ownerGeneration,
+                handle: resumeHandle,
+                expected: resumeExpected,
               });
             }
-            receivingFiles.current.delete(metadata.id);
-            if (activeMemoryReceiveFile.current === metadata.id) activeMemoryReceiveFile.current = null;
           }
 
-          const preRegisteredWriter = pendingStreamWriters.current.get(metadata.id);
-          const streaming = Boolean(preRegisteredWriter?.writer);
+          pending = pendingStreamWriters.current.get(metadata.id);
+          if (metadata.resume && !pending) throw new Error('恢复元数据缺少本地持久化断点');
+          if (pending) validateCheckpointAgainstMetadata(pending.expected, metadata);
+          const streaming = Boolean(pending);
           const protocolState = createReceiveTransferState(metadata, {
             streaming,
             activeMemoryFileId: activeMemoryReceiveFile.current,
             generation: message.payload.generation,
           });
-          if (preRegisteredWriter) {
+          const ownedWriter = pending
+            ? pendingWriterOwnership.current.take(metadata.id, pending.ownerGeneration)
+            : undefined;
+          if (pending && !ownedWriter) throw new Error('流式写入器已失效');
+          if (pending) {
             pendingStreamWriters.current.delete(metadata.id);
             console.log('使用流式写入模式（直接写入磁盘）:', metadata.name);
           } else {
@@ -571,9 +739,20 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             receivedChunks: protocolState.committedChunks,
             nextChunkToEnqueue: protocolState.committedChunks,
             processedChunks: protocolState.committedChunks,
-            streamWriter: preRegisteredWriter?.writer,
-            streamHandle: preRegisteredWriter?.handle,
+            streamWriter: ownedWriter?.writer as FileSystemWritableFileStream | undefined,
+            streamHandle: pending?.handle,
             committedChunks: protocolState.committedChunks,
+            durableCheckpoint: pending
+              ? {
+                  protocolVersion: pending.expected.protocolVersion,
+                  chunkSize: pending.expected.chunkSize,
+                  totalChunks: pending.expected.totalChunks,
+                  committedChunks: pending.expected.committedChunks,
+                  committedBytes: pending.expected.committedBytes,
+                  integrityHash: pending.expected.integrityHash,
+                  awaitingCompletion: pending.expected.awaitingCompletion,
+                }
+              : checkpointFromReceiveState(protocolState, false),
             commitInterval: metadata.resume ? STREAM_COMMIT_INTERVAL_RESUME : STREAM_COMMIT_INTERVAL,
             flowAckInterval: metadata.resume ? FLOW_ACK_INTERVAL_RESUME : FLOW_ACK_INTERVAL_NORMAL,
             writeChain: Promise.resolve(),
@@ -614,7 +793,18 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           const reason = error instanceof Error ? error.message : String(error);
           console.error('拒绝文件元数据:', reason);
           const generation = typeof message.payload?.generation === 'string' ? message.payload.generation : 'unknown';
+          if (fileId) await disposeReceiveFile(fileId, undefined, error).catch(() => undefined);
           if (fileId) sendReceiveFailure(fileId, `文件元数据无效: ${reason}`, undefined, undefined, generation);
+          if (fileId && pending) {
+            if (metadata?.resume) {
+              await restartPendingWriterAtZero(fileId, pending, reason).catch(restartError => {
+                console.error('[断点续传] 从零重启失败:', restartError);
+              });
+            } else {
+              await pendingWriterOwnership.current.abort(fileId, pending.ownerGeneration, error).catch(() => undefined);
+              pendingStreamWriters.current.delete(fileId);
+            }
+          }
           updateState({ isTransferring: false, error: `无法接收文件: ${reason}` });
         }
         break;
@@ -626,11 +816,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         const fileInfo = receivingFiles.current.get(fileId);
         if (fileInfo?.completionPending) break;
         if (fileInfo) fileInfo.completionPending = true;
-        incomingDataChain.current = incomingDataChain.current
-          .then(() => finalizeReceive(fileId, message.payload))
-          .catch(error => {
-            console.error('处理文件完成消息失败:', error);
-          });
+        await finalizeReceive(fileId, message.payload);
         break;
       }
 
@@ -678,13 +864,41 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         break;
       }
 
+      case 'file-abort': {
+        const fileId = typeof message.payload?.fileId === 'string' ? message.payload.fileId : '';
+        const generation = typeof message.payload?.generation === 'string' ? message.payload.generation : '';
+        if (fileId && generation) {
+          const receive = receivingFiles.current.get(fileId);
+          if (receive && receive.protocolState.generation === generation && receive.streamHandle) {
+            const handle = receive.streamHandle;
+            const expected: PersistedResumeIdentity = {
+              fileId: receive.metadata.id,
+              fileName: receive.metadata.name,
+              fileSize: receive.metadata.size,
+              fileType: receive.metadata.type,
+              ...receive.durableCheckpoint,
+            };
+            await disposeReceiveFile(fileId, generation, new Error('发送方已中止旧传输代次'));
+            const writer = await handle.createWritable({ keepExistingData: true });
+            await writer.truncate(expected.committedBytes);
+            const ownerGeneration = `pending_${++pendingWriterSequence.current}`;
+            await pendingWriterOwnership.current.replace(fileId, ownerGeneration, writer);
+            pendingStreamWriters.current.set(fileId, { ownerGeneration, handle, expected });
+          } else {
+            await disposeReceiveFile(fileId, generation, new Error('发送方已中止旧传输代次'));
+          }
+        }
+        break;
+      }
+
       case 'file-chunk-info': {
         const fileId = typeof message.payload?.fileId === 'string' ? message.payload.fileId : '';
         if (fileId) {
-          connectionRef.current.sendMessage({
+          const sent = connectionRef.current.sendMessage({
             type: 'file-error',
             payload: { fileId, error: '协议版本不兼容：不接受旧版分离文件块' },
           }, CHANNEL_NAME);
+          if (!sent) updateState({ error: '无法发送旧协议拒绝消息' });
           }
         break;
       }
@@ -740,32 +954,51 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         break;
 
       // === 断点续传协议 ===
-      case 'resume-request':
+      case 'resume-request': {
         // 发送方收到恢复请求
-        const resumePayload = message.payload as { clientId: string; fileId: string; receivedChunks: number };
+        const resumePayload = message.payload as ResumeRequestPayload;
         console.log('[断点续传] 收到恢复请求:', resumePayload);
         resumeRequestCallbacks.current.forEach(cb => cb(resumePayload));
         break;
+      }
 
-      case 'resume-accept':
+      case 'resume-accept': {
         // 接收方收到恢复确认
-        const acceptPayload = message.payload as { fileId: string; startChunk: number; totalChunks: number };
+        const acceptPayload = message.payload as ResumeAcceptPayload;
+        const requested = requestedResumeCheckpoints.current.get(acceptPayload.fileId);
+        if (!requested || !sameResumeIdentity(requested, acceptPayload)) {
+          const pending = pendingStreamWriters.current.get(acceptPayload.fileId);
+          if (pending) {
+            pendingStreamWriters.current.delete(acceptPayload.fileId);
+            await pendingWriterOwnership.current.abort(
+              acceptPayload.fileId,
+              pending.ownerGeneration,
+              new Error('resume acceptance checkpoint mismatch'),
+            ).catch(() => undefined);
+          }
+          updateState({ error: '发送方返回的恢复断点与本地请求不一致，已拒绝恢复' });
+          break;
+        }
+        requestedResumeCheckpoints.current.delete(acceptPayload.fileId);
         console.log('[断点续传] 收到恢复确认:', acceptPayload);
         resumeAcceptCallbacks.current.forEach(cb => cb(acceptPayload));
         break;
+      }
 
       case 'resume-reject':
         // 接收方收到恢复拒绝
         const rejectPayload = message.payload as { fileId: string; reason: string };
+        requestedResumeCheckpoints.current.delete(rejectPayload.fileId);
         console.log('[断点续传] 收到恢复拒绝:', rejectPayload);
         resumeRejectCallbacks.current.forEach(cb => cb(rejectPayload));
         break;
     }
-  }, [finalizeReceive, rejectOutgoingTransfer, sendReceiveFailure, updateState]);
+  }, [disposeReceiveFile, finalizeReceive, rejectOutgoingTransfer, restartPendingWriterAtZero, sendReceiveFailure, updateState]);
 
   const processIncomingData = useCallback(async (data: ArrayBuffer) => {
     const frame = await decodeFileChunkFrame(data);
     const { fileId, chunkIndex } = frame.header;
+    try {
     const fileInfo = receivingFiles.current.get(fileId);
     if (!fileInfo) throw new Error(`未找到文件 ${fileId} 的接收元数据`);
     if (fileInfo.writeError) throw fileInfo.writeError;
@@ -788,15 +1021,16 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         await activeWriter.close();
         fileInfo.streamWriter = await fileInfo.streamHandle.createWritable({ keepExistingData: true });
         fileInfo.committedChunks = nextProtocolState.committedChunks;
-        progressUpdateCallbacks.current.forEach(cb => cb(fileId, fileInfo.committedChunks));
+        fileInfo.durableCheckpoint = checkpointFromReceiveState(nextProtocolState, false);
+        await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(fileId, fileInfo.durableCheckpoint)));
       } else if (!fileInfo.streamHandle) {
         fileInfo.committedChunks = nextProtocolState.committedChunks;
-        progressUpdateCallbacks.current.forEach(cb => cb(fileId, fileInfo.committedChunks));
+        fileInfo.durableCheckpoint = checkpointFromReceiveState(nextProtocolState, false);
+        await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(fileId, fileInfo.durableCheckpoint)));
       }
     } else {
       fileInfo.chunks[chunkIndex] = payloadBuffer;
       fileInfo.committedChunks = nextProtocolState.committedChunks;
-      progressUpdateCallbacks.current.forEach(cb => cb(fileId, fileInfo.committedChunks));
     }
 
     fileInfo.protocolState = nextProtocolState;
@@ -865,31 +1099,37 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     if (nextProtocolState.committedChunks % PROGRESS_LOG_INTERVAL === 0) {
       console.log(`接收 ${progressInfo.fileName}: ${progressInfo.progress.toFixed(1)}%`);
     }
+    } catch (error) {
+      throw new ScopedFileDataError(fileId, error);
+    }
   }, [updateState]);
 
-  const handleData = useCallback((data: ArrayBuffer) => {
-    const task = incomingDataChain.current.then(() => processIncomingData(data));
-    incomingDataChain.current = task.catch(error => {
+  const handleData = useCallback(async (data: ArrayBuffer) => {
+    try {
+      await processIncomingData(data);
+    } catch (error) {
       const receiveError = error instanceof Error ? error : new Error(String(error));
       console.error('拒绝文件数据帧:', receiveError);
       updateState({ error: `文件数据校验失败: ${receiveError.message}`, isTransferring: false });
-      const activeFileId = activeReceiveFile.current;
-      if (activeFileId) {
-        const fileInfo = receivingFiles.current.get(activeFileId);
+      const scopedFileId = error instanceof ScopedFileDataError ? error.fileId : null;
+      if (scopedFileId) {
+        const fileInfo = receivingFiles.current.get(scopedFileId);
         if (fileInfo) {
           fileInfo.writeError = receiveError;
-          connectionRef.current.sendMessage({
+          const errorSent = connectionRef.current.sendMessage({
             type: 'file-error',
             payload: {
-              fileId: activeFileId,
+              fileId: scopedFileId,
               generation: fileInfo.protocolState.generation,
               error: receiveError.message,
             },
           }, CHANNEL_NAME, fileInfo.transportEpoch);
+          if (!errorSent) updateState({ error: `文件数据校验失败且无法通知发送方: ${receiveError.message}` });
+          await disposeReceiveFile(scopedFileId, fileInfo.protocolState.generation, receiveError).catch(() => undefined);
         }
       }
-    });
-  }, [processIncomingData, updateState]);
+    }
+  }, [disposeReceiveFile, processIncomingData, updateState]);
 
   useEffect(() => {
     // 使用共享连接的注册方式
@@ -938,7 +1178,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   const sendFileGeneration = useCallback(async (
     file: File,
     fileId: string,
-    startChunk: number,
+    requestedCheckpoint: ResumeCheckpointV2,
     resume: boolean,
   ): Promise<boolean> => {
     const conn = connectionRef.current;
@@ -946,20 +1186,25 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       updateState({ error: '连接未就绪' });
       return false;
     }
-    if (activeOutgoingTransfers.current.has(fileId)) {
-      updateState({ error: '该文件已有正在运行的发送任务' });
-      return false;
-    }
-
     const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+    const startChunk = requestedCheckpoint.committedChunks;
     if (!Number.isInteger(startChunk) || startChunk < 0 || startChunk > totalChunks) {
       updateState({ error: '恢复位置非法' });
       return false;
     }
 
-    activeOutgoingTransfers.current.add(fileId);
     const expectedEpoch = conn.transportEpoch;
     const generation = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    let settleGeneration!: () => void;
+    const settledGeneration = new Promise<void>(resolve => { settleGeneration = resolve; });
+    const generationController = await outgoingGenerations.current.begin(fileId, generation);
+    outgoingGenerations.current.attach(fileId, generation, settledGeneration);
+    activeOutgoingTransfers.current.add(fileId);
+    const assertGenerationActive = () => {
+      if (generationController.signal.aborted || !outgoingGenerations.current.isCurrent(fileId, generation)) {
+        throw new Error('文件发送任务已被新的传输代次替换');
+      }
+    };
     const initialProgress = totalChunks > 0 ? Math.min(99.9, (startChunk / totalChunks) * 100) : 0;
     updateState({ isTransferring: true, progress: initialProgress, error: null });
 
@@ -968,7 +1213,6 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       fileId,
       fileName: file.name,
       totalChunks,
-      sentChunks: new Set(Array.from({ length: startChunk }, (_, index) => index)),
       lastChunkTime: nowInit,
       speedWindowBytes: 0,
       speedWindowStart: nowInit,
@@ -982,6 +1226,16 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
     try {
       const startIntegrityHash = await calculateIntegrityAtChunk(file, startChunk);
+      assertGenerationActive();
+      if (
+        requestedCheckpoint.protocolVersion !== PROTOCOL_VERSION
+        || requestedCheckpoint.chunkSize !== CHUNK_SIZE
+        || requestedCheckpoint.totalChunks !== totalChunks
+        || requestedCheckpoint.committedBytes !== Math.min(file.size, startChunk * CHUNK_SIZE)
+        || requestedCheckpoint.integrityHash !== startIntegrityHash
+      ) {
+        throw new Error('恢复请求的字节或完整性断点与发送文件不一致');
+      }
       const metadata: FileMetadataV2 = validateFileMetadata({
         protocolVersion: PROTOCOL_VERSION,
         id: fileId,
@@ -992,7 +1246,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         totalChunks,
         resume,
         startChunk,
+        startBytes: requestedCheckpoint.committedBytes,
         startIntegrityHash,
+        awaitingCompletion: requestedCheckpoint.awaitingCompletion,
       });
       const initialSendState = createSendTransferState(metadata, expectedEpoch, generation);
       flowControl.current.set(fileId, {
@@ -1041,6 +1297,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       };
 
       for (let chunkIndex = startChunk; chunkIndex < totalChunks; chunkIndex++) {
+        assertGenerationActive();
         const flow = flowControl.current.get(fileId);
         if (!flow || flow.state.generation !== generation) throw new Error('文件发送任务已失效');
         if (flow.error) throw flow.error;
@@ -1055,6 +1312,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
         const start = chunkIndex * CHUNK_SIZE;
         const bytes = await file.slice(start, Math.min(start + CHUNK_SIZE, file.size)).arrayBuffer();
+        assertGenerationActive();
         assertTransferEpoch(flow.state, connectionRef.current.transportEpoch);
         const chunkHash = await sha256Hex(bytes);
         const encodedFrame = await encodeFileChunkFrame({
@@ -1084,8 +1342,6 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           integrityHash: nextIntegrityHash,
           checkpoints: nextCheckpoints,
         };
-        status.sentChunks.add(chunkIndex);
-
         const now = Date.now();
         status.speedWindowBytes += bytes.byteLength;
         const windowElapsed = now - status.speedWindowStart;
@@ -1185,27 +1441,45 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           action: 'file_send',
         });
       }
-      transferStatus.current.delete(fileId);
-      flowControl.current.delete(fileId);
-      sentFilesRef.current.delete(fileId);
-      activeOutgoingTransfers.current.delete(fileId);
+      if (outgoingGenerations.current.isCurrent(fileId, generation)) {
+        transferStatus.current.delete(fileId);
+        flowControl.current.delete(fileId);
+        sentFilesRef.current.delete(fileId);
+        activeOutgoingTransfers.current.delete(fileId);
+      }
       return true;
     } catch (error) {
       const sendError = error instanceof Error ? error : new Error(String(error));
       console.error('安全发送文件失败:', sendError);
       rejectOutgoingTransfer(fileId, sendError);
       updateState({ error: sendError.message, isTransferring: false });
-      transferStatus.current.delete(fileId);
-      flowControl.current.delete(fileId);
-      activeOutgoingTransfers.current.delete(fileId);
+      if (connectionRef.current.transportEpoch === expectedEpoch) {
+        const abortSent = connectionRef.current.sendMessage({
+          type: 'file-abort',
+          payload: { fileId, generation },
+        }, CHANNEL_NAME, expectedEpoch);
+        if (!abortSent) console.warn('[文件传输] 无法发送旧代次中止消息:', fileId, generation);
+      }
+      if (outgoingGenerations.current.isCurrent(fileId, generation)) {
+        transferStatus.current.delete(fileId);
+        flowControl.current.delete(fileId);
+        activeOutgoingTransfers.current.delete(fileId);
+      }
       return false;
+    } finally {
+      settleGeneration();
+      outgoingGenerations.current.finish(fileId, generation);
     }
   }, [calculateIntegrityAtChunk, rejectOutgoingTransfer, updateState]);
 
   const sendFile = useCallback(async (file: File, fileId?: string): Promise<boolean> => {
     const actualFileId = fileId || `file_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
-    return sendFileGeneration(file, actualFileId, 0, false);
-  }, [sendFileGeneration]);
+    if (outgoingGenerations.current.get(actualFileId)) {
+      updateState({ error: '该文件已有正在运行的发送任务' });
+      return false;
+    }
+    return sendFileGeneration(file, actualFileId, createEmptyCheckpoint(file.size), false);
+  }, [sendFileGeneration, updateState]);
 
   // 发送文件列表
   const sendFileList = useCallback((fileList: FileInfo[]) => {
@@ -1290,10 +1564,21 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   const registerStreamWriter = useCallback((
     fileId: string,
     writer: FileSystemWritableFileStream,
-    handle?: FileSystemFileHandle
-  ) => {
-    pendingStreamWriters.current.set(fileId, { writer, handle });
-    console.log('注册流式写入器:', fileId);
+    handle: FileSystemFileHandle,
+    expected: PersistedResumeIdentity,
+  ): Promise<void> => {
+    const ownerGeneration = `pending_${++pendingWriterSequence.current}`;
+    return pendingWriterOwnership.current.replace(fileId, ownerGeneration, writer).then(() => {
+      pendingStreamWriters.current.set(fileId, { ownerGeneration, handle, expected });
+    });
+  }, []);
+
+  const unregisterStreamWriter = useCallback(async (fileId: string): Promise<void> => {
+    const pending = pendingStreamWriters.current.get(fileId);
+    if (!pending) return;
+    pendingStreamWriters.current.delete(fileId);
+    await pendingWriterOwnership.current.abort(fileId, pending.ownerGeneration, new Error('pending writer cancelled'));
+    console.log('注销流式写入器:', fileId);
   }, []);
 
   // 注册回调函数
@@ -1358,69 +1643,79 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   const sendFileFromChunk = useCallback(async (
     file: File,
     fileId: string,
-    startChunk: number,
-  ): Promise<boolean> => sendFileGeneration(file, fileId, startChunk, true), [sendFileGeneration]);
+    checkpoint: ResumeCheckpointV2,
+  ): Promise<boolean> => sendFileGeneration(file, fileId, checkpoint, true), [sendFileGeneration]);
 
   // 发送方接受恢复请求
-  const acceptResume = useCallback((fileId: string, startChunk: number) => {
-    if (activeOutgoingTransfers.current.has(fileId)) {
-      const status = transferStatus.current.get(fileId);
-      const idleMs = status ? Date.now() - status.lastChunkTime : Infinity;
-      if (idleMs >= ACTIVE_TRANSFER_STALE_MS) {
-        console.warn('[断点续传] 检测到僵尸传输，释放 busy 状态并接管恢复:', {
-          fileId,
-          idleMs,
-        });
-        activeOutgoingTransfers.current.delete(fileId);
-        transferStatus.current.delete(fileId);
-        flowControl.current.delete(fileId);
-      } else {
-        console.warn('[断点续传] 发送端仍在处理该文件，拒绝本次恢复请求:', fileId);
-        connectionRef.current.sendMessage({
-          type: 'resume-reject',
-          payload: { fileId, reason: '发送端繁忙，请稍后重试' }
-        }, CHANNEL_NAME);
-        return false;
-      }
-    }
-
+  const acceptResume = useCallback(async (request: ResumeRequestPayload): Promise<boolean> => {
+    const { fileId } = request;
     const sentFile = sentFilesRef.current.get(fileId);
     if (!sentFile) {
       console.error('[断点续传] 找不到已发送的文件:', fileId);
-      connectionRef.current.sendMessage({
+      const rejected = connectionRef.current.sendMessage({
         type: 'resume-reject',
         payload: { fileId, reason: '文件已失效，无法恢复' }
       }, CHANNEL_NAME);
+      if (!rejected) updateState({ error: '无法发送恢复拒绝消息' });
       return false;
     }
 
     const totalChunks = Math.ceil(sentFile.file.size / CHUNK_SIZE);
-    if (!Number.isInteger(startChunk) || startChunk < 0 || startChunk > totalChunks) {
-      console.error('[断点续传] 恢复块索引非法:', { fileId, startChunk, totalChunks });
-      connectionRef.current.sendMessage({
+    const expectedBytes = Math.min(sentFile.file.size, request.committedChunks * CHUNK_SIZE);
+    const identityMatches = request.protocolVersion === PROTOCOL_VERSION
+      && request.chunkSize === CHUNK_SIZE
+      && request.totalChunks === totalChunks
+      && request.fileName === sentFile.file.name
+      && request.fileSize === sentFile.file.size
+      && request.fileType === sentFile.file.type
+      && Number.isSafeInteger(request.committedChunks)
+      && request.committedChunks >= 0
+      && request.committedChunks <= totalChunks
+      && request.committedBytes === expectedBytes
+      && (!request.awaitingCompletion || request.committedChunks === totalChunks);
+    const expectedIntegrity = identityMatches
+      ? await calculateIntegrityAtChunk(sentFile.file, request.committedChunks)
+      : '';
+    if (!identityMatches || request.integrityHash !== expectedIntegrity) {
+      console.error('[断点续传] 恢复检查点非法:', request);
+      const rejected = connectionRef.current.sendMessage({
         type: 'resume-reject',
-        payload: { fileId, reason: '恢复位置非法' }
+        payload: { fileId, reason: '恢复检查点与原文件不一致' }
       }, CHANNEL_NAME);
+      if (!rejected) updateState({ error: '无法发送恢复检查点拒绝消息' });
       return false;
+    }
+
+    const activeOwner = outgoingGenerations.current.get(fileId);
+    if (activeOwner) {
+      const aborted = connectionRef.current.sendMessage({
+        type: 'file-abort',
+        payload: { fileId, generation: activeOwner.generation },
+      }, CHANNEL_NAME, connectionRef.current.transportEpoch);
+      if (!aborted) {
+        updateState({ error: '无法安全中止旧传输，暂不开始恢复' });
+        return false;
+      }
+      rejectOutgoingTransfer(fileId, new Error('resume generation requested'));
+      outgoingGenerations.current.abort(fileId, activeOwner.generation, new Error('resume generation requested'));
     }
 
     // 发送恢复确认
     const sent = connectionRef.current.sendMessage({
       type: 'resume-accept',
-      payload: { fileId, startChunk, totalChunks }
+      payload: request,
     }, CHANNEL_NAME);
 
     if (sent) {
-      console.log(`[断点续传] 发送恢复确认: ${fileId}, 从块 ${startChunk} 开始`);
-      // 开始从 startChunk 发送
-      void sendFileFromChunk(sentFile.file, fileId, startChunk).then(ok => {
+      console.log(`[断点续传] 发送恢复确认: ${fileId}, 从块 ${request.committedChunks} 开始`);
+      void sendFileFromChunk(sentFile.file, fileId, request).then(ok => {
         if (!ok) console.warn('[断点续传] 恢复发送未完成:', fileId);
       });
       return true;
     }
 
     return false;
-  }, [sendFileFromChunk]);
+  }, [calculateIntegrityAtChunk, rejectOutgoingTransfer, sendFileFromChunk, updateState]);
 
   // 发送方拒绝恢复请求
   const rejectResume = useCallback((fileId: string, reason: string) => {
@@ -1431,19 +1726,23 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
     if (sent) {
       console.log(`[断点续传] 发送恢复拒绝: ${fileId}, 原因: ${reason}`);
+    } else {
+      updateState({ error: `无法发送恢复拒绝: ${reason}` });
     }
-  }, []);
+    return sent;
+  }, [updateState]);
 
   // 接收方请求恢复传输
-  const requestResume = useCallback((fileId: string, receivedChunks: number) => {
+  const requestResume = useCallback((checkpoint: PersistedResumeIdentity) => {
     const clientId = localStorage.getItem('chuan-client-id') || '';
     const sent = connectionRef.current.sendMessage({
       type: 'resume-request',
-      payload: { clientId, fileId, receivedChunks }
+      payload: { clientId, ...checkpoint }
     }, CHANNEL_NAME);
 
     if (sent) {
-      console.log(`[断点续传] 发送恢复请求: ${fileId}, 已接收块: ${receivedChunks}`);
+      requestedResumeCheckpoints.current.set(checkpoint.fileId, checkpoint);
+      console.log(`[断点续传] 发送恢复请求: ${checkpoint.fileId}, 已接收块: ${checkpoint.committedChunks}`);
     }
     return sent;
   }, []);
@@ -1483,6 +1782,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     requestFolderList,
     requestFile,
     registerStreamWriter,
+    unregisterStreamWriter,
 
     // 回调注册
     onFileReceived,
