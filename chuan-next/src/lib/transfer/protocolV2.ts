@@ -33,6 +33,17 @@ export interface FileChunkFrameInput {
   chunkHash?: string;
 }
 
+export class FileChunkDecodeError extends Error {
+  readonly fileId: string | undefined;
+
+  constructor(fileId: string | undefined, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'FileChunkDecodeError';
+    this.cause = cause;
+    this.fileId = fileId;
+  }
+}
+
 export interface FileMetadataV2 {
   protocolVersion: number;
   id: string;
@@ -293,9 +304,9 @@ export async function encodeFileChunkFrame(
   return frame.buffer;
 }
 
-export async function decodeFileChunkFrame(
+export function parseFileChunkFrame(
   frame: ArrayBuffer | ArrayBufferView,
-): Promise<FileChunkFrame> {
+): FileChunkFrame {
   const bytes = asUint8Array(frame);
   if (bytes.byteLength < FRAME_PREFIX_BYTES) {
     protocolError('frame is shorter than the protocol prefix');
@@ -327,10 +338,34 @@ export async function decodeFileChunkFrame(
   }
 
   const payload = bytes.subarray(headerEnd);
-  const header = validateFileChunkHeader(parsedHeader, payload.byteLength);
-  if (await sha256Hex(payload) !== header.chunkHash) {
-    protocolError('chunk hash does not match the payload');
+  const scopedFileId = isRecord(parsedHeader)
+    && typeof parsedHeader.fileId === 'string'
+    && FILE_ID_PATTERN.test(parsedHeader.fileId)
+    ? parsedHeader.fileId
+    : undefined;
+  let header: FileChunkHeader;
+  try {
+    header = validateFileChunkHeader(parsedHeader, payload.byteLength);
+  } catch (error) {
+    throw new FileChunkDecodeError(scopedFileId, error);
   }
 
   return { header, payload };
+}
+
+export async function verifyFileChunkFrame(frame: FileChunkFrame): Promise<FileChunkFrame> {
+  if (await sha256Hex(frame.payload) !== frame.header.chunkHash) {
+    throw new FileChunkDecodeError(frame.header.fileId, new Error('Invalid protocol-v2 file payload: chunk hash does not match the payload'));
+  }
+
+  return frame;
+}
+
+export async function decodeFileChunkFrame(
+  frame: ArrayBuffer | ArrayBufferView,
+): Promise<FileChunkFrame> {
+  const parsed = parseFileChunkFrame(frame);
+  await verifyFileChunkFrame(parsed);
+
+  return parsed;
 }

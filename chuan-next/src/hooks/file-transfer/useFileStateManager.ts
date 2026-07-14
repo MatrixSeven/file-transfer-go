@@ -17,6 +17,7 @@ export const useFileStateManager = ({
 }: UseFileStateManagerProps) => {
   const [selectedFiles, setSelectedFilesState] = useState<File[]>([]);
   const selectionsRef = useRef<FileSelection[]>([]);
+  const [selectionRevision, setSelectionRevision] = useState(0);
   const [fileList, setFileList] = useState<FileInfo[]>([]);
   const [downloadedFiles, setDownloadedFiles] = useState<Map<string, File>>(new Map());
 
@@ -31,6 +32,7 @@ export const useFileStateManager = ({
     const nextSelections = reconcileFileSelections(selectionsRef.current, nextFiles, generateFileId);
     selectionsRef.current = nextSelections;
     setSelectedFilesState(nextFiles);
+    setSelectionRevision(revision => revision + 1);
     setFileList(current => {
       const currentById = new Map(current.map(info => [info.id, info]));
       return nextSelections.map(({ id, file }) => currentById.get(id) ?? {
@@ -114,12 +116,20 @@ export const useFileStateManager = ({
     });
   }, []);
 
-  // 文件列表或连接状态变化时同步完整快照。
+  // 仅在文件选择结构或连接状态变化时同步目录，避免把高频进度更新发回接收端。
   useEffect(() => {
     if (isPeerConnected && mode === 'send' && pickupCode) {
-      syncFileListToReceiver(fileList, '文件列表变化');
+      const catalog: FileInfo[] = selectionsRef.current.map(({ id, file }) => ({
+        id,
+        name: file.name,
+        size: file.size,
+        type: file.type,
+        status: 'ready',
+        progress: 0,
+      }));
+      syncFileListToReceiver(catalog, '文件选择变化');
     }
-  }, [fileList, isPeerConnected, mode, pickupCode, syncFileListToReceiver]);
+  }, [selectionRevision, isPeerConnected, mode, pickupCode, syncFileListToReceiver]);
 
   return {
     selectedFiles,

@@ -65,3 +65,22 @@ export class WriterOwnershipRegistry {
     return results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
   }
 }
+
+/** Tracks a group of registrations until the caller commits or rolls them back. */
+export class WriterRegistrationBatch {
+  private fileIds: string[] = [];
+
+  record(fileId: string): void {
+    this.fileIds.push(fileId);
+  }
+
+  commit(): void {
+    this.fileIds = [];
+  }
+
+  async rollback(unregister: (fileId: string) => Promise<unknown>): Promise<unknown[]> {
+    const fileIds = this.fileIds.splice(0).reverse();
+    const results = await Promise.allSettled(fileIds.map(fileId => unregister(fileId)));
+    return results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+  }
+}

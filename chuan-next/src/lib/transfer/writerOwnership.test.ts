@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { WriterOwnershipRegistry, type DisposableWriter } from './writerOwnership.ts';
+import {
+  WriterOwnershipRegistry,
+  WriterRegistrationBatch,
+  type DisposableWriter,
+} from './writerOwnership.ts';
 
 function writer(events: string[], name: string, fail = false): DisposableWriter {
   return {
@@ -57,5 +61,30 @@ describe('stream writer ownership', () => {
 
     assert.equal(registry.size, 0);
     assert.deepEqual(events, ['abort:old', 'abort:new']);
+  });
+
+  it('releases a pending writer that is unnecessary for a completion-only retry', async () => {
+    const events: string[] = [];
+    const registry = new WriterOwnershipRegistry();
+    await registry.replace('file', 'pending-1', writer(events, 'completion-retry'));
+
+    assert.equal(await registry.abort('file', 'pending-1'), true);
+    assert.equal(registry.get('file'), undefined);
+    assert.deepEqual(events, ['abort:completion-retry']);
+  });
+
+  it('rolls back every registered writer after a partial batch failure', async () => {
+    const events: string[] = [];
+    const batch = new WriterRegistrationBatch();
+    batch.record('first');
+    batch.record('second');
+
+    const errors = await batch.rollback(async fileId => {
+      events.push(`unregister:${fileId}`);
+      if (fileId === 'first') throw new Error('first failed');
+    });
+
+    assert.deepEqual(events, ['unregister:second', 'unregister:first']);
+    assert.equal(errors.length, 1);
   });
 });

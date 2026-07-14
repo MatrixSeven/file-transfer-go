@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import {
   FILE_CHUNK_SIZE,
+  FileChunkDecodeError,
   PROTOCOL_VERSION,
   advanceIntegrityHash,
   decodeFileChunkFrame,
@@ -59,6 +60,19 @@ describe('protocol v2 file chunk frames', () => {
     new DataView(frame.buffer, frame.byteOffset, frame.byteLength).setUint32(6, 8193, false);
 
     await assert.rejects(() => decodeFileChunkFrame(frame));
+  });
+
+  it('keeps a validated file ID on payload-length and hash failures', async () => {
+    const wrongLength = await validFrame();
+    wrongLength[wrongLength.byteLength - 1] = 0;
+    const hashError = await decodeFileChunkFrame(wrongLength).catch(error => error);
+    assert.ok(hashError instanceof FileChunkDecodeError);
+    assert.equal(hashError.fileId, validHeader.fileId);
+
+    const truncated = (await validFrame()).subarray(0, (await validFrame()).byteLength - 1);
+    const lengthError = await decodeFileChunkFrame(truncated).catch(error => error);
+    assert.ok(lengthError instanceof FileChunkDecodeError);
+    assert.equal(lengthError.fileId, validHeader.fileId);
   });
 
   for (const [name, header] of [
