@@ -26,10 +26,10 @@ export interface WebRTCMessage {
 // ────────────────────────────────────────────
 
 /** JSON 消息处理器 */
-export type MessageHandler = (message: WebRTCMessage) => void;
+export type MessageHandler = (message: WebRTCMessage) => void | Promise<void>;
 
 /** 二进制数据处理器 */
-export type DataHandler = (data: ArrayBuffer) => void;
+export type DataHandler = (data: ArrayBuffer) => void | Promise<void>;
 
 /** 媒体轨道事件处理器 */
 export type TrackHandler = (event: RTCTrackEvent) => void;

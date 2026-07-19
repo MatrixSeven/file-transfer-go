@@ -11,6 +11,7 @@ import {
   waitForTransportBufferDrain,
   type TransportAdmission,
 } from '../../lib/transfer/transportEpoch';
+import { OrderedInboundQueue } from '../../lib/transfer/orderedInboundQueue';
 
 // Re-export types for backward compatibility
 export type { WebRTCMessage, MessageHandler, DataHandler };
@@ -103,6 +104,7 @@ export function useWebRTCDataChannelManager(
   // 处理器注册表
   const messageHandlers = useRef<Map<string, MessageHandler>>(new Map());
   const dataHandlers = useRef<Map<string, DataHandler>>(new Map());
+  const inboundQueues = useRef<WeakMap<object, OrderedInboundQueue<TransportAdmission>>>(new WeakMap());
 
   // ────────────────────────────────────────
   // 内部工具
@@ -128,27 +130,27 @@ export function useWebRTCDataChannelManager(
 
   // ── 统一消息分发 ──
 
-  const dispatchJsonMessage = useCallback((message: WebRTCMessage) => {
+  const dispatchJsonMessage = useCallback(async (message: WebRTCMessage) => {
     if (message.channel) {
       const handler = messageHandlers.current.get(message.channel);
-      if (handler) handler(message);
+      if (handler) await handler(message);
     } else {
       // 无 channel 标记则广播给所有处理器
-      messageHandlers.current.forEach(handler => handler(message));
+      await Promise.all([...messageHandlers.current.values()].map(handler => handler(message)));
     }
   }, []);
 
-  const dispatchBinaryData = useCallback((data: ArrayBuffer) => {
+  const dispatchBinaryData = useCallback(async (data: ArrayBuffer) => {
     // 优先分发给 file-transfer 处理器（最常见的二进制消费者）
     const fileHandler = dataHandlers.current.get('file-transfer');
     if (fileHandler) {
-      fileHandler(data);
+      await fileHandler(data);
       return;
     }
     // 降级：分发给第一个注册的处理器
     const firstHandler = dataHandlers.current.values().next().value;
     if (firstHandler) {
-      firstHandler(data);
+      await firstHandler(data);
     }
   }, []);
 
@@ -170,28 +172,21 @@ export function useWebRTCDataChannelManager(
       return;
     }
 
-    if (typeof event.data === 'string') {
-      try {
-        const message = JSON.parse(event.data) as WebRTCMessage;
-        dispatchJsonMessage(message);
-      } catch (error) {
-        console.error('[DataChannel] 解析消息失败:', error);
-      }
-    } else if (event.data instanceof ArrayBuffer) {
-      dispatchBinaryData(event.data);
-    } else if (event.data instanceof Blob) {
-      // WebSocket 某些浏览器 / 环境下返回 Blob 而非 ArrayBuffer
-      event.data.arrayBuffer().then((buffer: ArrayBuffer) => {
-        if (!isAdmissionCurrent(admission)) {
-          console.log('[DataChannel] ⏭️ Blob 转换期间传输已变化，丢弃旧数据');
-          return;
-        }
-        dispatchBinaryData(buffer);
-      }).catch((error: unknown) => {
-        if (isAdmissionCurrent(admission)) {
-          console.error('[DataChannel] Blob 转换失败:', error);
-        }
+    let queue = inboundQueues.current.get(admission.source);
+    if (!queue) {
+      queue = new OrderedInboundQueue<TransportAdmission>({
+        isCurrent: isAdmissionCurrent,
+        dispatchText: async text => {
+          const message = JSON.parse(text) as WebRTCMessage;
+          await dispatchJsonMessage(message);
+        },
+        dispatchBinary: dispatchBinaryData,
+        onError: error => console.error('[DataChannel] 处理入站消息失败:', error),
       });
+      inboundQueues.current.set(admission.source, queue);
+    }
+    if (typeof event.data === 'string' || event.data instanceof ArrayBuffer || event.data instanceof Blob) {
+      void queue.enqueue(event.data, admission);
     }
   }, [dispatchJsonMessage, dispatchBinaryData, isAdmissionCurrent]);
 
@@ -341,6 +336,7 @@ export function useWebRTCDataChannelManager(
     isReconnect: boolean
   ) => {
     let openedOnce = false;
+    dataChannel.binaryType = 'arraybuffer';
 
     dataChannel.onopen = () => {
       openedOnce = true;

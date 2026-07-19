@@ -69,7 +69,9 @@ type relayFileMetadataWire struct {
 	TotalChunks        json.Number `json:"totalChunks"`
 	Resume             *bool       `json:"resume"`
 	StartChunk         json.Number `json:"startChunk"`
+	StartBytes         json.Number `json:"startBytes"`
 	StartIntegrityHash string      `json:"startIntegrityHash"`
+	AwaitingCompletion *bool       `json:"awaitingCompletion"`
 }
 
 type relayFileAbortWire struct {
@@ -323,6 +325,19 @@ func parseRelayFileMetadata(data []byte, maxFileBytes int64) (*relayFileDeclarat
 	receivedBytes := startChunk * relayFileChunkSize
 	if receivedBytes > size {
 		receivedBytes = size
+	}
+	startBytes, err := parseRelaySafeInteger(wire.StartBytes, "start bytes")
+	if err != nil || startBytes != receivedBytes {
+		return nil, fmt.Errorf("file metadata start bytes do not match its chunk checkpoint")
+	}
+	if wire.AwaitingCompletion == nil {
+		return nil, fmt.Errorf("file metadata awaiting completion flag is required")
+	}
+	if *wire.AwaitingCompletion && startChunk != totalChunks {
+		return nil, fmt.Errorf("file metadata awaiting completion requires all chunks")
+	}
+	if !*wire.Resume && *wire.AwaitingCompletion {
+		return nil, fmt.Errorf("new file metadata cannot await completion")
 	}
 	return &relayFileDeclaration{
 		fileID:        wire.ID,

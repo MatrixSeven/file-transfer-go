@@ -8,7 +8,9 @@ import {
   commitReceivedChunk,
   createReceiveTransferState,
   createSendTransferState,
+  isDuplicateReceiveMetadata,
   recordSentChunk,
+  pruneAcknowledgedCheckpoints,
   validateCompletionAck,
   validateReceiveCompletion,
 } from './fileTransferState.ts';
@@ -32,7 +34,9 @@ function metadata(overrides: Partial<FileMetadataV2> = {}): FileMetadataV2 {
     totalChunks: 2,
     resume: false,
     startChunk: 0,
+    startBytes: 0,
     startIntegrityHash: ZERO_INTEGRITY_HASH,
+    awaitingCompletion: false,
     ...overrides,
   };
 }
@@ -179,6 +183,13 @@ describe('file receiver state', () => {
       /initial integrity hash/,
     );
   });
+
+  it('treats exact duplicate metadata as idempotent only within its generation', () => {
+    const state = createReceiveTransferState(metadata(), memoryReceiveOptions);
+    assert.equal(isDuplicateReceiveMetadata(state, metadata(), 'generation-a'), true);
+    assert.equal(isDuplicateReceiveMetadata(state, metadata(), 'generation-b'), false);
+    assert.equal(isDuplicateReceiveMetadata(state, metadata({ size: 1, totalChunks: 1 }), 'generation-a'), false);
+  });
 });
 
 describe('file sender acknowledgement state', () => {
@@ -250,5 +261,48 @@ describe('file sender acknowledgement state', () => {
 
   it('rejects unsafe generation identifiers before starting a sender', () => {
     assert.throws(() => createSendTransferState(metadata(), 7, '../generation'), /file ID/);
+  });
+
+  it('accepts a zero-byte completion-only retry under a new generation', () => {
+    const retryMetadata = metadata({
+      id: 'empty_file',
+      name: 'empty.bin',
+      size: 0,
+      totalChunks: 0,
+      resume: true,
+      startChunk: 0,
+      startBytes: 0,
+      startIntegrityHash: ZERO_INTEGRITY_HASH,
+      awaitingCompletion: true,
+    });
+    const retry = createReceiveTransferState(retryMetadata, {
+      streaming: true,
+      activeMemoryFileId: null,
+      generation: 'generation-retry',
+    });
+
+    const completed = validateReceiveCompletion(retry, {
+      protocolVersion: 2,
+      fileId: 'empty_file',
+      generation: 'generation-retry',
+      size: 0,
+      totalChunks: 0,
+      integrityHash: ZERO_INTEGRITY_HASH,
+    });
+
+    assert.equal(completed.completionAccepted, true);
+  });
+
+  it('bounds checkpoints after a large resume acknowledgement', () => {
+    const checkpoints = new Map<number, { bytes: number; integrityHash: string }>();
+    for (let chunk = 50_000; chunk <= 150_000; chunk += 1) {
+      checkpoints.set(chunk, { bytes: chunk * FILE_CHUNK_SIZE, integrityHash: ZERO_INTEGRITY_HASH });
+    }
+
+    const pruned = pruneAcknowledgedCheckpoints(checkpoints, 149_900);
+
+    assert.equal(pruned.size, 101);
+    assert.equal(pruned.has(50_000), false);
+    assert.equal(pruned.has(149_900), true);
   });
 });

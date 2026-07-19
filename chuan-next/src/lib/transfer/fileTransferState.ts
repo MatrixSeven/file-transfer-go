@@ -93,6 +93,9 @@ export function createReceiveTransferState(
   options: { streaming: boolean; activeMemoryFileId: string | null; generation: string },
 ): FileReceiveTransferState {
   const metadata = validateFileMetadata(candidate);
+  if (committedBytesAt(metadata, metadata.startChunk) !== metadata.startBytes) {
+    fail('metadata resume bytes do not match its chunk checkpoint');
+  }
   validateFileId(options.generation);
   if (!options.streaming) {
     if (metadata.size > MAX_IN_MEMORY_FILE_BYTES) {
@@ -115,6 +118,27 @@ export function createReceiveTransferState(
     integrityHash: metadata.startIntegrityHash,
     completionAccepted: false,
   };
+}
+
+export function isDuplicateReceiveMetadata(
+  state: FileReceiveTransferState,
+  candidate: unknown,
+  generation: string,
+): boolean {
+  const metadata = validateFileMetadata(candidate);
+  return state.generation === generation
+    && metadata.protocolVersion === state.metadata.protocolVersion
+    && metadata.id === state.metadata.id
+    && metadata.name === state.metadata.name
+    && metadata.size === state.metadata.size
+    && metadata.type === state.metadata.type
+    && metadata.chunkSize === state.metadata.chunkSize
+    && metadata.totalChunks === state.metadata.totalChunks
+    && metadata.resume === state.metadata.resume
+    && metadata.startChunk === state.metadata.startChunk
+    && metadata.startBytes === state.metadata.startBytes
+    && metadata.startIntegrityHash === state.metadata.startIntegrityHash
+    && metadata.awaitingCompletion === state.metadata.awaitingCompletion;
 }
 
 function expectedChunkByteLength(metadata: FileMetadataV2, chunkIndex: number): number {
@@ -198,6 +222,7 @@ export function createSendTransferState(
   requireSafeNonNegativeInteger(transportEpoch, 'transport epoch');
   validateFileId(generation);
   const startBytes = committedBytesAt(metadata, metadata.startChunk);
+  if (startBytes !== metadata.startBytes) fail('metadata resume bytes do not match its chunk checkpoint');
   return {
     metadata,
     transportEpoch,
@@ -282,12 +307,25 @@ export function applyFlowAck(
 ): FileSendTransferState {
   const ack = parseFlowAck(value);
   assertAckScope(state, ack);
+  const checkpoints = pruneAcknowledgedCheckpoints(state.checkpoints, ack.committedChunks);
   return {
     ...state,
     acknowledgedChunks: ack.committedChunks,
     acknowledgedBytes: ack.committedBytes,
     acknowledgedIntegrityHash: ack.integrityHash,
+    checkpoints,
   };
+}
+
+export function pruneAcknowledgedCheckpoints(
+  checkpoints: ReadonlyMap<number, { bytes: number; integrityHash: string }>,
+  acknowledgedChunks: number,
+): ReadonlyMap<number, { bytes: number; integrityHash: string }> {
+  const pruned = new Map<number, { bytes: number; integrityHash: string }>();
+  for (const [chunk, checkpoint] of checkpoints) {
+    if (chunk >= acknowledgedChunks) pruned.set(chunk, checkpoint);
+  }
+  return pruned;
 }
 
 export function validateCompletionAck(

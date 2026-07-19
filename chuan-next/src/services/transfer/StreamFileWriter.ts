@@ -46,6 +46,7 @@ export class StreamFileWriter {
 
       return this.handle;
     } catch (error) {
+      await this.abort(error);
       if (error instanceof DOMException && error.name === 'AbortError') {
         console.log('[StreamFileWriter] 用户取消文件选择');
         return null;
@@ -88,6 +89,7 @@ export class StreamFileWriter {
       console.log(`[StreamFileWriter] 恢复写入，从 ${receivedBytes} 字节开始`);
       return true;
     } catch (error) {
+      await this.abort(error);
       console.error('[StreamFileWriter] 恢复写入失败:', error);
       return false;
     }
@@ -125,6 +127,23 @@ export class StreamFileWriter {
       return { success: true };
     } catch (error) {
       console.error('[StreamFileWriter] 关闭失败:', error);
+      return { success: false, error: String(error) };
+    }
+  }
+
+  async abort(reason?: unknown): Promise<StreamWriterResult> {
+    const writable = this.writable;
+    this.writable = null;
+    if (!writable) return { success: true };
+    try {
+      if (typeof writable.abort === 'function') {
+        await writable.abort(reason);
+      } else {
+        await writable.close();
+      }
+      return { success: true };
+    } catch (error) {
+      console.error('[StreamFileWriter] 中止失败:', error);
       return { success: false, error: String(error) };
     }
   }
