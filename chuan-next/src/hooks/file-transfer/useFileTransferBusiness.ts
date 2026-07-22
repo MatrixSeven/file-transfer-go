@@ -1,13 +1,14 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import type { WebRTCConnection } from '../connection/types';
+import type { WebRTCConnection, WebRTCMessage } from '../connection/types';
 import type { FileInfo, FolderSyncPayload } from '@/types';
 import { reportAudit } from '@/lib/audit-report';
 import {
   FILE_CHUNK_SIZE,
+  FileChunkDecodeError,
   PROTOCOL_VERSION,
   advanceIntegrityHash,
-  decodeFileChunkFrame,
   encodeFileChunkFrame,
+  parseFileChunkFrame,
   sha256Hex,
   validateFileMetadata,
   type FileMetadataV2,
@@ -34,6 +35,11 @@ import {
 } from '@/lib/transfer/resumeCheckpoint';
 import { WriterOwnershipRegistry } from '@/lib/transfer/writerOwnership';
 import { TransferGenerationRegistry } from '@/lib/transfer/transferGeneration';
+import {
+  captureReceiveOwner,
+  isCurrentReceiveOwner,
+  type ReceiveOwnerScope,
+} from '@/lib/transfer/receiveOwnership';
 
 // 文件传输状态
 interface FileTransferState {
@@ -137,9 +143,14 @@ function checkpointFromReceiveState(
 }
 
 class ScopedFileDataError extends Error {
-  constructor(readonly fileId: string, cause: unknown) {
+  readonly fileId: string;
+  readonly ownerScope: ReceiveOwnerScope<object> | undefined;
+
+  constructor(fileId: string, cause: unknown, ownerScope?: ReceiveOwnerScope<object>) {
     super(cause instanceof Error ? cause.message : String(cause));
     this.name = 'ScopedFileDataError';
+    this.fileId = fileId;
+    this.ownerScope = ownerScope;
   }
 }
 
@@ -255,7 +266,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   const transferStatus = useRef<Map<string, TransferStatus>>(new Map());
   const activeOutgoingTransfers = useRef<Set<string>>(new Set());
   const outgoingGenerations = useRef(new TransferGenerationRegistry());
-  const pendingControlMessages = useRef<Map<string, any>>(new Map());
+  const pendingControlMessages = useRef<Map<string, WebRTCMessage>>(new Map());
   const controlRetryTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const controlRetryAttempts = useRef<Map<string, number>>(new Map());
 
@@ -390,7 +401,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     controlRetryTimers.current.set(key, timer);
   }, [clearControlRetry]);
 
-  const sendControlMessageWithRetry = useCallback((key: string, message: any): boolean => {
+  const sendControlMessageWithRetry = useCallback((key: string, message: WebRTCMessage): boolean => {
     pendingControlMessages.current.set(key, message);
     controlRetryAttempts.current.set(key, 0);
     const conn = connectionRef.current;
@@ -410,6 +421,38 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     scheduleControlRetry(key);
     return false;
   }, [clearControlRetry, scheduleControlRetry]);
+
+  const scheduleCompletionAckRetry = useCallback((fileId: string, generation: string): void => {
+    const retry = (attempt: number) => {
+      const key = `completion-ack:${fileId}:${generation}`;
+      if (controlRetryTimers.current.has(key)) return;
+      const timer = setTimeout(async () => {
+        controlRetryTimers.current.delete(key);
+        const receipt = completedReceipts.current.get(fileId);
+        if (!receipt || receipt.ack.generation !== generation) return;
+        if (connectionRef.current.transportEpoch !== receipt.transportEpoch) return;
+        const sent = connectionRef.current.sendMessage(
+          { type: 'file-complete-ack', payload: receipt.ack },
+          CHANNEL_NAME,
+          receipt.transportEpoch,
+        );
+        if (sent) {
+          try {
+            await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(
+              fileId,
+              checkpointFromReceiveState(receipt.state, false),
+            )));
+          } catch (error) {
+            updateState({ error: `完成确认已发送，但清理持久化记录失败: ${String(error)}` });
+          }
+          return;
+        }
+        if (attempt + 1 < CONTROL_MAX_RETRY) retry(attempt + 1);
+      }, CONTROL_RETRY_DELAY_MS);
+      controlRetryTimers.current.set(key, timer);
+    };
+    retry(0);
+  }, [updateState]);
 
   const sendReceiveFailure = useCallback((
     fileId: string,
@@ -507,11 +550,19 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           CHANNEL_NAME,
           connectionRef.current.transportEpoch,
         );
-        if (!ackSent) throw new Error('无法重发文件完成确认');
-        await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(
-          fileId,
-          checkpointFromReceiveState(completed.state, false),
-        )));
+        if (!ackSent) {
+          scheduleCompletionAckRetry(fileId, completed.ack.generation);
+          updateState({ error: '文件已落盘，正在重试完成确认' });
+          return;
+        }
+        try {
+          await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(
+            fileId,
+            checkpointFromReceiveState(completed.state, false),
+          )));
+        } catch (error) {
+          updateState({ error: `完成确认已发送，但清理持久化记录失败: ${String(error)}` });
+        }
       } catch (error) {
         sendReceiveFailure(
           fileId,
@@ -529,105 +580,134 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       sendReceiveFailure(fileId, '未找到对应的接收任务', undefined, undefined, requestedGeneration);
       return;
     }
+    const ownerScope = captureReceiveOwner(
+      fileId,
+      fileInfo,
+      fileInfo.transportEpoch,
+      fileInfo.protocolState.generation,
+    );
+    const isCurrentOwner = () => isCurrentReceiveOwner(
+      receivingFiles.current.get(fileId),
+      connectionRef.current.transportEpoch,
+      ownerScope,
+      receivingFiles.current.get(fileId)?.protocolState.generation,
+    );
+    const assertCurrentOwner = () => {
+      if (!isCurrentOwner()) throw new Error('旧传输代次的完成操作已失效');
+    };
 
     try {
-      if (connectionRef.current.transportEpoch !== fileInfo.transportEpoch) {
-        throw new Error('传输通道已切换，请从接收端已确认的断点恢复');
-      }
-      const completedState = validateReceiveCompletion(fileInfo.protocolState, completionPayload);
-      await fileInfo.writeChain;
-      if (fileInfo.writeError) throw fileInfo.writeError;
+      const completionOperation = fileInfo.writeChain.then(async () => {
+        assertCurrentOwner();
+        if (fileInfo.writeError) throw fileInfo.writeError;
+        const completedState = validateReceiveCompletion(fileInfo.protocolState, completionPayload);
 
-      let resultFile: File;
-      let streamed = false;
-      if (fileInfo.streamWriter) {
-        const finalWriter = fileInfo.streamWriter;
-        await finalWriter.truncate(fileInfo.metadata.size);
-        await finalWriter.close();
-        fileInfo.streamWriter = undefined;
-        fileInfo.committedChunks = fileInfo.metadata.totalChunks;
-        fileInfo.durableCheckpoint = checkpointFromReceiveState(completedState, true);
-        await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(fileId, fileInfo.durableCheckpoint)));
-        resultFile = new File([], fileInfo.metadata.name, { type: fileInfo.metadata.type });
-        streamed = true;
-      } else {
-        const blob = new Blob(fileInfo.chunks, { type: fileInfo.metadata.type });
-        if (blob.size !== fileInfo.metadata.size) {
-          throw new Error(`内存文件字节数不匹配: ${blob.size}/${fileInfo.metadata.size}`);
+        let resultFile: File;
+        let streamed = false;
+        if (fileInfo.streamWriter) {
+          const finalWriter = fileInfo.streamWriter;
+          await finalWriter.truncate(fileInfo.metadata.size);
+          assertCurrentOwner();
+          await finalWriter.close();
+          fileInfo.streamWriter = undefined;
+          assertCurrentOwner();
+          const durableCheckpoint = checkpointFromReceiveState(completedState, true);
+          await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(fileId, durableCheckpoint)));
+          assertCurrentOwner();
+          fileInfo.committedChunks = fileInfo.metadata.totalChunks;
+          fileInfo.durableCheckpoint = durableCheckpoint;
+          resultFile = new File([], fileInfo.metadata.name, { type: fileInfo.metadata.type });
+          streamed = true;
+        } else {
+          const blob = new Blob(fileInfo.chunks, { type: fileInfo.metadata.type });
+          if (blob.size !== fileInfo.metadata.size) {
+            throw new Error(`内存文件字节数不匹配: ${blob.size}/${fileInfo.metadata.size}`);
+          }
+          resultFile = new File([blob], fileInfo.metadata.name, { type: fileInfo.metadata.type });
         }
-        resultFile = new File([blob], fileInfo.metadata.name, { type: fileInfo.metadata.type });
-      }
 
-      fileInfo.protocolState = completedState;
-      const ack: FileCompleteAckPayload = {
-        fileId,
-        generation: completedState.generation,
-        success: true,
-        committedChunks: completedState.committedChunks,
-        committedBytes: completedState.committedBytes,
-        integrityHash: completedState.integrityHash,
-      };
-      completedReceipts.current.set(fileId, {
-        ack,
-        transportEpoch: fileInfo.transportEpoch,
-        state: completedState,
-      });
-      const ackSent = connectionRef.current.sendMessage(
-        { type: 'file-complete-ack', payload: ack },
-        CHANNEL_NAME,
-        fileInfo.transportEpoch,
-      );
-      if (!ackSent) {
-        updateState({ error: '文件已落盘，但完成确认发送失败；将在恢复时重试' });
-      } else {
-        await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(
+        assertCurrentOwner();
+        fileInfo.protocolState = completedState;
+        const ack: FileCompleteAckPayload = {
           fileId,
-          checkpointFromReceiveState(completedState, false),
-        )));
-      }
-
-      console.log('文件接收完成:', fileInfo.metadata.name, streamed ? '(流式写入磁盘)' : '(内存模式)');
-      const room = connectionRef.current.currentRoom;
-      if (room) {
-        reportAudit({
-          room_code: room.code,
-          role: room.role,
-          feature_type: 'file_transfer',
-          file_name: fileInfo.metadata.name,
-          file_size: fileInfo.metadata.size,
-          file_type: fileInfo.metadata.type,
-          action: 'file_receive',
+          generation: completedState.generation,
+          success: true,
+          committedChunks: completedState.committedChunks,
+          committedBytes: completedState.committedBytes,
+          integrityHash: completedState.integrityHash,
+        };
+        completedReceipts.current.set(fileId, {
+          ack,
+          transportEpoch: ownerScope.transportEpoch,
+          state: completedState,
         });
-      }
-      setState(prev => ({
-        ...prev,
-        receivedFiles: [...prev.receivedFiles, { id: fileId, file: resultFile }],
-        isTransferring: false,
-        progress: 100,
-      }));
-      fileReceivedCallbacks.current.forEach(cb => cb({ id: fileId, file: resultFile, streamed }));
-      receivingFiles.current.delete(fileId);
-      receiveProgress.current.delete(fileId);
-      if (activeReceiveFile.current === fileId) activeReceiveFile.current = null;
-      if (activeMemoryReceiveFile.current === fileId) activeMemoryReceiveFile.current = null;
+        const ackSent = connectionRef.current.sendMessage(
+          { type: 'file-complete-ack', payload: ack },
+          CHANNEL_NAME,
+          ownerScope.transportEpoch,
+        );
+        if (!ackSent) {
+          updateState({ error: '文件已落盘，但完成确认发送失败；将在恢复时重试' });
+          scheduleCompletionAckRetry(fileId, ack.generation);
+        } else {
+          try {
+            await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(
+              fileId,
+              checkpointFromReceiveState(completedState, false),
+            )));
+          } catch (error) {
+            updateState({ error: `完成确认已发送，但清理持久化记录失败: ${String(error)}` });
+          }
+        }
+
+        console.log('文件接收完成:', fileInfo.metadata.name, streamed ? '(流式写入磁盘)' : '(内存模式)');
+        const room = connectionRef.current.currentRoom;
+        if (room) {
+          reportAudit({
+            room_code: room.code,
+            role: room.role,
+            feature_type: 'file_transfer',
+            file_name: fileInfo.metadata.name,
+            file_size: fileInfo.metadata.size,
+            file_type: fileInfo.metadata.type,
+            action: 'file_receive',
+          });
+        }
+        setState(prev => ({
+          ...prev,
+          receivedFiles: [...prev.receivedFiles, { id: fileId, file: resultFile }],
+          isTransferring: false,
+          progress: 100,
+        }));
+        fileReceivedCallbacks.current.forEach(cb => cb({ id: fileId, file: resultFile, streamed }));
+        if (receivingFiles.current.get(fileId) === fileInfo) {
+          receivingFiles.current.delete(fileId);
+          receiveProgress.current.delete(fileId);
+          if (activeReceiveFile.current === fileId) activeReceiveFile.current = null;
+          if (activeMemoryReceiveFile.current === fileId) activeMemoryReceiveFile.current = null;
+        }
+      });
+      fileInfo.writeChain = completionOperation;
+      await completionOperation;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       console.error('文件接收失败:', fileInfo.metadata.name, error);
+      if (!isCurrentOwner()) return;
       fileInfo.completionPending = false;
       sendReceiveFailure(
         fileId,
         reason,
         fileInfo.protocolState,
-        fileInfo.transportEpoch,
+        ownerScope.transportEpoch,
         requestedGeneration,
       );
-      await disposeReceiveFile(fileId, fileInfo.protocolState.generation, error).catch(() => undefined);
+      await disposeReceiveFile(fileId, ownerScope.generation, error).catch(() => undefined);
       updateState({ isTransferring: false, error: `文件接收失败: ${reason}` });
     }
-  }, [disposeReceiveFile, sendReceiveFailure, updateState]);
+  }, [disposeReceiveFile, scheduleCompletionAckRetry, sendReceiveFailure, updateState]);
 
   // 消息处理器
-  const handleMessage = useCallback(async (message: any) => {
+  const handleMessage = useCallback(async (message: WebRTCMessage) => {
     const msgType = message?.type;
     const isFileMessage = typeof msgType === 'string' && msgType.startsWith('file-');
     const isResumeMessage = typeof msgType === 'string' && msgType.startsWith('resume-');
@@ -663,6 +743,15 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
                 activeMemoryFileId: activeMemoryReceiveFile.current,
                 generation: message.payload.generation,
               });
+              if (pending) {
+                pendingStreamWriters.current.delete(metadata.id);
+                await pendingWriterOwnership.current.abort(
+                  metadata.id,
+                  pending.ownerGeneration,
+                  new Error('completion-only retry does not require a writable stream'),
+                ).catch(error => console.warn('[断点续传] 释放完成重试写入器失败:', error));
+                pending = undefined;
+              }
               completedReceipts.current.set(metadata.id, {
                 transportEpoch: connectionRef.current.transportEpoch,
                 state: retryState,
@@ -793,7 +882,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           const reason = error instanceof Error ? error.message : String(error);
           console.error('拒绝文件元数据:', reason);
           const generation = typeof message.payload?.generation === 'string' ? message.payload.generation : 'unknown';
-          if (fileId) await disposeReceiveFile(fileId, undefined, error).catch(() => undefined);
+          const active = fileId ? receivingFiles.current.get(fileId) : undefined;
+          if (active?.protocolState.generation === generation) {
+            await disposeReceiveFile(fileId, generation, error).catch(() => undefined);
+          }
           if (fileId) sendReceiveFailure(fileId, `文件元数据无效: ${reason}`, undefined, undefined, generation);
           if (fileId && pending) {
             if (metadata?.resume) {
@@ -996,111 +1088,161 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   }, [disposeReceiveFile, finalizeReceive, rejectOutgoingTransfer, restartPendingWriterAtZero, sendReceiveFailure, updateState]);
 
   const processIncomingData = useCallback(async (data: ArrayBuffer) => {
-    const frame = await decodeFileChunkFrame(data);
-    const { fileId, chunkIndex } = frame.header;
+    let frame;
     try {
-    const fileInfo = receivingFiles.current.get(fileId);
-    if (!fileInfo) throw new Error(`未找到文件 ${fileId} 的接收元数据`);
-    if (fileInfo.writeError) throw fileInfo.writeError;
-    if (connectionRef.current.transportEpoch !== fileInfo.transportEpoch) {
-      throw new Error('传输通道已切换，请从已确认断点恢复');
-    }
-
-    const nextProtocolState = await commitReceivedChunk(fileInfo.protocolState, frame);
-    const committedPayload = new Uint8Array(frame.payload.byteLength);
-    committedPayload.set(frame.payload);
-    const payloadBuffer = committedPayload.buffer;
-    if (fileInfo.streamWriter) {
-      const activeWriter = fileInfo.streamWriter;
-      await activeWriter.write({
-        type: 'write',
-        position: chunkIndex * CHUNK_SIZE,
-        data: payloadBuffer,
-      });
-      if (fileInfo.streamHandle && nextProtocolState.committedChunks % fileInfo.commitInterval === 0) {
-        await activeWriter.close();
-        fileInfo.streamWriter = await fileInfo.streamHandle.createWritable({ keepExistingData: true });
-        fileInfo.committedChunks = nextProtocolState.committedChunks;
-        fileInfo.durableCheckpoint = checkpointFromReceiveState(nextProtocolState, false);
-        await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(fileId, fileInfo.durableCheckpoint)));
-      } else if (!fileInfo.streamHandle) {
-        fileInfo.committedChunks = nextProtocolState.committedChunks;
-        fileInfo.durableCheckpoint = checkpointFromReceiveState(nextProtocolState, false);
-        await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(fileId, fileInfo.durableCheckpoint)));
-      }
-    } else {
-      fileInfo.chunks[chunkIndex] = payloadBuffer;
-      fileInfo.committedChunks = nextProtocolState.committedChunks;
-    }
-
-    fileInfo.protocolState = nextProtocolState;
-    fileInfo.nextChunkToEnqueue = nextProtocolState.committedChunks;
-    fileInfo.receivedChunks = nextProtocolState.committedChunks;
-    fileInfo.processedChunks = nextProtocolState.committedChunks;
-
-    if (
-      nextProtocolState.committedChunks % fileInfo.flowAckInterval === 0 ||
-      nextProtocolState.committedChunks === fileInfo.metadata.totalChunks
-    ) {
-      const ackSent = connectionRef.current.sendMessage({
-        type: 'file-flow-ack',
-        payload: {
-          fileId,
-          generation: fileInfo.protocolState.generation,
-          committedChunks: nextProtocolState.committedChunks,
-          committedBytes: nextProtocolState.committedBytes,
-          integrityHash: nextProtocolState.integrityHash,
-        },
-      }, CHANNEL_NAME, fileInfo.transportEpoch);
-      if (!ackSent) throw new Error('无法发送接收进度确认，传输通道可能已切换');
-    }
-
-    const progressInfo = receiveProgress.current.get(fileId);
-    if (!progressInfo) return;
-    const rawProgress = progressInfo.totalChunks > 0
-      ? (nextProtocolState.committedChunks / progressInfo.totalChunks) * 100
-      : 0;
-    progressInfo.progress = Math.min(99.9, rawProgress);
-    const now = Date.now();
-    progressInfo.speedWindowBytes += frame.payload.byteLength;
-    progressInfo.lastChunkTime = now;
-    const windowElapsed = now - progressInfo.speedWindowStart;
-    if (windowElapsed >= SPEED_WINDOW_MS && windowElapsed > 0) {
-      const speedBps = (progressInfo.speedWindowBytes / windowElapsed) * 1000;
-      const remainingBytes = Math.max(0, progressInfo.fileSize - nextProtocolState.committedBytes);
-      progressInfo.lastReportedSpeed = speedBps;
-      progressInfo.lastReportedEta = speedBps > 0 ? remainingBytes / speedBps : 0;
-      progressInfo.speedWindowBytes = 0;
-      progressInfo.speedWindowStart = now;
-    }
-    const reportSpeed = now - progressInfo.lastSpeedReportTime >= SPEED_REPORT_INTERVAL_MS;
-    const emitProgress = rawProgress >= 100
-      || now - progressInfo.lastProgressEmitTime >= PROGRESS_EMIT_INTERVAL_MS
-      || progressInfo.progress - progressInfo.lastProgressEmitProgress >= PROGRESS_EMIT_MIN_DELTA;
-    if (activeReceiveFile.current === fileId && emitProgress) {
-      updateState({ progress: progressInfo.progress });
-    }
-    if (emitProgress || reportSpeed) {
-      fileProgressCallbacks.current.forEach(cb => cb({
-        fileId,
-        fileName: progressInfo.fileName,
-        progress: progressInfo.progress,
-        speed: reportSpeed ? progressInfo.lastReportedSpeed : undefined,
-        eta: reportSpeed ? progressInfo.lastReportedEta : undefined,
-        receivedChunks: nextProtocolState.committedChunks,
-        totalChunks: progressInfo.totalChunks,
-      }));
-    }
-    if (reportSpeed) progressInfo.lastSpeedReportTime = now;
-    if (emitProgress) {
-      progressInfo.lastProgressEmitTime = now;
-      progressInfo.lastProgressEmitProgress = progressInfo.progress;
-    }
-    if (nextProtocolState.committedChunks % PROGRESS_LOG_INTERVAL === 0) {
-      console.log(`接收 ${progressInfo.fileName}: ${progressInfo.progress.toFixed(1)}%`);
-    }
+      frame = parseFileChunkFrame(data);
     } catch (error) {
-      throw new ScopedFileDataError(fileId, error);
+      const fileId = error instanceof FileChunkDecodeError ? error.fileId : undefined;
+      if (!fileId) throw error;
+      const owner = receivingFiles.current.get(fileId);
+      const ownerScope = owner
+        ? captureReceiveOwner(fileId, owner, owner.transportEpoch, owner.protocolState.generation)
+        : undefined;
+      throw new ScopedFileDataError(fileId, error, ownerScope);
+    }
+
+    const { fileId, chunkIndex } = frame.header;
+    const fileInfo = receivingFiles.current.get(fileId);
+    if (!fileInfo) throw new ScopedFileDataError(fileId, new Error(`未找到文件 ${fileId} 的接收元数据`));
+    const ownerScope = captureReceiveOwner(
+      fileId,
+      fileInfo,
+      fileInfo.transportEpoch,
+      fileInfo.protocolState.generation,
+    );
+    const assertCurrentOwner = () => {
+      const current = receivingFiles.current.get(fileId);
+      if (!isCurrentReceiveOwner(
+        current,
+        connectionRef.current.transportEpoch,
+        ownerScope,
+        current?.protocolState.generation,
+      )) {
+        throw new Error('旧传输代次的数据操作已失效');
+      }
+    };
+
+    const operation = fileInfo.writeChain.then(async () => {
+      assertCurrentOwner();
+      if (fileInfo.writeError) throw fileInfo.writeError;
+      const nextProtocolState = await commitReceivedChunk(fileInfo.protocolState, frame);
+      assertCurrentOwner();
+      const committedPayload = new Uint8Array(frame.payload.byteLength);
+      committedPayload.set(frame.payload);
+      const payloadBuffer = committedPayload.buffer;
+      if (fileInfo.streamWriter) {
+        const activeWriter = fileInfo.streamWriter;
+        await activeWriter.write({
+          type: 'write',
+          position: chunkIndex * CHUNK_SIZE,
+          data: payloadBuffer,
+        });
+        assertCurrentOwner();
+        if (fileInfo.streamHandle && nextProtocolState.committedChunks % fileInfo.commitInterval === 0) {
+          await activeWriter.close();
+          fileInfo.streamWriter = undefined;
+          assertCurrentOwner();
+          const replacementWriter = await fileInfo.streamHandle.createWritable({ keepExistingData: true });
+          if (!isCurrentReceiveOwner(
+            receivingFiles.current.get(fileId),
+            connectionRef.current.transportEpoch,
+            ownerScope,
+            receivingFiles.current.get(fileId)?.protocolState.generation,
+          )) {
+            await replacementWriter.abort(new Error('旧传输代次的数据操作已失效')).catch(() => undefined);
+            throw new Error('旧传输代次的数据操作已失效');
+          }
+          fileInfo.streamWriter = replacementWriter;
+          const durableCheckpoint = checkpointFromReceiveState(nextProtocolState, false);
+          await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(fileId, durableCheckpoint)));
+          assertCurrentOwner();
+          fileInfo.committedChunks = nextProtocolState.committedChunks;
+          fileInfo.durableCheckpoint = durableCheckpoint;
+        } else if (!fileInfo.streamHandle) {
+          const durableCheckpoint = checkpointFromReceiveState(nextProtocolState, false);
+          await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(fileId, durableCheckpoint)));
+          assertCurrentOwner();
+          fileInfo.committedChunks = nextProtocolState.committedChunks;
+          fileInfo.durableCheckpoint = durableCheckpoint;
+        }
+      } else {
+        fileInfo.chunks[chunkIndex] = payloadBuffer;
+        fileInfo.committedChunks = nextProtocolState.committedChunks;
+      }
+
+      assertCurrentOwner();
+      fileInfo.protocolState = nextProtocolState;
+      fileInfo.nextChunkToEnqueue = nextProtocolState.committedChunks;
+      fileInfo.receivedChunks = nextProtocolState.committedChunks;
+      fileInfo.processedChunks = nextProtocolState.committedChunks;
+
+      if (
+        nextProtocolState.committedChunks % fileInfo.flowAckInterval === 0 ||
+        nextProtocolState.committedChunks === fileInfo.metadata.totalChunks
+      ) {
+        const ackSent = connectionRef.current.sendMessage({
+          type: 'file-flow-ack',
+          payload: {
+            fileId,
+            generation: ownerScope.generation,
+            committedChunks: nextProtocolState.committedChunks,
+            committedBytes: nextProtocolState.committedBytes,
+            integrityHash: nextProtocolState.integrityHash,
+          },
+        }, CHANNEL_NAME, ownerScope.transportEpoch);
+        if (!ackSent) throw new Error('无法发送接收进度确认，传输通道可能已切换');
+      }
+
+      const progressInfo = receiveProgress.current.get(fileId);
+      if (!progressInfo) return;
+      const rawProgress = progressInfo.totalChunks > 0
+        ? (nextProtocolState.committedChunks / progressInfo.totalChunks) * 100
+        : 0;
+      progressInfo.progress = Math.min(99.9, rawProgress);
+      const now = Date.now();
+      progressInfo.speedWindowBytes += frame.payload.byteLength;
+      progressInfo.lastChunkTime = now;
+      const windowElapsed = now - progressInfo.speedWindowStart;
+      if (windowElapsed >= SPEED_WINDOW_MS && windowElapsed > 0) {
+        const speedBps = (progressInfo.speedWindowBytes / windowElapsed) * 1000;
+        const remainingBytes = Math.max(0, progressInfo.fileSize - nextProtocolState.committedBytes);
+        progressInfo.lastReportedSpeed = speedBps;
+        progressInfo.lastReportedEta = speedBps > 0 ? remainingBytes / speedBps : 0;
+        progressInfo.speedWindowBytes = 0;
+        progressInfo.speedWindowStart = now;
+      }
+      const reportSpeed = now - progressInfo.lastSpeedReportTime >= SPEED_REPORT_INTERVAL_MS;
+      const emitProgress = rawProgress >= 100
+        || now - progressInfo.lastProgressEmitTime >= PROGRESS_EMIT_INTERVAL_MS
+        || progressInfo.progress - progressInfo.lastProgressEmitProgress >= PROGRESS_EMIT_MIN_DELTA;
+      if (activeReceiveFile.current === fileId && emitProgress) {
+        updateState({ progress: progressInfo.progress });
+      }
+      if (emitProgress || reportSpeed) {
+        fileProgressCallbacks.current.forEach(cb => cb({
+          fileId,
+          fileName: progressInfo.fileName,
+          progress: progressInfo.progress,
+          speed: reportSpeed ? progressInfo.lastReportedSpeed : undefined,
+          eta: reportSpeed ? progressInfo.lastReportedEta : undefined,
+          receivedChunks: nextProtocolState.committedChunks,
+          totalChunks: progressInfo.totalChunks,
+        }));
+      }
+      if (reportSpeed) progressInfo.lastSpeedReportTime = now;
+      if (emitProgress) {
+        progressInfo.lastProgressEmitTime = now;
+        progressInfo.lastProgressEmitProgress = progressInfo.progress;
+      }
+      if (nextProtocolState.committedChunks % PROGRESS_LOG_INTERVAL === 0) {
+        console.log(`接收 ${progressInfo.fileName}: ${progressInfo.progress.toFixed(1)}%`);
+      }
+    });
+    fileInfo.writeChain = operation;
+    try {
+      await operation;
+    } catch (error) {
+      throw new ScopedFileDataError(fileId, error, ownerScope);
     }
   }, [updateState]);
 
@@ -1110,24 +1252,31 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     } catch (error) {
       const receiveError = error instanceof Error ? error : new Error(String(error));
       console.error('拒绝文件数据帧:', receiveError);
-      updateState({ error: `文件数据校验失败: ${receiveError.message}`, isTransferring: false });
       const scopedFileId = error instanceof ScopedFileDataError ? error.fileId : null;
-      if (scopedFileId) {
+      const ownerScope = error instanceof ScopedFileDataError ? error.ownerScope : undefined;
+      if (scopedFileId && ownerScope) {
         const fileInfo = receivingFiles.current.get(scopedFileId);
-        if (fileInfo) {
-          fileInfo.writeError = receiveError;
-          const errorSent = connectionRef.current.sendMessage({
-            type: 'file-error',
-            payload: {
-              fileId: scopedFileId,
-              generation: fileInfo.protocolState.generation,
-              error: receiveError.message,
-            },
-          }, CHANNEL_NAME, fileInfo.transportEpoch);
-          if (!errorSent) updateState({ error: `文件数据校验失败且无法通知发送方: ${receiveError.message}` });
-          await disposeReceiveFile(scopedFileId, fileInfo.protocolState.generation, receiveError).catch(() => undefined);
-        }
+        if (!fileInfo || !isCurrentReceiveOwner(
+          fileInfo,
+          connectionRef.current.transportEpoch,
+          ownerScope,
+          fileInfo.protocolState.generation,
+        )) return;
+        updateState({ error: `文件数据校验失败: ${receiveError.message}`, isTransferring: false });
+        fileInfo.writeError = receiveError;
+        const errorSent = connectionRef.current.sendMessage({
+          type: 'file-error',
+          payload: {
+            fileId: scopedFileId,
+            generation: ownerScope.generation,
+            error: receiveError.message,
+          },
+        }, CHANNEL_NAME, ownerScope.transportEpoch);
+        if (!errorSent) updateState({ error: `文件数据校验失败且无法通知发送方: ${receiveError.message}` });
+        await disposeReceiveFile(scopedFileId, ownerScope.generation, receiveError).catch(() => undefined);
+        return;
       }
+      updateState({ error: `文件数据校验失败: ${receiveError.message}`, isTransferring: false });
     }
   }, [disposeReceiveFile, processIncomingData, updateState]);
 

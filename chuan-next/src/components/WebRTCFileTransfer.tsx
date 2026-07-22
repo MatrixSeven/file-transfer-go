@@ -13,6 +13,7 @@ import { WebRTCFileReceive } from '@/components/webrtc/WebRTCFileReceive';
 import { WebRTCFolderSend } from '@/components/webrtc/WebRTCFolderSend';
 import { WebRTCFolderReceive } from '@/components/webrtc/WebRTCFolderReceive';
 import { generateShortUrl } from '@/lib/short-code';
+import { WriterRegistrationBatch } from '@/lib/transfer/writerOwnership';
 import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
 import PasswordDialog from '@/components/ui/password-dialog';
@@ -203,10 +204,12 @@ export const WebRTCFileTransfer: React.FC = () => {
   }, [pendingTransfers]);
 
   useEffect(() => {
+    const retryTimers = resumeRetryTimersRef.current;
+    const retryCounts = resumeRetryCountsRef.current;
     return () => {
-      resumeRetryTimersRef.current.forEach(timerId => window.clearTimeout(timerId));
-      resumeRetryTimersRef.current.clear();
-      resumeRetryCountsRef.current.clear();
+      retryTimers.forEach(timerId => window.clearTimeout(timerId));
+      retryTimers.clear();
+      retryCounts.clear();
     };
   }, []);
 
@@ -971,9 +974,9 @@ export const WebRTCFileTransfer: React.FC = () => {
           const handle = await window.showSaveFilePicker({
             suggestedName: fileInfo.name,
           });
-          const writable = await handle.createWritable();
           // 断点续传： 初始化传输记录
           const expected = await initTransfer(fileId, fileInfo.name, fileInfo.size, fileInfo.type, handle);
+          const writable = await handle.createWritable();
           await registerStreamWriter(fileId, writable, handle, expected);
           if (receiveType === 'folder') {
             enqueueFolderDownloads([fileId]);
@@ -1022,6 +1025,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     }
 
     if (typeof window !== 'undefined' && window.showDirectoryPicker) {
+      const registrations = new WriterRegistrationBatch();
       try {
         const rootHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
         const basePrefix = folderPath === '(根目录)' ? '' : `${folderPath}/`;
@@ -1033,15 +1037,21 @@ export const WebRTCFileTransfer: React.FC = () => {
           const filename = parts.pop() || relativePath;
           const dir = await ensureNestedDirectory(rootHandle, parts);
           const handle = await dir.getFileHandle(filename, { create: true });
-          const writable = await handle.createWritable();
           // 断点续传： 初始化传输记录
           const expected = await initTransfer(fileInfo.id, filename, fileInfo.size, fileInfo.type, handle);
+          const writable = await handle.createWritable();
           await registerStreamWriter(fileInfo.id, writable, handle, expected);
+          registrations.record(fileInfo.id);
         }
         enqueueFolderDownloads(targetFiles.map(file => file.id));
+        registrations.commit();
         showToast(`已发起 ${targetFiles.length} 个文件同步`, 'success');
         return;
       } catch (e: unknown) {
+        const rollbackErrors = await registrations.rollback(unregisterStreamWriter);
+        if (rollbackErrors.length > 0) {
+          console.warn('批量文件写入器回滚不完整:', rollbackErrors);
+        }
         if (e instanceof DOMException && e.name === 'AbortError') return;
       }
     }

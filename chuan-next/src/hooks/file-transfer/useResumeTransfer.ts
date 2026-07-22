@@ -169,6 +169,7 @@ export function useResumeTransfer({
       await transferStorage.updateCheckpoint(fileId, checkpoint, allowReset);
     } catch (error) {
       console.error('[useResumeTransfer] 更新进度失败:', error);
+      throw error;
     }
   }, []);
 
