@@ -9,6 +9,7 @@ import {
   normalizePersistedCheckpoint,
   type ResumeCheckpointV2,
 } from '@/lib/transfer/resumeCheckpoint';
+import { waitForTransaction } from '@/lib/transfer/idbTransaction';
 
 const DB_NAME = 'chuan-transfer-db';
 const DB_VERSION = 2;
@@ -36,6 +37,7 @@ export interface PersistedTransfer {
   committedBytes: number;
   integrityHash: string;
   awaitingCompletion: boolean;
+  completionGeneration: string | null;
   roomCode: string;
   fileHandle: FileSystemFileHandle; // FSA 文件句柄
   createdAt: number;
@@ -49,7 +51,12 @@ class TransferStorageImpl {
   private normalizeRecord(record: Record<string, unknown>): PersistedTransfer {
     const fileSize = typeof record.fileSize === 'number' ? record.fileSize : 0;
     const { checkpoint } = normalizePersistedCheckpoint(record, fileSize);
-    return { ...record, ...checkpoint } as unknown as PersistedTransfer;
+    const completionGeneration = checkpoint.awaitingCompletion
+      && typeof record.completionGeneration === 'string'
+      && /^[A-Za-z0-9_-]{1,128}$/.test(record.completionGeneration)
+      ? record.completionGeneration
+      : null;
+    return { ...record, ...checkpoint, completionGeneration } as unknown as PersistedTransfer;
   }
 
   private async getRawTransfer(id: string): Promise<Record<string, unknown> | null> {
@@ -97,7 +104,9 @@ class TransferStorageImpl {
   /**
    * 保存/更新传输记录
    */
-  async saveTransfer(transfer: Omit<PersistedTransfer, 'clientId' | 'createdAt' | 'updatedAt'>): Promise<void> {
+  async saveTransfer(transfer: Omit<PersistedTransfer, 'clientId' | 'createdAt' | 'updatedAt' | 'completionGeneration'> & {
+    completionGeneration?: string | null;
+  }): Promise<void> {
     const db = await this.getDB();
     const now = Date.now();
 
@@ -107,6 +116,7 @@ class TransferStorageImpl {
 
     const record: PersistedTransfer = {
       ...transfer,
+      completionGeneration: transfer.awaitingCompletion ? transfer.completionGeneration ?? null : null,
       clientId: getOrCreateClientId(),
       createdAt,
       updatedAt: now,
@@ -123,13 +133,20 @@ class TransferStorageImpl {
       };
 
       tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('save transfer transaction aborted'));
     });
   }
 
   /**
    * 更新传输进度
    */
-  async updateCheckpoint(id: string, checkpoint: ResumeCheckpointV2, allowReset: boolean = false): Promise<void> {
+  async updateCheckpoint(
+    id: string,
+    checkpoint: ResumeCheckpointV2,
+    allowReset: boolean = false,
+    completionGeneration?: string,
+  ): Promise<void> {
     const db = await this.getDB();
 
     return new Promise((resolve, reject) => {
@@ -149,6 +166,14 @@ class TransferStorageImpl {
           reject(new Error('invalid transfer checkpoint'));
           return;
         }
+        if (
+          checkpoint.awaitingCompletion
+          && (typeof completionGeneration !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(completionGeneration))
+        ) {
+          tx.abort();
+          reject(new Error('awaiting completion checkpoint requires a safe generation'));
+          return;
+        }
         if (checkpoint.committedChunks < record.committedChunks && !allowReset) return;
         if (
           !allowReset
@@ -163,6 +188,7 @@ class TransferStorageImpl {
         }
 
         Object.assign(record, checkpoint);
+        record.completionGeneration = checkpoint.awaitingCompletion ? completionGeneration! : null;
         record.updatedAt = Date.now();
 
         store.put(record);
@@ -175,6 +201,7 @@ class TransferStorageImpl {
 
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('checkpoint transaction aborted'));
     });
   }
 
@@ -208,26 +235,24 @@ class TransferStorageImpl {
     const db = await this.getDB();
     const clientId = getOrCreateClientId();
 
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const index = store.index('clientId_roomCode');
-      const request = index.getAll([clientId, roomCode]);
-
-      request.onsuccess = () => {
-        const records = (request.result || []).map((raw: Record<string, unknown>) => {
-          const normalized = this.normalizeRecord(raw);
-          if (!normalizePersistedCheckpoint(raw, normalized.fileSize).compatible) store.put(normalized);
-          return normalized;
-        });
-        // 记录只会在完成 ACK 成功发送后删除；零字节文件也必须保留并恢复完成握手。
-        resolve(records);
-      };
-      request.onerror = () => {
-        console.error('[TransferStorage] 获取待恢复传输失败:', request.error);
-        reject(request.error);
-      };
-    });
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const index = store.index('clientId_roomCode');
+    const request = index.getAll([clientId, roomCode]);
+    let records: PersistedTransfer[] = [];
+    const settled = waitForTransaction(tx, () => records);
+    request.onsuccess = () => {
+      records = (request.result || []).map((raw: Record<string, unknown>) => {
+        const normalized = this.normalizeRecord(raw);
+        if (!normalizePersistedCheckpoint(raw, normalized.fileSize).compatible) store.put(normalized);
+        return normalized;
+      });
+    };
+    request.onerror = () => {
+      console.error('[TransferStorage] 获取待恢复传输失败:', request.error);
+      tx.abort();
+    };
+    return settled;
   }
 
   /**
@@ -237,37 +262,50 @@ class TransferStorageImpl {
     const db = await this.getDB();
     const clientId = getOrCreateClientId();
 
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const index = store.index('clientId');
-      const request = index.getAll(clientId);
-
-      request.onsuccess = () => {
-        const records = (request.result || []).map((raw: Record<string, unknown>) => {
-          const normalized = this.normalizeRecord(raw);
-          if (!normalizePersistedCheckpoint(raw, normalized.fileSize).compatible) store.put(normalized);
-          return normalized;
-        });
-        resolve(records);
-      };
-      request.onerror = () => {
-        console.error('[TransferStorage] 获取所有待恢复传输失败:', request.error);
-        reject(request.error);
-      };
-    });
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const index = store.index('clientId');
+    const request = index.getAll(clientId);
+    let records: PersistedTransfer[] = [];
+    const settled = waitForTransaction(tx, () => records);
+    request.onsuccess = () => {
+      records = (request.result || []).map((raw: Record<string, unknown>) => {
+        const normalized = this.normalizeRecord(raw);
+        if (!normalizePersistedCheckpoint(raw, normalized.fileSize).compatible) store.put(normalized);
+        return normalized;
+      });
+    };
+    request.onerror = () => {
+      console.error('[TransferStorage] 获取所有待恢复传输失败:', request.error);
+      tx.abort();
+    };
+    return settled;
   }
 
   /**
    * 标记传输完成（删除记录）
    */
-  async completeTransfer(id: string): Promise<void> {
+  async completeTransfer(id: string, expectedGeneration?: string): Promise<void> {
     const db = await this.getDB();
 
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const request = store.delete(id);
+      const request = expectedGeneration === undefined ? store.delete(id) : store.get(id);
+
+      if (expectedGeneration !== undefined) {
+        request.onsuccess = () => {
+          const raw = request.result as Record<string, unknown> | undefined;
+          if (!raw) return;
+          const record = this.normalizeRecord(raw);
+          if (!record.awaitingCompletion || record.completionGeneration !== expectedGeneration) {
+            tx.abort();
+            reject(new Error('completion generation does not match durable checkpoint'));
+            return;
+          }
+          store.delete(id);
+        };
+      }
 
       request.onerror = () => {
         console.error('[TransferStorage] 删除传输记录失败:', request.error);
@@ -275,6 +313,8 @@ class TransferStorageImpl {
       };
 
       tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('complete transfer transaction aborted'));
     });
   }
 
@@ -307,6 +347,8 @@ class TransferStorageImpl {
       };
 
       tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('cleanup transaction aborted'));
     });
   }
 
@@ -345,6 +387,7 @@ class TransferStorageImpl {
 
       tx.oncomplete = () => resolve(removed);
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('stale cleanup transaction aborted'));
     });
   }
 

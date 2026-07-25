@@ -13,7 +13,8 @@ import { WebRTCFileReceive } from '@/components/webrtc/WebRTCFileReceive';
 import { WebRTCFolderSend } from '@/components/webrtc/WebRTCFolderSend';
 import { WebRTCFolderReceive } from '@/components/webrtc/WebRTCFolderReceive';
 import { generateShortUrl } from '@/lib/short-code';
-import { WriterRegistrationBatch } from '@/lib/transfer/writerOwnership';
+import { LazyFolderQueue } from '@/lib/transfer/lazyFolderQueue';
+import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
 import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
 import PasswordDialog from '@/components/ui/password-dialog';
@@ -32,6 +33,22 @@ const formatFileSize = (bytes: number): string => {
 const RESUME_RETRY_DELAY_MS = 1200;
 const MAX_RESUME_RETRY = 3;
 const DIRECTORY_API_UNSUPPORTED_MESSAGE = '当前浏览器不支持目录访问 API，请使用最新版 Chrome/Edge';
+
+interface FolderDownloadDescriptor {
+  id: string;
+  fileInfo: FileInfo;
+  rootHandle: FileSystemDirectoryHandle;
+  relativePath: string;
+}
+
+async function ensureNestedDirectory(root: FileSystemDirectoryHandle, segments: string[]) {
+  let current = root;
+  for (const segment of segments) {
+    if (!segment || segment === '(根目录)') continue;
+    current = await current.getDirectoryHandle(segment, { create: true });
+  }
+  return current;
+}
 
 export const WebRTCFileTransfer: React.FC = () => {
   const { showToast } = useToast();
@@ -97,9 +114,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     if (typeof window === 'undefined') return false;
     return typeof window.showDirectoryPicker === 'function';
   }, []);
-  const folderDownloadQueueRef = useRef<string[]>([]);
-  const folderQueuedSetRef = useRef<Set<string>>(new Set());
-  const activeFolderDownloadRef = useRef<string | null>(null);
+  const folderDownloadQueueRef = useRef(new LazyFolderQueue<FolderDownloadDescriptor>());
   const pendingTransfersRef = useRef<PendingTransferInfo[]>([]);
   const resumeRetryTimersRef = useRef<Map<string, number>>(new Map());
   const resumeRetryCountsRef = useRef<Map<string, number>>(new Map());
@@ -141,6 +156,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     onResumeAccept,
     onResumeReject,
     onProgressUpdate,
+    onCompletionConfirmed,
   } = useFileTransferBusiness(stableConnection);
 
   // 使用自定义 hooks
@@ -491,9 +507,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     setReceiveType('unknown');
     setFolderFileProgress(new Map());
     folderFileMapRef.current = new Map();
-    folderDownloadQueueRef.current = [];
-    folderQueuedSetRef.current.clear();
-    activeFolderDownloadRef.current = null;
+    folderDownloadQueueRef.current.clear();
   }, [setSelectedFiles, setFileList, setDownloadedFiles]);
 
   const leaveCurrentRoom = useCallback(() => {
@@ -570,39 +584,63 @@ export const WebRTCFileTransfer: React.FC = () => {
     }
   }, [mode, isConnected, error, fileList, receivedFolderPayload.files, connection.transportMode, currentTransferFile, requestFileFromHook, showToast, setFileList]);
 
-  const startNextFolderDownload = useCallback(() => {
+  const startNextFolderDownload = useCallback(async () => {
     if (mode !== 'receive') return;
-    if (activeFolderDownloadRef.current) return;
-
-    while (folderDownloadQueueRef.current.length > 0) {
-      const nextFileId = folderDownloadQueueRef.current.shift();
-      if (!nextFileId) break;
-      folderQueuedSetRef.current.delete(nextFileId);
-      activeFolderDownloadRef.current = nextFileId;
-
-      const started = requestFile(nextFileId);
-      if (started) {
+    while (!folderDownloadQueueRef.current.active) {
+      const descriptor = folderDownloadQueueRef.current.takeNext();
+      if (!descriptor) return;
+      const { fileInfo, rootHandle, relativePath } = descriptor;
+      const assertDescriptorActive = () => {
+        if (folderDownloadQueueRef.current.active !== descriptor) {
+          throw new Error('目录下载任务已取消');
+        }
+      };
+      let expected: Awaited<ReturnType<typeof initTransfer>> | undefined;
+      let destinationHandle: FileSystemFileHandle | undefined;
+      try {
+        await runWriterTransaction({
+          persist: async () => {
+            assertDescriptorActive();
+            const parts = relativePath.split('/');
+            const filename = parts.pop() || relativePath;
+            const directory = await ensureNestedDirectory(rootHandle, parts);
+            destinationHandle = await directory.getFileHandle(filename, { create: true });
+            assertDescriptorActive();
+            expected = await initTransfer(fileInfo.id, filename, fileInfo.size, fileInfo.type, destinationHandle);
+          },
+          createWriter: async () => {
+            assertDescriptorActive();
+            if (!destinationHandle) throw new Error('目录文件句柄未初始化');
+            return destinationHandle.createWritable({ keepExistingData: true });
+          },
+          prepareWriter: async writer => {
+            assertDescriptorActive();
+            await writer.truncate(0);
+            await writer.seek(0);
+          },
+          registerWriter: async writer => {
+            assertDescriptorActive();
+            if (!expected || !destinationHandle) throw new Error('目录文件传输记录未初始化');
+            return registerStreamWriter(fileInfo.id, writer, destinationHandle, expected);
+          },
+          sendRequest: () => {
+            assertDescriptorActive();
+            return requestFile(fileInfo.id);
+          },
+          unregisterWriter: ownerGeneration => unregisterStreamWriter(fileInfo.id, ownerGeneration),
+          rollbackPersistence: () => completeTransfer(fileInfo.id),
+        });
+        return;
+      } catch (folderError) {
+        console.error('目录文件初始化失败:', fileInfo.name, folderError);
+        if (folderDownloadQueueRef.current.fail(fileInfo.id)) {
+          updateFileStatus(fileInfo.id, 'ready', 0);
+          showToast(`目录文件初始化失败: ${fileInfo.name}`, 'error');
+        }
         return;
       }
-
-      void unregisterStreamWriter(nextFileId);
-      activeFolderDownloadRef.current = null;
     }
-  }, [mode, requestFile, unregisterStreamWriter]);
-
-  const enqueueFolderDownloads = useCallback((fileIds: string[]) => {
-    const validIds = fileIds.filter(Boolean);
-    if (validIds.length === 0) return;
-
-    validIds.forEach(fileId => {
-      if (fileId === activeFolderDownloadRef.current) return;
-      if (folderQueuedSetRef.current.has(fileId)) return;
-      folderDownloadQueueRef.current.push(fileId);
-      folderQueuedSetRef.current.add(fileId);
-    });
-
-    startNextFolderDownload();
-  }, [startNextFolderDownload]);
+  }, [completeTransfer, initTransfer, mode, registerStreamWriter, requestFile, showToast, unregisterStreamWriter, updateFileStatus]);
 
   // === 注册所有数据通道回调 ===
   useEffect(() => {
@@ -650,9 +688,8 @@ export const WebRTCFileTransfer: React.FC = () => {
         }
         updateFileStatus(fileData.id, 'completed', 100);
         // 完成记录保留到完成 ACK 至少成功重试一次，以支持断线后的 completion-only 恢复。
-        if (activeFolderDownloadRef.current === fileData.id) {
-          activeFolderDownloadRef.current = null;
-          startNextFolderDownload();
+        if (folderDownloadQueueRef.current.complete(fileData.id)) {
+          void startNextFolderDownload();
         }
       }),
       onFileProgress((progressInfo) => {
@@ -700,12 +737,13 @@ export const WebRTCFileTransfer: React.FC = () => {
           setCurrentTransferFile(null);
         }
       }),
-      onProgressUpdate(async (fileId, checkpoint, allowReset) => {
+      onProgressUpdate(async (fileId, checkpoint, allowReset, generation) => {
         if (mode !== 'receive') return;
-        await updateProgress(fileId, checkpoint, allowReset);
-        if (!checkpoint.awaitingCompletion && checkpoint.committedChunks === checkpoint.totalChunks) {
-          await completeTransfer(fileId);
-        }
+        await updateProgress(fileId, checkpoint, allowReset, generation);
+      }),
+      onCompletionConfirmed(async (fileId, generation) => {
+        if (mode !== 'receive') return;
+        await completeTransfer(fileId, generation);
       }),
       onFileRequested((fileId: string, fileName: string) => {
         if (mode !== 'send') return;
@@ -795,7 +833,9 @@ export const WebRTCFileTransfer: React.FC = () => {
           showToast(`无法恢复传输: ${payload.reason}`, 'error');
           clearResumeRetry(payload.fileId);
           // 仅在不可恢复错误下清理记录（例如文件失效、索引非法）
-          completeTransfer(payload.fileId);
+          void completeTransfer(payload.fileId).catch(cleanupError => {
+            console.error('清理不可恢复记录失败:', cleanupError);
+          });
         } else {
           showToast(`恢复暂不可用，自动重试中: ${payload.reason}`, 'info');
           scheduleResumeRetry(payload.fileId);
@@ -803,7 +843,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       })
     ];
     return () => cleanups.forEach(cleanup => cleanup());
-  }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onProgressUpdate, onFileRequested, onTransferKind, onFolderListRequested,
+  }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onProgressUpdate, onCompletionConfirmed, onFileRequested, onTransferKind, onFolderListRequested,
       mode, receiveType, sendMode, sendFile, showToast, updateFileStatus, updateFileProgress, updateProgress,
       folderPayload, sendFolderList, requestFolderList, error, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported, trackSentFile, getSelectedFileById,
       connection, onResumeAccept, onResumeReject, onResumeRequest, setDownloadedFiles, setFileList]);
@@ -842,9 +882,7 @@ export const WebRTCFileTransfer: React.FC = () => {
         showToast('与服务器的连接已断开，请重新连接', "error");
       }
       setCurrentTransferFile(null);
-      folderDownloadQueueRef.current = [];
-      folderQueuedSetRef.current.clear();
-      activeFolderDownloadRef.current = null;
+      folderDownloadQueueRef.current.clear();
       setFileList(prev => {
         const hasDownloading = prev.some(item => item.status === 'downloading');
         return hasDownloading
@@ -974,15 +1012,24 @@ export const WebRTCFileTransfer: React.FC = () => {
           const handle = await window.showSaveFilePicker({
             suggestedName: fileInfo.name,
           });
-          // 断点续传： 初始化传输记录
-          const expected = await initTransfer(fileId, fileInfo.name, fileInfo.size, fileInfo.type, handle);
-          const writable = await handle.createWritable();
-          await registerStreamWriter(fileId, writable, handle, expected);
-          if (receiveType === 'folder') {
-            enqueueFolderDownloads([fileId]);
-          } else {
-            if (!requestFile(fileId)) await unregisterStreamWriter(fileId);
-          }
+          let expected: Awaited<ReturnType<typeof initTransfer>> | undefined;
+          await runWriterTransaction({
+            persist: async () => {
+              expected = await initTransfer(fileId, fileInfo.name, fileInfo.size, fileInfo.type, handle);
+            },
+            createWriter: () => handle.createWritable({ keepExistingData: true }),
+            prepareWriter: async writer => {
+              await writer.truncate(0);
+              await writer.seek(0);
+            },
+            registerWriter: writer => {
+              if (!expected) throw new Error('文件传输记录未初始化');
+              return registerStreamWriter(fileId, writer, handle, expected);
+            },
+            sendRequest: () => requestFile(fileId),
+            unregisterWriter: ownerGeneration => unregisterStreamWriter(fileId, ownerGeneration),
+            rollbackPersistence: () => completeTransfer(fileId),
+          });
           return;
         } catch (e: unknown) {
           // 用户取消文件保存对话框
@@ -994,20 +1041,11 @@ export const WebRTCFileTransfer: React.FC = () => {
 
     // 回退：内存模式（Firefox/Safari）
     if (receiveType === 'folder') {
-      enqueueFolderDownloads([fileId]);
+      requestFile(fileId);
       return;
     }
 
     requestFile(fileId);
-  };
-
-  const ensureNestedDirectory = async (root: FileSystemDirectoryHandle, segments: string[]) => {
-    let current = root;
-    for (const seg of segments) {
-      if (!seg || seg === '(根目录)') continue;
-      current = await current.getDirectoryHandle(seg, { create: true });
-    }
-    return current;
   };
 
   const handleSyncFolderAll = async (folderPath: string) => {
@@ -1025,38 +1063,26 @@ export const WebRTCFileTransfer: React.FC = () => {
     }
 
     if (typeof window !== 'undefined' && window.showDirectoryPicker) {
-      const registrations = new WriterRegistrationBatch();
       try {
         const rootHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
         const basePrefix = folderPath === '(根目录)' ? '' : `${folderPath}/`;
-        for (const fileInfo of targetFiles) {
+        const descriptors = targetFiles.map(fileInfo => {
           const relativePath = basePrefix && fileInfo.name.startsWith(basePrefix)
             ? fileInfo.name.slice(basePrefix.length)
             : fileInfo.name;
-          const parts = relativePath.split('/');
-          const filename = parts.pop() || relativePath;
-          const dir = await ensureNestedDirectory(rootHandle, parts);
-          const handle = await dir.getFileHandle(filename, { create: true });
-          // 断点续传： 初始化传输记录
-          const expected = await initTransfer(fileInfo.id, filename, fileInfo.size, fileInfo.type, handle);
-          const writable = await handle.createWritable();
-          await registerStreamWriter(fileInfo.id, writable, handle, expected);
-          registrations.record(fileInfo.id);
-        }
-        enqueueFolderDownloads(targetFiles.map(file => file.id));
-        registrations.commit();
+          return { id: fileInfo.id, fileInfo, rootHandle, relativePath };
+        });
+        folderDownloadQueueRef.current.enqueue(descriptors);
+        void startNextFolderDownload();
         showToast(`已发起 ${targetFiles.length} 个文件同步`, 'success');
         return;
       } catch (e: unknown) {
-        const rollbackErrors = await registrations.rollback(unregisterStreamWriter);
-        if (rollbackErrors.length > 0) {
-          console.warn('批量文件写入器回滚不完整:', rollbackErrors);
-        }
         if (e instanceof DOMException && e.name === 'AbortError') return;
+        console.error('目录选择失败:', e);
+        showToast('目录同步初始化失败，请重试', 'error');
+        return;
       }
     }
-
-    enqueueFolderDownloads(targetFiles.map(file => file.id));
   };
 
   const pickupLink = pickupCode ? generateShortUrl(typeof window !== 'undefined' ? window.location.origin : '', { type: 'webrtc', mode: 'receive', code: pickupCode }) : '';
