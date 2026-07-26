@@ -4,9 +4,10 @@
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { transferStorage } from '@/services/transfer/TransferStorage';
-import { StreamFileWriter } from '@/services/transfer/StreamFileWriter';
 import { createEmptyCheckpoint, type PersistedResumeIdentity, type ResumeCheckpointV2 } from '@/lib/transfer/resumeCheckpoint';
 import { FILE_CHUNK_SIZE, advanceIntegrityHash, sha256Hex } from '@/lib/transfer/protocolV2';
+import { resolveSafeResumeCheckpoint } from '@/lib/transfer/resumeRecovery';
+import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
 
 export interface PendingTransferInfo {
   id: string;
@@ -28,8 +29,8 @@ interface UseResumeTransferProps {
     writer: FileSystemWritableFileStream,
     handle: FileSystemFileHandle,
     expected: PersistedResumeIdentity,
-  ) => Promise<void>;
-  unregisterStreamWriter: (fileId: string) => Promise<void>;
+  ) => Promise<string>;
+  unregisterStreamWriter: (fileId: string, ownerGeneration?: string) => Promise<void>;
 }
 
 const STALE_CLEANUP_MIN_AGE_MS = 30 * 60 * 1000;
@@ -60,8 +61,6 @@ export function useResumeTransfer({
   const [showResumeDialog, setShowResumeDialog] = useState(false);
   const [resumingTransfer, setResumingTransfer] = useState<PendingTransferInfo | null>(null);
 
-  // 当前活跃的写入器
-  const activeWriterRef = useRef<StreamFileWriter | null>(null);
   const showResumeDialogRef = useRef(false);
   const resumingTransferRef = useRef<PendingTransferInfo | null>(null);
   const suppressedPendingIdsRef = useRef<Set<string>>(new Set());
@@ -164,9 +163,14 @@ export function useResumeTransfer({
   }, [roomCode]);
 
   // 更新传输进度（每收到一个块调用）
-  const updateProgress = useCallback(async (fileId: string, checkpoint: ResumeCheckpointV2, allowReset: boolean = false) => {
+  const updateProgress = useCallback(async (
+    fileId: string,
+    checkpoint: ResumeCheckpointV2,
+    allowReset: boolean = false,
+    generation?: string,
+  ) => {
     try {
-      await transferStorage.updateCheckpoint(fileId, checkpoint, allowReset);
+      await transferStorage.updateCheckpoint(fileId, checkpoint, allowReset, generation);
     } catch (error) {
       console.error('[useResumeTransfer] 更新进度失败:', error);
       throw error;
@@ -174,14 +178,15 @@ export function useResumeTransfer({
   }, []);
 
   // 标记传输完成
-  const completeTransfer = useCallback(async (fileId: string) => {
+  const completeTransfer = useCallback(async (fileId: string, generation?: string) => {
     try {
-      await transferStorage.completeTransfer(fileId);
+      await transferStorage.completeTransfer(fileId, generation);
       suppressedPendingIdsRef.current.delete(fileId);
       setPendingTransfers(prev => prev.filter(t => t.id !== fileId));
       console.log(`[useResumeTransfer] 传输完成，已清理记录: ${fileId}`);
     } catch (error) {
       console.error('[useResumeTransfer] 标记完成失败:', error);
+      throw error;
     }
   }, []);
 
@@ -214,7 +219,6 @@ export function useResumeTransfer({
       }
     };
 
-    let writerRegistered = false;
     try {
       // 获取完整记录
       const record = await transferStorage.getTransfer(info.id);
@@ -237,64 +241,14 @@ export function useResumeTransfer({
         return false;
       }
 
-      // 关键：断点续传必须以“磁盘已提交大小”为准，而不是仅依赖内存中的 receivedChunks 记录。
-      // FileSystemWritableFileStream 在 close 前可能尚未把数据提交到最终文件。
-      let safeCheckpoint: ResumeCheckpointV2 = {
-        protocolVersion: record.protocolVersion,
-        chunkSize: record.chunkSize,
-        totalChunks: record.totalChunks,
-        committedChunks: record.committedChunks,
-        committedBytes: record.committedBytes,
-        integrityHash: record.integrityHash,
-        awaitingCompletion: record.awaitingCompletion,
-      };
-      try {
-        const committedFile = await record.fileHandle.getFile();
-        const committedBytes = committedFile.size;
-        const diskIntegrity = committedBytes >= record.committedBytes
-          ? await calculateFileIntegrity(committedFile.slice(0, record.committedBytes), record.committedChunks)
-          : '';
-        if (committedBytes < record.committedBytes || diskIntegrity !== record.integrityHash) {
-          safeCheckpoint = createEmptyCheckpoint(record.fileSize);
-          console.warn('[useResumeTransfer] 磁盘数据与已验证断点不一致，安全重启:', {
-            fileId: record.fileId,
-            recordedBytes: record.committedBytes,
-            committedBytes,
-          });
-          await transferStorage.saveTransfer({
-            id: record.id,
-            fileId: record.fileId,
-            fileName: record.fileName,
-            fileSize: record.fileSize,
-            fileType: record.fileType,
-            ...safeCheckpoint,
-            roomCode: record.roomCode,
-            fileHandle: record.fileHandle,
-          });
-        }
-      } catch (error) {
-        console.warn('[useResumeTransfer] 无法读取磁盘大小，使用最近一次完整落盘断点:', error);
-      }
-
-      // 验证文件句柄权限并创建恢复写入器
-      const writer = new StreamFileWriter();
-      const success = await writer.resume(record.fileHandle, safeCheckpoint.committedBytes);
-
-      if (!success) {
-        console.error('[useResumeTransfer] 恢复写入器失败');
-        rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
-        return false;
-      }
-
-      activeWriterRef.current = writer;
-      const writable = writer.getWritable();
-
-      if (!writable) {
-        console.error('[useResumeTransfer] 获取写入流失败');
-        await writer.abort(new Error('无法取得写入流'));
-        activeWriterRef.current = null;
-        rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
-        return false;
+      // 任何磁盘读取、大小或完整性校验失败都必须先持久化为零断点，绝不沿用非零记录。
+      const { checkpoint: safeCheckpoint, reset } = await resolveSafeResumeCheckpoint(record, {
+        readCommittedFile: () => record.fileHandle.getFile(),
+        calculateIntegrity: calculateFileIntegrity,
+        persistReset: checkpoint => transferStorage.updateCheckpoint(record.id, checkpoint, true),
+      });
+      if (reset) {
+        console.warn('[useResumeTransfer] 磁盘断点无法验证，已持久化为零并安全重启:', record.fileId);
       }
 
       // 注册写入器到业务层
@@ -305,32 +259,27 @@ export function useResumeTransfer({
         fileType: record.fileType,
         ...safeCheckpoint,
       };
-      await registerStreamWriter(info.fileId, writable, record.fileHandle, expected);
-      writerRegistered = true;
-      activeWriterRef.current = null;
-
-      // 发送恢复请求
-      let requestSent = false;
-      for (let attempt = 0; attempt < RESUME_REQUEST_RETRY_TIMES; attempt++) {
-        requestSent = onSendResumeRequest(expected);
-        if (requestSent) break;
-        await new Promise(resolve => setTimeout(resolve, RESUME_REQUEST_RETRY_DELAY_MS));
-      }
-      if (!requestSent) {
-        console.error('[useResumeTransfer] 发送恢复请求失败');
-        await unregisterStreamWriter(info.fileId);
-        writerRegistered = false;
-        rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
-        return false;
-      }
+      await runWriterTransaction({
+        createWriter: () => record.fileHandle.createWritable({ keepExistingData: true }),
+        prepareWriter: async writable => {
+          await writable.truncate(safeCheckpoint.committedBytes);
+          await writable.seek(safeCheckpoint.committedBytes);
+        },
+        registerWriter: writable => registerStreamWriter(info.fileId, writable, record.fileHandle, expected),
+        sendRequest: async () => {
+          for (let attempt = 0; attempt < RESUME_REQUEST_RETRY_TIMES; attempt++) {
+            if (onSendResumeRequest(expected)) return true;
+            await new Promise(resolve => setTimeout(resolve, RESUME_REQUEST_RETRY_DELAY_MS));
+          }
+          return false;
+        },
+        unregisterWriter: ownerGeneration => unregisterStreamWriter(info.fileId, ownerGeneration),
+      });
 
       console.log(`[useResumeTransfer] 开始恢复传输: ${info.fileName}, 从块 ${safeCheckpoint.committedChunks} 开始`);
       return true;
     } catch (error) {
       console.error('[useResumeTransfer] 恢复传输失败:', error);
-      if (writerRegistered) await unregisterStreamWriter(info.fileId).catch(() => undefined);
-      else await activeWriterRef.current?.abort(error);
-      activeWriterRef.current = null;
       rollbackResumeAttempt({ reopenDialog: true, restoreItem: true });
       return false;
     } finally {
@@ -389,11 +338,6 @@ export function useResumeTransfer({
     }
   }, [enabled, roomCode]);
 
-  // 获取当前活跃的写入器
-  const getActiveWriter = useCallback(() => {
-    return activeWriterRef.current;
-  }, []);
-
   return {
     // 状态
     pendingTransfers,
@@ -409,7 +353,6 @@ export function useResumeTransfer({
     skipResume,
     skipAllResume,
     closeResumeDialog,
-    getActiveWriter,
     cleanupStaleTransfers,
   };
 }

@@ -1,0 +1,67 @@
+import type { DisposableWriter } from './writerOwnership.ts';
+
+export interface WriterTransactionOptions<TWriter extends DisposableWriter> {
+  persist?(): Promise<void>;
+  createWriter(): Promise<TWriter>;
+  prepareWriter(writer: TWriter): Promise<void>;
+  registerWriter(writer: TWriter): Promise<string>;
+  sendRequest(ownerGeneration: string): boolean | Promise<boolean>;
+  unregisterWriter(ownerGeneration: string): Promise<void>;
+  rollbackPersistence?(): Promise<void>;
+}
+
+async function disposeWriter(writer: DisposableWriter, reason: unknown): Promise<void> {
+  if (writer.abort) {
+    await writer.abort(reason);
+    return;
+  }
+  await writer.close();
+}
+
+export async function runWriterTransaction<TWriter extends DisposableWriter>(
+  options: WriterTransactionOptions<TWriter>,
+): Promise<{ ownerGeneration: string }> {
+  let writer: TWriter | undefined;
+  let ownerGeneration: string | undefined;
+  let persistenceCommitted = options.persist === undefined;
+  try {
+    await options.persist?.();
+    persistenceCommitted = true;
+    writer = await options.createWriter();
+    await options.prepareWriter(writer);
+    ownerGeneration = await options.registerWriter(writer);
+    if (!await options.sendRequest(ownerGeneration)) {
+      throw new Error('request send failed');
+    }
+    return { ownerGeneration };
+  } catch (error) {
+    const cleanupErrors: unknown[] = [];
+    if (ownerGeneration) {
+      try {
+        await options.unregisterWriter(ownerGeneration);
+      } catch (cleanupError) {
+        cleanupErrors.push(cleanupError);
+      }
+    } else if (writer) {
+      try {
+        await disposeWriter(writer, error);
+      } catch (cleanupError) {
+        cleanupErrors.push(cleanupError);
+      }
+    }
+    if (persistenceCommitted && options.rollbackPersistence) {
+      try {
+        await options.rollbackPersistence();
+      } catch (rollbackError) {
+        cleanupErrors.push(rollbackError);
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      const message = error instanceof Error ? error.message : String(error);
+      const aggregate = new AggregateError(cleanupErrors, `writer transaction failed: ${message}`);
+      aggregate.cause = error;
+      throw aggregate;
+    }
+    throw error;
+  }
+}
