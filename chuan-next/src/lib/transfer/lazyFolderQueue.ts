@@ -52,3 +52,13 @@ export class LazyFolderQueue<TDescriptor extends LazyFolderDescriptor> {
     return true;
   }
 }
+
+export function advanceFolderAfterFailure<TDescriptor extends LazyFolderDescriptor>(
+  queue: LazyFolderQueue<TDescriptor>,
+  fileId: string,
+  startNext: () => void,
+): boolean {
+  if (!queue.fail(fileId)) return false;
+  startNext();
+  return true;
+}

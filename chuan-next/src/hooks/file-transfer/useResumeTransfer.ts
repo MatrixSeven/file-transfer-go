@@ -23,7 +23,7 @@ interface UseResumeTransferProps {
   roomCode: string;
   isConnected: boolean;
   isDataChannelReady: boolean;  // DataChannel 是否就绪
-  onSendResumeRequest: (checkpoint: PersistedResumeIdentity) => boolean;
+  onSendResumeRequest: (checkpoint: PersistedResumeIdentity, ownerGeneration: string) => boolean;
   registerStreamWriter: (
     fileId: string,
     writer: FileSystemWritableFileStream,
@@ -75,7 +75,7 @@ export function useResumeTransfer({
 
   // 检查待恢复的传输
   const checkPendingTransfers = useCallback(async () => {
-    if (!enabled || !roomCode) return;
+    if (!enabled || !roomCode) return [];
 
     try {
       // 清理过期记录
@@ -112,8 +112,10 @@ export function useResumeTransfer({
       if (infos.length > 0 && !resumingTransferRef.current) {
         setShowResumeDialog(true);
       }
+      return infos;
     } catch (error) {
       console.error('[useResumeTransfer] 检查待恢复传输失败:', error);
+      return [];
     }
   }, [enabled, roomCode]);
 
@@ -266,9 +268,9 @@ export function useResumeTransfer({
           await writable.seek(safeCheckpoint.committedBytes);
         },
         registerWriter: writable => registerStreamWriter(info.fileId, writable, record.fileHandle, expected),
-        sendRequest: async () => {
+        sendRequest: async ownerGeneration => {
           for (let attempt = 0; attempt < RESUME_REQUEST_RETRY_TIMES; attempt++) {
-            if (onSendResumeRequest(expected)) return true;
+            if (onSendResumeRequest(expected, ownerGeneration)) return true;
             await new Promise(resolve => setTimeout(resolve, RESUME_REQUEST_RETRY_DELAY_MS));
           }
           return false;

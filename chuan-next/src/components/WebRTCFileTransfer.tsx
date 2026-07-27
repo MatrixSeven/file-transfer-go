@@ -13,7 +13,7 @@ import { WebRTCFileReceive } from '@/components/webrtc/WebRTCFileReceive';
 import { WebRTCFolderSend } from '@/components/webrtc/WebRTCFolderSend';
 import { WebRTCFolderReceive } from '@/components/webrtc/WebRTCFolderReceive';
 import { generateShortUrl } from '@/lib/short-code';
-import { LazyFolderQueue } from '@/lib/transfer/lazyFolderQueue';
+import { advanceFolderAfterFailure, LazyFolderQueue } from '@/lib/transfer/lazyFolderQueue';
 import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
 import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
@@ -115,7 +115,6 @@ export const WebRTCFileTransfer: React.FC = () => {
     return typeof window.showDirectoryPicker === 'function';
   }, []);
   const folderDownloadQueueRef = useRef(new LazyFolderQueue<FolderDownloadDescriptor>());
-  const pendingTransfersRef = useRef<PendingTransferInfo[]>([]);
   const resumeRetryTimersRef = useRef<Map<string, number>>(new Map());
   const resumeRetryCountsRef = useRef<Map<string, number>>(new Map());
   const directoryApiToastShownRef = useRef(false);
@@ -147,6 +146,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     onFolderListRequested,
     onFileRequested,
     onFileProgress,
+    onFileFailed,
     // 断点续传
     trackSentFile,
     acceptResume,
@@ -216,10 +216,6 @@ export const WebRTCFileTransfer: React.FC = () => {
   });
 
   useEffect(() => {
-    pendingTransfersRef.current = pendingTransfers;
-  }, [pendingTransfers]);
-
-  useEffect(() => {
     const retryTimers = resumeRetryTimersRef.current;
     const retryCounts = resumeRetryCountsRef.current;
     return () => {
@@ -262,8 +258,8 @@ export const WebRTCFileTransfer: React.FC = () => {
         return;
       }
 
-      await checkPendingTransfers();
-      const target = pendingTransfersRef.current.find(item => item.fileId === fileId);
+      const refreshedTransfers = await checkPendingTransfers();
+      const target = refreshedTransfers.find(item => item.fileId === fileId);
       if (!target) {
         clearResumeRetry(fileId);
         return;
@@ -636,6 +632,7 @@ export const WebRTCFileTransfer: React.FC = () => {
         if (folderDownloadQueueRef.current.fail(fileInfo.id)) {
           updateFileStatus(fileInfo.id, 'ready', 0);
           showToast(`目录文件初始化失败: ${fileInfo.name}`, 'error');
+          continue;
         }
         return;
       }
@@ -691,6 +688,15 @@ export const WebRTCFileTransfer: React.FC = () => {
         if (folderDownloadQueueRef.current.complete(fileData.id)) {
           void startNextFolderDownload();
         }
+      }),
+      onFileFailed((failure) => {
+        if (mode !== 'receive') return;
+        clearResumeRetry(failure.fileId);
+        updateFileStatus(failure.fileId, 'ready', 0);
+        showToast(failure.reason, 'error');
+        advanceFolderAfterFailure(folderDownloadQueueRef.current, failure.fileId, () => {
+          void startNextFolderDownload();
+        });
       }),
       onFileProgress((progressInfo) => {
         if (error) return;
@@ -806,7 +812,7 @@ export const WebRTCFileTransfer: React.FC = () => {
         // 检查连接状态
         if (connection.getChannelState() !== 'open') {
           console.error('[断点续传] DataChannel 未就绪，拒绝恢复');
-          rejectResume(payload.fileId, '连接未就绪');
+          rejectResume(payload.fileId, '连接未就绪', payload.requestGeneration);
           return;
         }
         // 接受恢复请求，从指定块开始发送
@@ -824,18 +830,20 @@ export const WebRTCFileTransfer: React.FC = () => {
         showToast(`开始恢复传输，从 ${payload.committedChunks} 块继续`, 'success');
       }),
       // 断点续传：处理接收方收到恢复拒绝
-      onResumeReject((payload) => {
+      onResumeReject(async (payload) => {
         if (mode !== 'receive') return;
         console.log('[断点续传] 发送方拒绝恢复:', payload);
+        if (payload.origin !== 'manual') {
+          clearResumeRetry(payload.fileId);
+          return;
+        }
         const nonTerminalReasons = ['繁忙', '稍后重试', '连接未就绪'];
         const shouldKeepRecord = nonTerminalReasons.some(keyword => payload.reason.includes(keyword));
         if (!shouldKeepRecord) {
           showToast(`无法恢复传输: ${payload.reason}`, 'error');
           clearResumeRetry(payload.fileId);
           // 仅在不可恢复错误下清理记录（例如文件失效、索引非法）
-          void completeTransfer(payload.fileId).catch(cleanupError => {
-            console.error('清理不可恢复记录失败:', cleanupError);
-          });
+          await completeTransfer(payload.fileId);
         } else {
           showToast(`恢复暂不可用，自动重试中: ${payload.reason}`, 'info');
           scheduleResumeRetry(payload.fileId);
@@ -843,7 +851,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       })
     ];
     return () => cleanups.forEach(cleanup => cleanup());
-  }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onProgressUpdate, onCompletionConfirmed, onFileRequested, onTransferKind, onFolderListRequested,
+  }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onFileFailed, onProgressUpdate, onCompletionConfirmed, onFileRequested, onTransferKind, onFolderListRequested,
       mode, receiveType, sendMode, sendFile, showToast, updateFileStatus, updateFileProgress, updateProgress,
       folderPayload, sendFolderList, requestFolderList, error, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported, trackSentFile, getSelectedFileById,
       connection, onResumeAccept, onResumeReject, onResumeRequest, setDownloadedFiles, setFileList]);
