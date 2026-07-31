@@ -8,6 +8,10 @@ import { createEmptyCheckpoint, type PersistedResumeIdentity, type ResumeCheckpo
 import { FILE_CHUNK_SIZE, advanceIntegrityHash, sha256Hex } from '@/lib/transfer/protocolV2';
 import { resolveSafeResumeCheckpoint } from '@/lib/transfer/resumeRecovery';
 import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
+import {
+  prepareExactResumeRetry,
+  ResumeSuppressionRegistry,
+} from '@/lib/transfer/resumeSuppression';
 
 export interface PendingTransferInfo {
   id: string;
@@ -63,7 +67,8 @@ export function useResumeTransfer({
 
   const showResumeDialogRef = useRef(false);
   const resumingTransferRef = useRef<PendingTransferInfo | null>(null);
-  const suppressedPendingIdsRef = useRef<Set<string>>(new Set());
+  const resumeSuppressionsRef = useRef(new ResumeSuppressionRegistry());
+  const resumeAttemptSequenceRef = useRef(0);
 
   useEffect(() => {
     showResumeDialogRef.current = showResumeDialog;
@@ -84,14 +89,10 @@ export function useResumeTransfer({
       // 获取待恢复的传输
       const pending = await transferStorage.getPendingTransfers(roomCode);
       const pendingIdSet = new Set(pending.map(t => t.id));
-      const suppressedIds = suppressedPendingIdsRef.current;
+      const suppressions = resumeSuppressionsRef.current;
 
       // 仅保留当前数据库中仍存在的抑制项，避免集合无限增长
-      suppressedIds.forEach(id => {
-        if (!pendingIdSet.has(id)) {
-          suppressedIds.delete(id);
-        }
-      });
+      suppressions.retainOnly(pendingIdSet);
 
       const infos: PendingTransferInfo[] = pending.map(t => ({
         id: t.id,
@@ -100,7 +101,7 @@ export function useResumeTransfer({
         fileSize: t.fileSize,
         progress: t.totalChunks > 0 ? (t.committedChunks / t.totalChunks) * 100 : (t.awaitingCompletion ? 100 : 0),
         roomCode: t.roomCode,
-      })).filter(info => !suppressedIds.has(info.id));
+      })).filter(info => !suppressions.isSuppressed(info.id));
 
       // 弹窗已打开时，避免被瞬时空结果清空导致“闪现后消失”
       setPendingTransfers(prev => {
@@ -129,7 +130,7 @@ export function useResumeTransfer({
   // 非接收模式下关闭恢复弹窗并清空展示状态
   useEffect(() => {
     if (!enabled) {
-      suppressedPendingIdsRef.current.clear();
+      resumeSuppressionsRef.current.clear();
       showResumeDialogRef.current = false;
       resumingTransferRef.current = null;
       setShowResumeDialog(false);
@@ -183,7 +184,7 @@ export function useResumeTransfer({
   const completeTransfer = useCallback(async (fileId: string, generation?: string) => {
     try {
       await transferStorage.completeTransfer(fileId, generation);
-      suppressedPendingIdsRef.current.delete(fileId);
+      resumeSuppressionsRef.current.release(fileId);
       setPendingTransfers(prev => prev.filter(t => t.id !== fileId));
       console.log(`[useResumeTransfer] 传输完成，已清理记录: ${fileId}`);
     } catch (error) {
@@ -200,8 +201,9 @@ export function useResumeTransfer({
       return false;
     }
 
-    const suppressedIds = suppressedPendingIdsRef.current;
-    suppressedIds.add(info.id);
+    const suppressions = resumeSuppressionsRef.current;
+    let suppressionIdentity = `attempt_${++resumeAttemptSequenceRef.current}`;
+    suppressions.suppress(info.id, suppressionIdentity);
     setPendingTransfers(prev => prev.filter(t => t.id !== info.id));
     resumingTransferRef.current = info;
     setResumingTransfer(info);
@@ -209,7 +211,7 @@ export function useResumeTransfer({
     setShowResumeDialog(false);
 
     const rollbackResumeAttempt = (options?: { reopenDialog?: boolean; restoreItem?: boolean }) => {
-      suppressedIds.delete(info.id);
+      if (!suppressions.releaseExact(info.id, suppressionIdentity)) return;
       if (options?.restoreItem) {
         setPendingTransfers(prev => (
           prev.some(t => t.id === info.id) ? prev : [...prev, info]
@@ -269,6 +271,8 @@ export function useResumeTransfer({
         },
         registerWriter: writable => registerStreamWriter(info.fileId, writable, record.fileHandle, expected),
         sendRequest: async ownerGeneration => {
+          if (!suppressions.replaceExact(info.id, suppressionIdentity, ownerGeneration)) return false;
+          suppressionIdentity = ownerGeneration;
           for (let attempt = 0; attempt < RESUME_REQUEST_RETRY_TIMES; attempt++) {
             if (onSendResumeRequest(expected, ownerGeneration)) return true;
             await new Promise(resolve => setTimeout(resolve, RESUME_REQUEST_RETRY_DELAY_MS));
@@ -294,7 +298,7 @@ export function useResumeTransfer({
   const skipResume = useCallback(async (info: PendingTransferInfo) => {
     try {
       await transferStorage.completeTransfer(info.id);
-      suppressedPendingIdsRef.current.delete(info.id);
+      resumeSuppressionsRef.current.release(info.id);
       setPendingTransfers(prev => prev.filter(t => t.id !== info.id));
       if (pendingTransfers.length <= 1) {
         showResumeDialogRef.current = false;
@@ -310,7 +314,7 @@ export function useResumeTransfer({
     try {
       for (const info of pendingTransfers) {
         await transferStorage.completeTransfer(info.id);
-        suppressedPendingIdsRef.current.delete(info.id);
+        resumeSuppressionsRef.current.release(info.id);
       }
       setPendingTransfers([]);
       showResumeDialogRef.current = false;
@@ -323,7 +327,10 @@ export function useResumeTransfer({
   // 关闭对话框
   const closeResumeDialog = useCallback(() => {
     pendingTransfers.forEach(info => {
-      suppressedPendingIdsRef.current.add(info.id);
+      resumeSuppressionsRef.current.suppress(
+        info.id,
+        `dialog_${++resumeAttemptSequenceRef.current}`,
+      );
     });
     showResumeDialogRef.current = false;
     setShowResumeDialog(false);
@@ -340,6 +347,15 @@ export function useResumeTransfer({
     }
   }, [enabled, roomCode]);
 
+  const prepareResumeRetry = useCallback((fileId: string, ownerGeneration: string) => (
+    prepareExactResumeRetry(
+      resumeSuppressionsRef.current,
+      fileId,
+      ownerGeneration,
+      checkPendingTransfers,
+    )
+  ), [checkPendingTransfers]);
+
   return {
     // 状态
     pendingTransfers,
@@ -352,6 +368,7 @@ export function useResumeTransfer({
     updateProgress,
     completeTransfer,
     resumeTransfer,
+    prepareResumeRetry,
     skipResume,
     skipAllResume,
     closeResumeDialog,

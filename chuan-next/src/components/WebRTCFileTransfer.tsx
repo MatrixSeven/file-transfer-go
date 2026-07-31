@@ -15,6 +15,7 @@ import { WebRTCFolderReceive } from '@/components/webrtc/WebRTCFolderReceive';
 import { generateShortUrl } from '@/lib/short-code';
 import { advanceFolderAfterFailure, LazyFolderQueue } from '@/lib/transfer/lazyFolderQueue';
 import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
+import { canRequestFile, shouldClearTransferQueue } from '@/lib/transfer/transferFailureState';
 import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
 import PasswordDialog from '@/components/ui/password-dialog';
@@ -129,6 +130,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     isConnecting,
     isWebSocketConnected,
     error,
+    connectionError,
     connect,
     disconnect,
     sendFile,
@@ -201,6 +203,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     updateProgress,
     completeTransfer,
     resumeTransfer,
+    prepareResumeRetry,
     skipResume,
     skipAllResume,
     closeResumeDialog,
@@ -525,7 +528,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       return false;
     }
 
-    if (!isConnected || error) {
+    if (!canRequestFile({ mode, isConnected, connectionError })) {
       showToast('连接已断开，请重新连接后再试', "error");
       return false;
     }
@@ -578,7 +581,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       ));
       return false;
     }
-  }, [mode, isConnected, error, fileList, receivedFolderPayload.files, connection.transportMode, currentTransferFile, requestFileFromHook, showToast, setFileList]);
+  }, [mode, isConnected, connectionError, fileList, receivedFolderPayload.files, connection.transportMode, currentTransferFile, requestFileFromHook, showToast, setFileList]);
 
   const startNextFolderDownload = useCallback(async () => {
     if (mode !== 'receive') return;
@@ -699,7 +702,7 @@ export const WebRTCFileTransfer: React.FC = () => {
         });
       }),
       onFileProgress((progressInfo) => {
-        if (error) return;
+        if (connectionError) return;
         setCurrentTransferFile(prev => {
           if (
             prev &&
@@ -845,6 +848,8 @@ export const WebRTCFileTransfer: React.FC = () => {
           // 仅在不可恢复错误下清理记录（例如文件失效、索引非法）
           await completeTransfer(payload.fileId);
         } else {
+          const refreshed = await prepareResumeRetry(payload.fileId, payload.ownerGeneration);
+          if (!refreshed) return;
           showToast(`恢复暂不可用，自动重试中: ${payload.reason}`, 'info');
           scheduleResumeRetry(payload.fileId);
         }
@@ -853,7 +858,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     return () => cleanups.forEach(cleanup => cleanup());
   }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onFileFailed, onProgressUpdate, onCompletionConfirmed, onFileRequested, onTransferKind, onFolderListRequested,
       mode, receiveType, sendMode, sendFile, showToast, updateFileStatus, updateFileProgress, updateProgress,
-      folderPayload, sendFolderList, requestFolderList, error, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported, trackSentFile, getSelectedFileById,
+      folderPayload, sendFolderList, requestFolderList, connectionError, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, prepareResumeRetry, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported, trackSentFile, getSelectedFileById,
       connection, onResumeAccept, onResumeReject, onResumeRequest, setDownloadedFiles, setFileList]);
 
   useEffect(() => {
@@ -869,8 +874,9 @@ export const WebRTCFileTransfer: React.FC = () => {
   const lastErrorRef = useRef<string>('');
   useEffect(() => {
     // 处理新错误
-    if (error && error !== lastErrorRef.current) {
-      lastErrorRef.current = error;
+    const visibleError = connectionError || error;
+    if (visibleError && visibleError !== lastErrorRef.current) {
+      lastErrorRef.current = visibleError;
       const errorMap: [string, string][] = [
         ['WebSocket', '服务器连接失败，请检查网络连接或稍后重试'],
         ['数据通道', '数据通道连接失败，请重新尝试连接'],
@@ -879,14 +885,19 @@ export const WebRTCFileTransfer: React.FC = () => {
         ['信令错误', '信令服务器错误，请稍后重试'],
         ['创建连接失败', '无法建立P2P连接，请检查网络设置'],
       ];
-      const matched = errorMap.find(([key]) => error.includes(key));
-      showToast(matched ? matched[1] : error, "error");
+      const matched = errorMap.find(([key]) => visibleError.includes(key));
+      showToast(matched ? matched[1] : visibleError, "error");
     }
 
     // 连接断开时清理传输状态
-    const isDisconnected = pickupCode && !isConnecting && (!isConnected || error);
+    const isDisconnected = shouldClearTransferQueue({
+      hasRoom: Boolean(pickupCode),
+      isConnecting,
+      isConnected,
+      connectionError,
+    });
     if (isDisconnected && (fileList.length > 0 || currentTransferFile)) {
-      if (!error && !isWebSocketConnected) {
+      if (!connectionError && !isWebSocketConnected) {
         showToast('与服务器的连接已断开，请重新连接', "error");
       }
       setCurrentTransferFile(null);
@@ -898,7 +909,7 @@ export const WebRTCFileTransfer: React.FC = () => {
           : prev;
       });
     }
-  }, [error, isConnected, isConnecting, isWebSocketConnected, pickupCode, showToast, currentTransferFile, fileList.length, setFileList]);
+  }, [connectionError, error, isConnected, isConnecting, isWebSocketConnected, pickupCode, showToast, currentTransferFile, fileList.length, setFileList]);
 
   // 复制取件码
   const copyCode = () => {

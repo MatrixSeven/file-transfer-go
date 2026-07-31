@@ -5,6 +5,7 @@ export interface TrackedResumeRequest<TCheckpoint extends { fileId: string }> {
   ownerGeneration: string;
   requestGeneration: string;
   origin: ResumeRequestOrigin;
+  recoveryFailureGeneration?: string;
 }
 
 export function sendTrackedResumeRequest<TCheckpoint extends { fileId: string }>(
