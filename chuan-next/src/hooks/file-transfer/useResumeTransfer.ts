@@ -288,30 +288,40 @@ export function useResumeTransfer({
     }
   }, []);
 
+  const deleteTransferRecord = useCallback(async (
+    fileId: string,
+    generation: string | null,
+  ): Promise<void> => {
+    await transferStorage.discardTransfer(fileId, generation);
+  }, []);
+
+  const finalizeDiscardedTransfer = useCallback(async (
+    fileId: string,
+    generation: string | null,
+    suppressionGeneration?: string,
+  ): Promise<void> => {
+    if (generation) {
+      await resumeGenerationsRef.current.abortExact(
+        fileId,
+        generation,
+        new Error('恢复记录已丢弃'),
+      );
+    }
+    if (suppressionGeneration) {
+      resumeSuppressionsRef.current.releaseExact(fileId, suppressionGeneration);
+    } else {
+      resumeSuppressionsRef.current.release(fileId);
+    }
+    setPendingTransfers(prev => prev.filter(t => t.id !== fileId));
+  }, []);
+
   const discardTransfer = useCallback(async (
     fileId: string,
     generation: string | null,
   ): Promise<void> => {
-    if (generation) {
-      await deleteDurableGenerationThenAbortOwner({
-        fileId,
-        generation,
-        deleteDurable: (id, expectedGeneration) => transferStorage.discardTransfer(
-          id,
-          expectedGeneration,
-        ),
-        abortOwner: (id, expectedGeneration) => resumeGenerationsRef.current.abortExact(
-          id,
-          expectedGeneration,
-          new Error('恢复记录已丢弃'),
-        ),
-      });
-    } else {
-      await transferStorage.discardTransfer(fileId, null);
-    }
-    resumeSuppressionsRef.current.release(fileId);
-    setPendingTransfers(prev => prev.filter(t => t.id !== fileId));
-  }, []);
+    await deleteTransferRecord(fileId, generation);
+    await finalizeDiscardedTransfer(fileId, generation);
+  }, [deleteTransferRecord, finalizeDiscardedTransfer]);
 
   // 恢复传输
   const resumeTransfer = useCallback(async (info: PendingTransferInfo) => {
@@ -574,6 +584,8 @@ export function useResumeTransfer({
     initTransfer,
     updateProgress,
     completeTransfer,
+    deleteTransferRecord,
+    finalizeDiscardedTransfer,
     discardTransfer,
     resumeTransfer,
     prepareResumeRetry,

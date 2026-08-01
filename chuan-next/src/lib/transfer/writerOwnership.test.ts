@@ -117,7 +117,7 @@ describe('stream writer ownership', () => {
     ]);
   });
 
-  it('invalidates an in-flight replacement when abortAll races its installation', async () => {
+  it('invalidates an in-flight replacement and admits only the replay lifecycle', async () => {
     const events: string[] = [];
     const registry = new WriterOwnershipRegistry();
     const first = deferredWriter(events, 'g1');
@@ -125,13 +125,17 @@ describe('stream writer ownership', () => {
 
     const replacing = registry.replace('file', 'g2', writer(events, 'g2'));
     await Promise.resolve();
-    const cleanup = registry.abortAll(new Error('lifecycle ended'));
+    const cleanup = registry.abortAll(new Error('lifecycle ended'), true);
     first.release();
 
     await assert.rejects(() => replacing, /lifecycle/);
     assert.deepEqual(await cleanup, []);
     assert.equal(registry.size, 0);
     assert.deepEqual(events, ['abort:g2', 'abort:g1', 'disposed:g1']);
+
+    registry.reopen();
+    await registry.replace('file', 'g3', writer(events, 'g3'));
+    assert.equal(registry.get('file')?.generation, 'g3');
   });
 
   it('does not transfer a pending writer out of ownership after lifecycle cleanup starts', async () => {

@@ -1,4 +1,10 @@
-import type { ResumeCheckpointV2 } from './resumeCheckpoint.ts';
+import type { FileMetadataV2 } from './protocolV2.ts';
+import {
+  validateCheckpointAgainstMetadata,
+  type PersistedResumeIdentity,
+  type ResumeCheckpointV2,
+} from './resumeCheckpoint.ts';
+import type { TrackedResumeRequest } from './resumeRequestTracking.ts';
 import {
   runWriterTransaction,
   type WriterTransactionOptions,
@@ -17,6 +23,42 @@ export async function deleteDurableGenerationThenAbortOwner(
 ): Promise<void> {
   await options.deleteDurable(options.fileId, options.generation);
   await options.abortOwner(options.fileId, options.generation);
+}
+
+export interface CompletionOnlyReceiptMetadataOptions {
+  metadata: FileMetadataV2;
+  request: TrackedResumeRequest<PersistedResumeIdentity> | undefined;
+  senderGeneration: string;
+  checkpoint: ResumeCheckpointV2;
+  persist(
+    fileId: string,
+    checkpoint: ResumeCheckpointV2,
+    senderGeneration: string,
+    expectedGeneration: string,
+  ): Promise<void>;
+}
+
+export async function claimCompletionOnlyReceiptMetadata(
+  options: CompletionOnlyReceiptMetadataOptions,
+): Promise<string> {
+  const request = options.request;
+  if (
+    !request
+    || !request.checkpoint.awaitingCompletion
+    || request.checkpoint.committedChunks !== request.checkpoint.totalChunks
+    || typeof request.checkpoint.checkpointGeneration !== 'string'
+  ) {
+    throw new Error('completion-only metadata requires an exact tracked durable owner');
+  }
+  validateCheckpointAgainstMetadata(request.checkpoint, options.metadata);
+  const expectedGeneration = request.checkpoint.checkpointGeneration;
+  await options.persist(
+    options.metadata.id,
+    options.checkpoint,
+    options.senderGeneration,
+    expectedGeneration,
+  );
+  return expectedGeneration;
 }
 
 export interface ResumeSetupOptions<TWriter extends DisposableWriter> {

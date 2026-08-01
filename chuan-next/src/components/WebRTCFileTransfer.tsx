@@ -202,6 +202,8 @@ export const WebRTCFileTransfer: React.FC = () => {
     initTransfer,
     updateProgress,
     completeTransfer,
+    deleteTransferRecord,
+    finalizeDiscardedTransfer,
     discardTransfer,
     resumeTransfer,
     prepareResumeRetry,
@@ -839,20 +841,30 @@ export const WebRTCFileTransfer: React.FC = () => {
         showToast(`开始恢复传输，从 ${payload.committedChunks} 块继续`, 'success');
       }),
       // 断点续传：处理接收方收到恢复拒绝
-      onResumeReject(async (payload) => {
+      onResumeReject(async (payload, phase) => {
         if (mode !== 'receive') return;
+        const nonTerminalReasons = ['繁忙', '稍后重试', '连接未就绪'];
+        const shouldKeepRecord = nonTerminalReasons.some(keyword => payload.reason.includes(keyword));
+        if (phase === 'before-dispose') {
+          if (payload.origin === 'manual' && !shouldKeepRecord) {
+            await deleteTransferRecord(payload.fileId, payload.checkpointGeneration);
+          }
+          return;
+        }
+
         console.log('[断点续传] 发送方拒绝恢复:', payload);
         if (payload.origin !== 'manual') {
           clearResumeRetry(payload.fileId);
           return;
         }
-        const nonTerminalReasons = ['繁忙', '稍后重试', '连接未就绪'];
-        const shouldKeepRecord = nonTerminalReasons.some(keyword => payload.reason.includes(keyword));
         if (!shouldKeepRecord) {
           showToast(`无法恢复传输: ${payload.reason}`, 'error');
           clearResumeRetry(payload.fileId);
-          // 仅在不可恢复错误下清理记录（例如文件失效、索引非法）
-          await discardTransfer(payload.fileId, payload.checkpointGeneration);
+          await finalizeDiscardedTransfer(
+            payload.fileId,
+            payload.checkpointGeneration,
+            payload.ownerGeneration,
+          );
         } else {
           const refreshed = await prepareResumeRetry(payload.fileId, payload.ownerGeneration);
           if (!refreshed) return;
@@ -864,7 +876,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     return () => cleanups.forEach(cleanup => cleanup());
   }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onFileFailed, onProgressUpdate, onCompletionConfirmed, onFileRequested, onTransferKind, onFolderListRequested,
       mode, receiveType, sendMode, sendFile, showToast, updateFileStatus, updateFileProgress, updateProgress,
-      folderPayload, sendFolderList, requestFolderList, connectionError, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, discardTransfer, prepareResumeRetry, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported, trackSentFile, getSelectedFileById,
+      folderPayload, sendFolderList, requestFolderList, connectionError, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, deleteTransferRecord, finalizeDiscardedTransfer, discardTransfer, prepareResumeRetry, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported, trackSentFile, getSelectedFileById,
       connection, onResumeAccept, onResumeReject, onResumeRequest, setDownloadedFiles, setFileList]);
 
   useEffect(() => {

@@ -152,7 +152,7 @@ describe('mid-transfer abort recovery', () => {
       fileId: 'file_1',
       requestGeneration: 'request-2',
       disposeOwner: async (_fileId, owner) => { events.push(`dispose:${owner}`); },
-      onRejected: async () => {
+      afterDispose: async () => {
         advanceFolderAfterFailure(queue, 'file_1', () => {
           events.push(`start:${queue.takeNext()?.id}`);
         });
