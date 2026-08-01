@@ -122,7 +122,6 @@ export const WebRTCFileTransfer: React.FC = () => {
 
   // 创建共享连接
   const connection = useSharedWebRTCManager();
-  const stableConnection = useMemo(() => connection, [connection.isConnected, connection.isConnecting, connection.isWebSocketConnected, connection.isPeerConnected, connection.transportMode, connection.transportEpoch, connection.error]);
   
   // 使用共享连接创建业务层
   const {
@@ -141,6 +140,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     requestFile: requestFileFromHook,
     registerStreamWriter,
     unregisterStreamWriter,
+    retainFailedStreamWriter,
     onFileReceived,
     onFileListReceived,
     onFolderListReceived,
@@ -159,7 +159,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     onResumeReject,
     onProgressUpdate,
     onCompletionConfirmed,
-  } = useFileTransferBusiness(stableConnection);
+  } = useFileTransferBusiness(connection);
 
   // 使用自定义 hooks
   const { syncFileListToReceiver } = useFileListSync({
@@ -202,6 +202,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     initTransfer,
     updateProgress,
     completeTransfer,
+    discardTransfer,
     resumeTransfer,
     prepareResumeRetry,
     skipResume,
@@ -217,6 +218,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     onSendResumeRequest: requestResume,
     registerStreamWriter,
     unregisterStreamWriter,
+    retainFailedStreamWriter,
   });
 
   useEffect(() => {
@@ -628,7 +630,10 @@ export const WebRTCFileTransfer: React.FC = () => {
             return requestFile(fileInfo.id);
           },
           unregisterWriter: ownerGeneration => unregisterStreamWriter(fileInfo.id, ownerGeneration),
-          rollbackPersistence: () => completeTransfer(fileInfo.id),
+          retainFailedWriter: writer => retainFailedStreamWriter(fileInfo.id, writer),
+          rollbackPersistence: async () => {
+            if (expected) await discardTransfer(fileInfo.id, expected.checkpointGeneration);
+          },
         });
         return;
       } catch (folderError) {
@@ -641,7 +646,7 @@ export const WebRTCFileTransfer: React.FC = () => {
         return;
       }
     }
-  }, [completeTransfer, initTransfer, mode, registerStreamWriter, requestFile, showToast, unregisterStreamWriter, updateFileStatus]);
+  }, [discardTransfer, initTransfer, mode, registerStreamWriter, requestFile, retainFailedStreamWriter, showToast, unregisterStreamWriter, updateFileStatus]);
 
   // === 注册所有数据通道回调 ===
   useEffect(() => {
@@ -847,7 +852,7 @@ export const WebRTCFileTransfer: React.FC = () => {
           showToast(`无法恢复传输: ${payload.reason}`, 'error');
           clearResumeRetry(payload.fileId);
           // 仅在不可恢复错误下清理记录（例如文件失效、索引非法）
-          await completeTransfer(payload.fileId);
+          await discardTransfer(payload.fileId, payload.checkpointGeneration);
         } else {
           const refreshed = await prepareResumeRetry(payload.fileId, payload.ownerGeneration);
           if (!refreshed) return;
@@ -859,7 +864,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     return () => cleanups.forEach(cleanup => cleanup());
   }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onFileFailed, onProgressUpdate, onCompletionConfirmed, onFileRequested, onTransferKind, onFolderListRequested,
       mode, receiveType, sendMode, sendFile, showToast, updateFileStatus, updateFileProgress, updateProgress,
-      folderPayload, sendFolderList, requestFolderList, connectionError, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, prepareResumeRetry, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported, trackSentFile, getSelectedFileById,
+      folderPayload, sendFolderList, requestFolderList, connectionError, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, discardTransfer, prepareResumeRetry, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported, trackSentFile, getSelectedFileById,
       connection, onResumeAccept, onResumeReject, onResumeRequest, setDownloadedFiles, setFileList]);
 
   useEffect(() => {
@@ -1048,7 +1053,10 @@ export const WebRTCFileTransfer: React.FC = () => {
             },
             sendRequest: () => requestFile(fileId),
             unregisterWriter: ownerGeneration => unregisterStreamWriter(fileId, ownerGeneration),
-            rollbackPersistence: () => completeTransfer(fileId),
+            retainFailedWriter: writer => retainFailedStreamWriter(fileId, writer),
+            rollbackPersistence: async () => {
+              if (expected) await discardTransfer(fileId, expected.checkpointGeneration);
+            },
           });
           return;
         } catch (e: unknown) {

@@ -7,11 +7,15 @@ import { getOrCreateClientId } from '@/lib/client-id';
 import {
   type ResumeCheckpointV2,
 } from '@/lib/transfer/resumeCheckpoint';
-import { waitForTransaction } from '@/lib/transfer/idbTransaction';
+import { createTransactionSettlement } from '@/lib/transfer/idbTransaction';
 import {
+  assertTransferDeleteAdmission,
+  assertTransferSaveAdmission,
   isSafeResumeGeneration,
   normalizeDurableResumeState,
   transitionDurableResumeState,
+  type DurableResumeTransition,
+  type TransferSaveAdmission,
 } from '@/lib/transfer/resumeState';
 
 const DB_NAME = 'chuan-transfer-db';
@@ -101,9 +105,12 @@ class TransferStorageImpl {
    */
   async saveTransfer(transfer: Omit<PersistedTransfer, 'clientId' | 'createdAt' | 'updatedAt' | 'completionGeneration'> & {
     completionGeneration?: string | null;
-  }): Promise<void> {
+  }, admission: TransferSaveAdmission): Promise<void> {
     const db = await this.getDB();
     const now = Date.now();
+    if (!isSafeResumeGeneration(transfer.generation)) {
+      throw new Error('new transfer record requires a safe generation');
+    }
 
     const completionGeneration = transfer.awaitingCompletion
       ? transfer.completionGeneration ?? transfer.generation
@@ -112,13 +119,18 @@ class TransferStorageImpl {
     const durable = normalizeDurableResumeState(candidate, transfer.fileSize);
     if (!durable.compatible) throw new Error('invalid durable transfer record');
 
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const request = store.get(transfer.id);
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const settlement = createTransactionSettlement(tx, () => undefined);
+    const store = tx.objectStore(STORE_NAME);
+    const request = store.get(transfer.id);
 
-      request.onsuccess = () => {
+    request.onsuccess = () => {
+      try {
         const existing = request.result as Record<string, unknown> | undefined;
+        const existingGeneration = existing
+          ? this.normalizeRecord(existing).generation
+          : undefined;
+        assertTransferSaveAdmission(existingGeneration, admission);
         const record: PersistedTransfer = {
           ...transfer,
           ...durable.state.checkpoint,
@@ -128,14 +140,18 @@ class TransferStorageImpl {
           createdAt: typeof existing?.createdAt === 'number' ? existing.createdAt : now,
           updatedAt: now,
         };
-        store.put(record);
-      };
-      request.onerror = () => tx.abort();
-
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error ?? new Error('save transfer transaction aborted'));
-    });
+        const putRequest = store.put(record);
+        putRequest.onerror = () => settlement.abortWith(
+          putRequest.error ?? new Error('save transfer request failed'),
+        );
+      } catch (error) {
+        settlement.abortWith(error);
+      }
+    };
+    request.onerror = () => settlement.abortWith(
+      request.error ?? new Error('read transfer before save failed'),
+    );
+    return settlement.promise;
   }
 
   /**
@@ -146,29 +162,28 @@ class TransferStorageImpl {
     checkpoint: ResumeCheckpointV2,
     allowReset: boolean = false,
     completionGeneration?: string,
-    transition?: { expectedGeneration: string | null },
+    transition?: Pick<DurableResumeTransition, 'expectedGeneration' | 'resetAwaitingCompletion'>,
   ): Promise<void> {
     const db = await this.getDB();
 
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const getRequest = store.get(id);
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const settlement = createTransactionSettlement(tx, () => undefined);
+    const store = tx.objectStore(STORE_NAME);
+    const getRequest = store.get(id);
 
-      getRequest.onsuccess = () => {
+    getRequest.onsuccess = () => {
+      try {
         const rawRecord = getRequest.result as Record<string, unknown> | undefined;
         const record = rawRecord ? this.normalizeRecord(rawRecord) : null;
         if (!record) {
+          settlement.abortWith(new Error('transfer checkpoint record does not exist'));
           return;
         }
         if (!isSafeResumeGeneration(completionGeneration)) {
-          tx.abort();
-          reject(new Error('transfer checkpoint requires a safe generation'));
+          settlement.abortWith(new Error('transfer checkpoint requires a safe generation'));
           return;
         }
-        let next;
-        try {
-          next = transitionDurableResumeState({
+        const next = transitionDurableResumeState({
             checkpoint: {
               protocolVersion: record.protocolVersion,
               chunkSize: record.chunkSize,
@@ -184,30 +199,31 @@ class TransferStorageImpl {
             generation: completionGeneration,
             allowReset,
             ...(transition ? { expectedGeneration: transition.expectedGeneration } : {}),
+            ...(transition?.resetAwaitingCompletion
+              ? { resetAwaitingCompletion: true }
+              : {}),
           });
-        } catch (error) {
-          tx.abort();
-          reject(error);
-          return;
-        }
 
         Object.assign(record, next.checkpoint);
         record.generation = next.generation;
         record.completionGeneration = next.completionGeneration;
         record.updatedAt = Date.now();
 
-        store.put(record);
-      };
+        const putRequest = store.put(record);
+        putRequest.onerror = () => settlement.abortWith(
+          putRequest.error ?? new Error('checkpoint write request failed'),
+        );
+      } catch (error) {
+        settlement.abortWith(error);
+      }
+    };
 
-      getRequest.onerror = () => {
-        console.error('[TransferStorage] 获取记录失败:', getRequest.error);
-        reject(getRequest.error);
-      };
+    getRequest.onerror = () => {
+      console.error('[TransferStorage] 获取记录失败:', getRequest.error);
+      settlement.abortWith(getRequest.error ?? new Error('checkpoint read request failed'));
+    };
 
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error ?? new Error('checkpoint transaction aborted'));
-    });
+    return settlement.promise;
   }
 
   /**
@@ -220,19 +236,22 @@ class TransferStorageImpl {
     const request = store.get(id);
     let record: PersistedTransfer | null = null;
     let resetFileId: string | null = null;
-    const settled = waitForTransaction(tx, () => record);
+    const settlement = createTransactionSettlement(tx, () => record);
     request.onsuccess = () => {
       const raw = request.result as Record<string, unknown> | undefined;
       if (!raw) return;
       const normalized = this.normalizeRecord(raw);
       record = normalized;
       if (!normalizeDurableResumeState(raw, normalized.fileSize).compatible) {
-        store.put(normalized);
+        const putRequest = store.put(normalized);
+        putRequest.onerror = () => settlement.abortWith(
+          putRequest.error ?? new Error('normalized transfer write failed'),
+        );
         resetFileId = normalized.fileId;
       }
     };
-    request.onerror = () => tx.abort();
-    const committed = await settled;
+    request.onerror = () => settlement.abortWith(request.error ?? new Error('transfer read request failed'));
+    const committed = await settlement.promise;
     if (resetFileId) {
       console.warn('[TransferStorage] 不兼容的旧断点已在事务提交后重置:', resetFileId);
     }
@@ -252,12 +271,15 @@ class TransferStorageImpl {
     const request = index.getAll([clientId, roomCode]);
     let records: PersistedTransfer[] = [];
     const resetFileIds: string[] = [];
-    const settled = waitForTransaction(tx, () => records);
+    const settlement = createTransactionSettlement(tx, () => records);
     request.onsuccess = () => {
       records = (request.result || []).map((raw: Record<string, unknown>) => {
         const normalized = this.normalizeRecord(raw);
         if (!normalizeDurableResumeState(raw, normalized.fileSize).compatible) {
-          store.put(normalized);
+          const putRequest = store.put(normalized);
+          putRequest.onerror = () => settlement.abortWith(
+            putRequest.error ?? new Error('normalized pending transfer write failed'),
+          );
           resetFileIds.push(normalized.fileId);
         }
         return normalized;
@@ -265,9 +287,9 @@ class TransferStorageImpl {
     };
     request.onerror = () => {
       console.error('[TransferStorage] 获取待恢复传输失败:', request.error);
-      tx.abort();
+      settlement.abortWith(request.error ?? new Error('pending transfers request failed'));
     };
-    const committed = await settled;
+    const committed = await settlement.promise;
     resetFileIds.forEach(fileId => {
       console.warn('[TransferStorage] 不兼容的旧断点已在事务提交后重置:', fileId);
     });
@@ -287,12 +309,15 @@ class TransferStorageImpl {
     const request = index.getAll(clientId);
     let records: PersistedTransfer[] = [];
     const resetFileIds: string[] = [];
-    const settled = waitForTransaction(tx, () => records);
+    const settlement = createTransactionSettlement(tx, () => records);
     request.onsuccess = () => {
       records = (request.result || []).map((raw: Record<string, unknown>) => {
         const normalized = this.normalizeRecord(raw);
         if (!normalizeDurableResumeState(raw, normalized.fileSize).compatible) {
-          store.put(normalized);
+          const putRequest = store.put(normalized);
+          putRequest.onerror = () => settlement.abortWith(
+            putRequest.error ?? new Error('normalized transfer list write failed'),
+          );
           resetFileIds.push(normalized.fileId);
         }
         return normalized;
@@ -300,9 +325,9 @@ class TransferStorageImpl {
     };
     request.onerror = () => {
       console.error('[TransferStorage] 获取所有待恢复传输失败:', request.error);
-      tx.abort();
+      settlement.abortWith(request.error ?? new Error('all pending transfers request failed'));
     };
-    const committed = await settled;
+    const committed = await settlement.promise;
     resetFileIds.forEach(fileId => {
       console.warn('[TransferStorage] 不兼容的旧断点已在事务提交后重置:', fileId);
     });
@@ -312,41 +337,63 @@ class TransferStorageImpl {
   /**
    * 标记传输完成（删除记录）
    */
-  async completeTransfer(id: string, expectedGeneration?: string): Promise<void> {
+  private async deleteExactTransfer(
+    id: string,
+    expectedGeneration: string | null,
+    requireAwaitingCompletion: boolean,
+  ): Promise<void> {
     const db = await this.getDB();
 
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const request = expectedGeneration === undefined ? store.delete(id) : store.get(id);
-
-      if (expectedGeneration !== undefined) {
-        request.onsuccess = () => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const settlement = createTransactionSettlement(tx, () => undefined);
+    const store = tx.objectStore(STORE_NAME);
+    const request = store.get(id);
+    request.onsuccess = () => {
+      try {
           const raw = request.result as Record<string, unknown> | undefined;
           if (!raw) return;
           const record = this.normalizeRecord(raw);
-          if (
-            !record.awaitingCompletion
-            || record.generation !== expectedGeneration
-            || record.completionGeneration !== expectedGeneration
-          ) {
-            tx.abort();
-            reject(new Error('completion generation does not match durable checkpoint'));
-            return;
-          }
-          store.delete(id);
-        };
+          assertTransferDeleteAdmission({
+            checkpoint: {
+              protocolVersion: record.protocolVersion,
+              chunkSize: record.chunkSize,
+              totalChunks: record.totalChunks,
+              committedChunks: record.committedChunks,
+              committedBytes: record.committedBytes,
+              integrityHash: record.integrityHash,
+              awaitingCompletion: record.awaitingCompletion,
+            },
+            generation: record.generation,
+            completionGeneration: record.completionGeneration,
+          }, expectedGeneration, requireAwaitingCompletion);
+          const deleteRequest = store.delete(id);
+          deleteRequest.onerror = () => settlement.abortWith(
+            deleteRequest.error ?? new Error('delete transfer request failed'),
+          );
+      } catch (error) {
+        settlement.abortWith(error);
       }
+    };
 
-      request.onerror = () => {
-        console.error('[TransferStorage] 删除传输记录失败:', request.error);
-        reject(request.error);
-      };
+    request.onerror = () => {
+      console.error('[TransferStorage] 删除传输记录失败:', request.error);
+      settlement.abortWith(request.error ?? new Error('read transfer before delete failed'));
+    };
+    return settlement.promise;
+  }
 
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error ?? new Error('complete transfer transaction aborted'));
-    });
+  async completeTransfer(id: string, expectedGeneration: string): Promise<void> {
+    if (!isSafeResumeGeneration(expectedGeneration)) {
+      throw new Error('completion requires a safe generation');
+    }
+    return this.deleteExactTransfer(id, expectedGeneration, true);
+  }
+
+  async discardTransfer(id: string, expectedGeneration: string | null): Promise<void> {
+    if (expectedGeneration !== null && !isSafeResumeGeneration(expectedGeneration)) {
+      throw new Error('discard requires a safe generation');
+    }
+    return this.deleteExactTransfer(id, expectedGeneration, false);
   }
 
   /**
@@ -356,31 +403,30 @@ class TransferStorageImpl {
     const db = await this.getDB();
     const expireTime = Date.now() - 24 * 60 * 60 * 1000;
 
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const request = store.openCursor();
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const settlement = createTransactionSettlement(tx, () => undefined);
+    const store = tx.objectStore(STORE_NAME);
+    const request = store.openCursor();
 
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (cursor) {
-          const record = cursor.value as PersistedTransfer;
-          if (record.updatedAt < expireTime) {
-            cursor.delete();
-          }
-          cursor.continue();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (cursor) {
+        const record = cursor.value as PersistedTransfer;
+        if (record.updatedAt < expireTime) {
+          const deleteRequest = cursor.delete();
+          deleteRequest.onerror = () => settlement.abortWith(
+            deleteRequest.error ?? new Error('expired transfer delete failed'),
+          );
         }
-      };
+        cursor.continue();
+      }
+    };
 
-      request.onerror = () => {
-        console.error('[TransferStorage] 清理过期记录失败:', request.error);
-        reject(request.error);
-      };
-
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error ?? new Error('cleanup transaction aborted'));
-    });
+    request.onerror = () => {
+      console.error('[TransferStorage] 清理过期记录失败:', request.error);
+      settlement.abortWith(request.error ?? new Error('expired cleanup request failed'));
+    };
+    return settlement.promise;
   }
 
   /**
@@ -393,33 +439,32 @@ class TransferStorageImpl {
     const validSet = new Set(validFileIds.filter(Boolean));
     const now = Date.now();
 
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const index = store.index('clientId_roomCode');
-      const request = index.getAll([clientId, roomCode]);
-      let removed = 0;
+    let removed = 0;
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const settlement = createTransactionSettlement(tx, () => removed);
+    const store = tx.objectStore(STORE_NAME);
+    const index = store.index('clientId_roomCode');
+    const request = index.getAll([clientId, roomCode]);
 
-      request.onsuccess = () => {
-        const records = request.result || [];
-        records.forEach((record: PersistedTransfer) => {
-          const age = now - (record.updatedAt || 0);
-          if (!validSet.has(record.fileId) && age >= minAgeMs) {
-            store.delete(record.id);
-            removed++;
-          }
-        });
-      };
+    request.onsuccess = () => {
+      const records = request.result || [];
+      records.forEach((record: PersistedTransfer) => {
+        const age = now - (record.updatedAt || 0);
+        if (!validSet.has(record.fileId) && age >= minAgeMs) {
+          const deleteRequest = store.delete(record.id);
+          deleteRequest.onerror = () => settlement.abortWith(
+            deleteRequest.error ?? new Error('stale transfer delete failed'),
+          );
+          removed++;
+        }
+      });
+    };
 
-      request.onerror = () => {
-        console.error('[TransferStorage] 清理房间无效记录失败:', request.error);
-        reject(request.error);
-      };
-
-      tx.oncomplete = () => resolve(removed);
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error ?? new Error('stale cleanup transaction aborted'));
-    });
+    request.onerror = () => {
+      console.error('[TransferStorage] 清理房间无效记录失败:', request.error);
+      settlement.abortWith(request.error ?? new Error('stale cleanup request failed'));
+    };
+    return settlement.promise;
   }
 
   /**

@@ -25,11 +25,11 @@ function tracked(
 }
 
 describe('resume request tracking', () => {
-  it('registers a zero checkpoint owner before the request can be sent', () => {
+  it('registers a zero checkpoint owner before the request can be sent', async () => {
     const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
     const request = tracked();
 
-    const sent = sendTrackedResumeRequest(requests, request, () => {
+    const sent = await sendTrackedResumeRequest(requests, request, () => {
       assert.equal(requests.get(request.checkpoint.fileId), request);
       return true;
     });
@@ -38,22 +38,65 @@ describe('resume request tracking', () => {
     assert.equal(requests.get(request.checkpoint.fileId), request);
   });
 
-  it('removes its own registration when sending fails', () => {
+  it('disposes the exact replaced request owner before publishing its replacement', async () => {
+    const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
+    const previous = tracked(0, 'request-old');
+    const replacement = tracked(4, 'request-new');
+    requests.set('file_1', previous);
+    const events: string[] = [];
+
+    const sent = await sendTrackedResumeRequest(
+      requests,
+      replacement,
+      () => {
+        events.push(`send:${requests.get('file_1')?.requestGeneration}`);
+        return true;
+      },
+      async (fileId, ownerGeneration) => {
+        events.push(`dispose:${fileId}:${ownerGeneration}`);
+      },
+    );
+
+    assert.equal(sent, true);
+    assert.equal(requests.get('file_1'), replacement);
+    assert.deepEqual(events, [
+      'dispose:file_1:owner-request-old',
+      'send:request-new',
+    ]);
+  });
+
+  it('retains the previous tracked request when replacement owner disposal fails', async () => {
+    const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
+    const previous = tracked(0, 'request-old');
+    const replacement = tracked(4, 'request-new');
+    requests.set('file_1', previous);
+
+    await assert.rejects(() => sendTrackedResumeRequest(
+      requests,
+      replacement,
+      () => true,
+      async () => { throw new Error('old owner cleanup failed'); },
+    ), /old owner cleanup failed/);
+
+    assert.equal(requests.get('file_1'), previous);
+  });
+
+  it('removes its own registration when sending fails', async () => {
     const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
     const request = tracked();
 
-    const sent = sendTrackedResumeRequest(requests, request, () => false);
+    const sent = await sendTrackedResumeRequest(requests, request, () => false);
 
     assert.equal(sent, false);
     assert.equal(requests.has(request.checkpoint.fileId), false);
   });
 
-  it('does not delete a replacement installed during a failed send', () => {
+  it('does not delete a replacement installed during a failed send', async () => {
     const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
     const request = tracked();
     const replacement = tracked(4, 'request-2');
 
-    sendTrackedResumeRequest(requests, request, () => {
+    await sendTrackedResumeRequest(requests, request, () => {
       requests.set(request.checkpoint.fileId, replacement);
       return false;
     });
@@ -61,11 +104,11 @@ describe('resume request tracking', () => {
     assert.equal(requests.get(request.checkpoint.fileId), replacement);
   });
 
-  it('clears its own registration and propagates a thrown send failure', () => {
+  it('clears its own registration and propagates a thrown send failure', async () => {
     const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
     const request = tracked();
 
-    assert.throws(
+    await assert.rejects(
       () => sendTrackedResumeRequest(requests, request, () => {
         throw new Error('send exploded');
       }),
@@ -138,5 +181,21 @@ describe('resume request tracking', () => {
       },
     }), /durable delete failed/);
     assert.deepEqual(events, ['disposed', 'persist']);
+  });
+
+  it('retains the exact tracked request when owner disposal fails so cleanup can retry', async () => {
+    const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
+    const request = tracked();
+    requests.set('file_1', request);
+
+    await assert.rejects(() => consumeTrackedResumeReject({
+      requests,
+      fileId: 'file_1',
+      requestGeneration: 'request-1',
+      disposeOwner: async () => { throw new Error('writer cleanup failed'); },
+      onRejected: async () => undefined,
+    }), /writer cleanup failed/);
+
+    assert.equal(requests.get('file_1'), request);
   });
 });

@@ -22,7 +22,7 @@ describe('transfer generation ownership', () => {
     await registry.begin('file-a', 'g1');
     await registry.begin('file-a', 'g2');
 
-    assert.equal(registry.finish('file-a', 'g1'), false);
+    assert.equal(await registry.finish('file-a', 'g1'), false);
     assert.equal(registry.isCurrent('file-a', 'g2'), true);
   });
 
@@ -55,5 +55,47 @@ describe('transfer generation ownership', () => {
     const third = await thirdStarting;
     assert.equal(third.signal.aborted, false);
     assert.equal(registry.isCurrent('file-a', 'g3'), true);
+  });
+
+  it('prevents a waiting begin from installing after abortAll invalidates its lifecycle', async () => {
+    const registry = new TransferGenerationRegistry();
+    let settleFirst!: () => void;
+    const first = await registry.begin(
+      'file-a',
+      'g1',
+      new Promise<void>(resolve => { settleFirst = resolve; }),
+    );
+    const waiting = registry.begin('file-a', 'g2', Promise.resolve());
+    await Promise.resolve();
+
+    const aborting = registry.abortAll(new Error('lifecycle ended'));
+    assert.equal(first.signal.aborted, true);
+    settleFirst();
+
+    await assert.rejects(() => waiting, /lifecycle/);
+    await aborting;
+    assert.equal(registry.get('file-a'), undefined);
+  });
+
+  it('awaits exact generation settlement before abort resolves', async () => {
+    const registry = new TransferGenerationRegistry();
+    let settle!: () => void;
+    const controller = await registry.begin(
+      'file-a',
+      'g1',
+      new Promise<void>(resolve => { settle = resolve; }),
+    );
+    let resolved = false;
+    const aborting = registry.abort('file-a', 'g1').then(value => {
+      resolved = true;
+      return value;
+    });
+
+    await Promise.resolve();
+    assert.equal(controller.signal.aborted, true);
+    assert.equal(resolved, false);
+    settle();
+    assert.equal(await aborting, true);
+    assert.equal(registry.get('file-a'), undefined);
   });
 });

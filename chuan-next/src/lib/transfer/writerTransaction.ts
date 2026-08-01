@@ -1,4 +1,8 @@
-import { disposeWriter, type DisposableWriter } from './writerOwnership.ts';
+import {
+  WriterOwnershipTransferError,
+  disposeWriter,
+  type DisposableWriter,
+} from './writerOwnership.ts';
 
 export interface WriterTransactionOptions<TWriter extends DisposableWriter> {
   persist?(): Promise<void>;
@@ -8,6 +12,7 @@ export interface WriterTransactionOptions<TWriter extends DisposableWriter> {
   sendRequest(ownerGeneration: string): boolean | Promise<boolean>;
   unregisterWriter(ownerGeneration: string): Promise<void>;
   rollbackPersistence?(): Promise<void>;
+  retainFailedWriter?(writer: TWriter, cleanupError: unknown): Promise<void>;
 }
 
 export async function runWriterTransaction<TWriter extends DisposableWriter>(
@@ -34,11 +39,18 @@ export async function runWriterTransaction<TWriter extends DisposableWriter>(
       } catch (cleanupError) {
         cleanupErrors.push(cleanupError);
       }
-    } else if (writer) {
+    } else if (writer && !(error instanceof WriterOwnershipTransferError && error.writerHandled)) {
       try {
         await disposeWriter(writer, error);
       } catch (cleanupError) {
         cleanupErrors.push(cleanupError);
+        if (options.retainFailedWriter) {
+          try {
+            await options.retainFailedWriter(writer, cleanupError);
+          } catch (retainError) {
+            cleanupErrors.push(retainError);
+          }
+        }
       }
     }
     if (persistenceCommitted && options.rollbackPersistence) {
