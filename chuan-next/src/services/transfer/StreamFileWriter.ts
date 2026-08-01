@@ -74,6 +74,7 @@ export class StreamFileWriter {
           const requested = await handle.requestPermission({ mode: 'readwrite' });
           if (requested !== 'granted') {
             console.error('[StreamFileWriter] 无文件写入权限');
+            this.handle = null;
             return false;
           }
         }
@@ -124,6 +125,7 @@ export class StreamFileWriter {
     try {
       await this.writable.close();
       this.writable = null;
+      this.handle = null;
       return { success: true };
     } catch (error) {
       console.error('[StreamFileWriter] 关闭失败:', error);
@@ -133,13 +135,19 @@ export class StreamFileWriter {
 
   async abort(reason?: unknown): Promise<StreamWriterResult> {
     const writable = this.writable;
-    this.writable = null;
-    if (!writable) return { success: true };
+    if (!writable) {
+      this.handle = null;
+      return { success: true };
+    }
     try {
       if (typeof writable.abort === 'function') {
         await writable.abort(reason);
       } else {
         await writable.close();
+      }
+      if (this.writable === writable) {
+        this.writable = null;
+        this.handle = null;
       }
       return { success: true };
     } catch (error) {

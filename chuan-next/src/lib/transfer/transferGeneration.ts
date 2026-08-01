@@ -7,21 +7,42 @@ interface GenerationOwner {
 /** Scope cancellation and cleanup to a concrete file generation. */
 export class TransferGenerationRegistry {
   private readonly owners = new Map<string, GenerationOwner>();
+  private readonly transitionTails = new Map<string, Promise<void>>();
 
-  async begin(fileId: string, generation: string): Promise<AbortController> {
-    const previous = this.owners.get(fileId);
-    if (previous) {
-      previous.controller.abort(new Error('transfer generation replaced'));
-      await previous.settled.catch(() => undefined);
-      if (this.owners.get(fileId) === previous) this.owners.delete(fileId);
+  private async withFileTransition<T>(fileId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.transitionTails.get(fileId);
+    let release!: () => void;
+    const tail = new Promise<void>(resolve => { release = resolve; });
+    this.transitionTails.set(fileId, tail);
+    if (previous) await previous.catch(() => undefined);
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (this.transitionTails.get(fileId) === tail) this.transitionTails.delete(fileId);
     }
-    const owner: GenerationOwner = {
-      generation,
-      controller: new AbortController(),
-      settled: Promise.resolve(),
-    };
-    this.owners.set(fileId, owner);
-    return owner.controller;
+  }
+
+  async begin(
+    fileId: string,
+    generation: string,
+    settled: Promise<unknown> = Promise.resolve(),
+  ): Promise<AbortController> {
+    return this.withFileTransition(fileId, async () => {
+      const previous = this.owners.get(fileId);
+      if (previous) {
+        previous.controller.abort(new Error('transfer generation replaced'));
+        await previous.settled.catch(() => undefined);
+        if (this.owners.get(fileId) === previous) this.owners.delete(fileId);
+      }
+      const owner: GenerationOwner = {
+        generation,
+        controller: new AbortController(),
+        settled,
+      };
+      this.owners.set(fileId, owner);
+      return owner.controller;
+    });
   }
 
   attach(fileId: string, generation: string, settled: Promise<unknown>): boolean {

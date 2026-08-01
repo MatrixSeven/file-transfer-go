@@ -1,4 +1,4 @@
-import type { DisposableWriter } from './writerOwnership.ts';
+import { disposeWriter, type DisposableWriter } from './writerOwnership.ts';
 
 export interface WriterTransactionOptions<TWriter extends DisposableWriter> {
   persist?(): Promise<void>;
@@ -8,14 +8,6 @@ export interface WriterTransactionOptions<TWriter extends DisposableWriter> {
   sendRequest(ownerGeneration: string): boolean | Promise<boolean>;
   unregisterWriter(ownerGeneration: string): Promise<void>;
   rollbackPersistence?(): Promise<void>;
-}
-
-async function disposeWriter(writer: DisposableWriter, reason: unknown): Promise<void> {
-  if (writer.abort) {
-    await writer.abort(reason);
-    return;
-  }
-  await writer.close();
 }
 
 export async function runWriterTransaction<TWriter extends DisposableWriter>(

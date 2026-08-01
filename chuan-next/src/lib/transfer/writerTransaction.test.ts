@@ -57,6 +57,21 @@ describe('writer setup transaction', () => {
     assert.deepEqual(events, ['abort']);
   });
 
+  it('falls back to close when aborting an unregistered writer fails', async () => {
+    const events: string[] = [];
+    await assert.rejects(() => runWriterTransaction({
+      createWriter: async () => ({
+        abort: async () => { events.push('abort'); throw new Error('abort failed'); },
+        close: async () => { events.push('close'); },
+      }),
+      prepareWriter: async () => { throw new Error('truncate failed'); },
+      registerWriter: async () => 'pending-1',
+      sendRequest: async () => true,
+      unregisterWriter: async () => undefined,
+    }), /truncate failed/);
+    assert.deepEqual(events, ['abort', 'close']);
+  });
+
   it('aborts an unregistered writer when registration fails', async () => {
     const events: string[] = [];
     await assert.rejects(() => runWriterTransaction({

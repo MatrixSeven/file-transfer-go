@@ -8,10 +8,22 @@ export interface WriterOwnership {
   writer: DisposableWriter;
 }
 
-async function dispose(writer: DisposableWriter, reason: unknown): Promise<void> {
+export async function disposeWriter(writer: DisposableWriter, reason: unknown): Promise<void> {
   if (writer.abort) {
-    await writer.abort(reason);
-    return;
+    try {
+      await writer.abort(reason);
+      return;
+    } catch (abortError) {
+      try {
+        await writer.close();
+        return;
+      } catch (closeError) {
+        throw new AggregateError(
+          [abortError, closeError],
+          'writer abort and close both failed',
+        );
+      }
+    }
   }
   await writer.close();
 }
@@ -42,9 +54,9 @@ export class WriterOwnershipRegistry {
     const previous = this.take(fileId);
     if (previous) {
       try {
-        await dispose(previous.writer, new Error('writer replaced'));
+        await disposeWriter(previous.writer, new Error('writer replaced'));
       } catch (error) {
-        await dispose(writer, new Error('replacement installation failed')).catch(() => undefined);
+        await disposeWriter(writer, new Error('replacement installation failed')).catch(() => undefined);
         throw error;
       }
     }
@@ -54,14 +66,14 @@ export class WriterOwnershipRegistry {
   async abort(fileId: string, generation?: string, reason: unknown = new Error('writer aborted')): Promise<boolean> {
     const current = this.take(fileId, generation);
     if (!current) return false;
-    await dispose(current.writer, reason);
+    await disposeWriter(current.writer, reason);
     return true;
   }
 
   async abortAll(reason: unknown = new Error('writer registry disposed')): Promise<unknown[]> {
     const current = [...this.owners.values()];
     this.owners.clear();
-    const results = await Promise.allSettled(current.map(owner => dispose(owner.writer, reason)));
+    const results = await Promise.allSettled(current.map(owner => disposeWriter(owner.writer, reason)));
     return results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
   }
 }

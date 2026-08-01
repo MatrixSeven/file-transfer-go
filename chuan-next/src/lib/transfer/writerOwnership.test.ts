@@ -48,19 +48,29 @@ describe('stream writer ownership', () => {
     const errors = await registry.abortAll();
 
     assert.equal(registry.size, 0);
-    assert.equal(errors.length, 1);
-    assert.deepEqual(events, ['abort:first', 'abort:second']);
+    assert.equal(errors.length, 0);
+    assert.deepEqual(events, ['abort:first', 'abort:second', 'close:first']);
   });
 
-  it('disposes an uninstalled replacement when old-writer cleanup fails', async () => {
+  it('falls back to close when an owned writer cannot abort', async () => {
+    const events: string[] = [];
+    const registry = new WriterOwnershipRegistry();
+    await registry.replace('file', 'g1', writer(events, 'partial', true));
+
+    assert.equal(await registry.abort('file', 'g1'), true);
+    assert.equal(registry.size, 0);
+    assert.deepEqual(events, ['abort:partial', 'close:partial']);
+  });
+
+  it('installs a replacement only after abort fallback closes the old writer', async () => {
     const events: string[] = [];
     const registry = new WriterOwnershipRegistry();
     await registry.replace('file', 'g1', writer(events, 'old', true));
 
-    await assert.rejects(() => registry.replace('file', 'g2', writer(events, 'new')), /abort failed/);
+    await registry.replace('file', 'g2', writer(events, 'new'));
 
-    assert.equal(registry.size, 0);
-    assert.deepEqual(events, ['abort:old', 'abort:new']);
+    assert.equal(registry.get('file')?.generation, 'g2');
+    assert.deepEqual(events, ['abort:old', 'close:old']);
   });
 
   it('releases a pending writer that is unnecessary for a completion-only retry', async () => {
