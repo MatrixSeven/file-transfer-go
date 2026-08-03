@@ -1,33 +1,58 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createIdempotentCleanup } from './connectionOwnership.ts';
+import { createDeferredOwnershipLease } from './connectionOwnership.ts';
 
-test('an owner cleanup lease releases its connection exactly once', () => {
+function createManualScheduler() {
+  const jobs: Array<{ cancelled: boolean; run: () => void }> = [];
+  return {
+    schedule(run: () => void) {
+      const job = { cancelled: false, run };
+      jobs.push(job);
+      return () => {
+        job.cancelled = true;
+      };
+    },
+    flush() {
+      for (const job of jobs.splice(0)) {
+        if (!job.cancelled) job.run();
+      }
+    },
+  };
+}
+
+test('release followed by immediate reacquire does not dispose the connection', () => {
   let disconnectCount = 0;
-  const cleanup = createIdempotentCleanup(() => {
+  const scheduler = createManualScheduler();
+  const ownership = createDeferredOwnershipLease(() => {
     disconnectCount += 1;
-  });
+  }, scheduler.schedule);
 
-  cleanup();
-  cleanup();
+  const releaseReplay = ownership.acquire();
+  releaseReplay();
+  const releaseMountedOwner = ownership.acquire();
+  scheduler.flush();
 
+  assert.equal(disconnectCount, 0);
+
+  releaseMountedOwner();
+  scheduler.flush();
   assert.equal(disconnectCount, 1);
 });
 
-test('a Strict Mode effect replay gets a fresh cleanup lease', () => {
+test('a real release disposes once after the scheduler flushes', () => {
   let disconnectCount = 0;
-  const disconnect = () => {
+  const scheduler = createManualScheduler();
+  const ownership = createDeferredOwnershipLease(() => {
     disconnectCount += 1;
-  };
+  }, scheduler.schedule);
 
-  const replayCleanup = createIdempotentCleanup(disconnect);
-  replayCleanup();
-  replayCleanup();
+  const release = ownership.acquire();
+  release();
+  release();
+  assert.equal(disconnectCount, 0);
 
-  const mountedCleanup = createIdempotentCleanup(disconnect);
-  mountedCleanup();
-  mountedCleanup();
-
-  assert.equal(disconnectCount, 2);
+  scheduler.flush();
+  scheduler.flush();
+  assert.equal(disconnectCount, 1);
 });

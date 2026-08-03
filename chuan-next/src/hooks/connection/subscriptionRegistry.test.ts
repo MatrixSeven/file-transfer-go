@@ -37,3 +37,19 @@ test('unsubscribe is idempotent and never removes a replacement handler', () => 
   unsubscribeB();
   assert.deepEqual([...registry.values()], []);
 });
+
+for (const registryKind of ['message', 'data', 'track'] as const) {
+  test(`${registryKind} registry keeps a newer entry that reuses the same function`, () => {
+    const registry = createIdentitySafeRegistry<string, () => string>();
+    const sharedHandler = () => registryKind;
+
+    const unsubscribeA = registry.register(registryKind, sharedHandler);
+    const unsubscribeB = registry.register(registryKind, sharedHandler);
+
+    unsubscribeA();
+    assert.equal(registry.get(registryKind), sharedHandler);
+
+    unsubscribeB();
+    assert.equal(registry.get(registryKind), undefined);
+  });
+}

@@ -1,7 +1,7 @@
 'use client';
 
-import { type ReactNode, useEffect } from 'react';
-import { createIdempotentCleanup } from './connectionOwnership';
+import { type ReactNode, useEffect, useMemo } from 'react';
+import { createDeferredOwnershipLease } from './connectionOwnership';
 import {
   WebRTCConnectionContext,
   useCreateWebRTCConnection,
@@ -14,8 +14,9 @@ interface WebRTCConnectionProviderProps {
 export function WebRTCConnectionProvider({ children }: WebRTCConnectionProviderProps) {
   const owner = useCreateWebRTCConnection();
   const dispose = owner.dispose;
+  const ownership = useMemo(() => createDeferredOwnershipLease(dispose), [dispose]);
 
-  useEffect(() => createIdempotentCleanup(dispose), [dispose]);
+  useEffect(() => ownership.acquire(), [ownership]);
 
   return (
     <WebRTCConnectionContext.Provider value={owner.connection}>
