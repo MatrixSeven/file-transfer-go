@@ -122,7 +122,7 @@ export const WebRTCFileTransfer: React.FC = () => {
 
   // 创建共享连接
   const connection = useSharedWebRTCManager();
-  const stableConnection = useMemo(() => connection, [connection.isConnected, connection.isConnecting, connection.isWebSocketConnected, connection.isPeerConnected, connection.transportMode, connection.error]);
+  const stableConnection = useMemo(() => connection, [connection.isConnected, connection.isConnecting, connection.isWebSocketConnected, connection.isPeerConnected, connection.transportMode, connection.transportEpoch, connection.error]);
   
   // 使用共享连接创建业务层
   const {
@@ -213,6 +213,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     roomCode: pickupCode,
     isConnected,
     isDataChannelReady: connection.getChannelState() === 'open',
+    transportEpoch: connection.transportEpoch,
     onSendResumeRequest: requestResume,
     registerStreamWriter,
     unregisterStreamWriter,
@@ -746,9 +747,9 @@ export const WebRTCFileTransfer: React.FC = () => {
           setCurrentTransferFile(null);
         }
       }),
-      onProgressUpdate(async (fileId, checkpoint, allowReset, generation) => {
+      onProgressUpdate(async (fileId, checkpoint, allowReset, generation, transition) => {
         if (mode !== 'receive') return;
-        await updateProgress(fileId, checkpoint, allowReset, generation);
+        await updateProgress(fileId, checkpoint, allowReset, generation, transition);
       }),
       onCompletionConfirmed(async (fileId, generation) => {
         if (mode !== 'receive') return;

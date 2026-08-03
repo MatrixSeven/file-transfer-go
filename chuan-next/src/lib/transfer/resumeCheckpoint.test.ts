@@ -63,6 +63,7 @@ describe('resume checkpoint compatibility', () => {
       fileName: 'example.bin',
       fileSize: FILE_CHUNK_SIZE + 3,
       fileType: 'application/octet-stream',
+      checkpointGeneration: 'receive-generation-1',
       ...normalizePersistedCheckpoint({
         protocolVersion: 2,
         chunkSize: FILE_CHUNK_SIZE,
@@ -95,6 +96,7 @@ describe('resume checkpoint compatibility', () => {
       fileName: 'empty.bin',
       fileSize: 0,
       fileType: 'application/octet-stream',
+      checkpointGeneration: null,
       ...createEmptyCheckpoint(0),
       awaitingCompletion: true,
     };

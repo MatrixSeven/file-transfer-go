@@ -22,6 +22,7 @@ export interface PersistedResumeIdentity extends ResumeCheckpointV2 {
   fileName: string;
   fileSize: number;
   fileType: string;
+  checkpointGeneration: string | null;
 }
 
 function exactBytes(fileSize: number, chunkCount: number): number {
