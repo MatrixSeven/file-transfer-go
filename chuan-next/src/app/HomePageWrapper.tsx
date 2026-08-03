@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useState } from 'react';
 import HomePage from './HomePage';
 import { decodeShortCode } from '@/lib/short-code';
+import { WebRTCConnectionProvider } from '@/hooks/connection';
 
 /**
  * 短链接重定向（生产模式后备）
@@ -48,9 +49,11 @@ function HomePageWrapper() {
   }
 
   return (
-    <Suspense fallback={<div className="min-h-screen flex items-center justify-center">加载中...</div>}>
-      <HomePage />
-    </Suspense>
+    <WebRTCConnectionProvider>
+      <Suspense fallback={<div className="min-h-screen flex items-center justify-center">加载中...</div>}>
+        <HomePage />
+      </Suspense>
+    </WebRTCConnectionProvider>
   );
 }
 
