@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { runWriterTransaction } from './writerTransaction.ts';
+import { WriterOwnershipTransferError } from './writerOwnership.ts';
 
 interface FakeWriter {
   abort(reason?: unknown): Promise<void>;
@@ -72,6 +73,28 @@ describe('writer setup transaction', () => {
     assert.deepEqual(events, ['abort', 'close']);
   });
 
+  it('retains an unregistered writer when both abort and close fail', async () => {
+    const events: string[] = [];
+    const failedWriter: FakeWriter = {
+      abort: async () => { events.push('abort'); throw new Error('abort failed'); },
+      close: async () => { events.push('close'); throw new Error('close failed'); },
+    };
+    const failure = await runWriterTransaction({
+      createWriter: async () => failedWriter,
+      prepareWriter: async () => { throw new Error('prepare failed'); },
+      registerWriter: async () => 'pending-1',
+      sendRequest: async () => true,
+      unregisterWriter: async () => undefined,
+      retainFailedWriter: async writer => {
+        assert.equal(writer, failedWriter);
+        events.push('retain');
+      },
+    }).catch(error => error);
+
+    assert.ok(failure instanceof AggregateError);
+    assert.deepEqual(events, ['abort', 'close', 'retain']);
+  });
+
   it('aborts an unregistered writer when registration fails', async () => {
     const events: string[] = [];
     await assert.rejects(() => runWriterTransaction({
@@ -82,6 +105,22 @@ describe('writer setup transaction', () => {
       unregisterWriter: async () => undefined,
     }), /register failed/);
     assert.deepEqual(events, ['abort']);
+  });
+
+  it('does not dispose a writer twice when ownership rejected it after exact cleanup', async () => {
+    const events: string[] = [];
+    await assert.rejects(() => runWriterTransaction({
+      createWriter: async () => fakeWriter(events),
+      prepareWriter: async () => undefined,
+      registerWriter: async () => {
+        events.push('registry-cleanup');
+        throw new WriterOwnershipTransferError('writer lifecycle is stale');
+      },
+      sendRequest: async () => true,
+      unregisterWriter: async () => undefined,
+      retainFailedWriter: async () => { events.push('retain'); },
+    }), /lifecycle/);
+    assert.deepEqual(events, ['registry-cleanup']);
   });
 
   it('unregisters the exact owner and rolls back persistence when send returns false', async () => {

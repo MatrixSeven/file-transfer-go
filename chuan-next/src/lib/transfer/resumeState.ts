@@ -16,10 +16,47 @@ export interface DurableResumeTransition {
   generation: string;
   expectedGeneration?: string | null;
   allowReset?: boolean;
+  resetAwaitingCompletion?: boolean;
 }
+
+export type TransferSaveAdmission =
+  | { createOnly: true }
+  | { expectedGeneration: string | null };
 
 export function isSafeResumeGeneration(value: unknown): value is string {
   return typeof value === 'string' && SAFE_GENERATION.test(value);
+}
+
+export function assertTransferSaveAdmission(
+  existingGeneration: string | null | undefined,
+  admission: TransferSaveAdmission,
+): void {
+  if ('createOnly' in admission) {
+    if (existingGeneration !== undefined) throw new Error('transfer record already exists');
+    return;
+  }
+  if (existingGeneration === undefined || existingGeneration !== admission.expectedGeneration) {
+    throw new Error('transfer record generation compare-and-set failed');
+  }
+}
+
+export function assertTransferDeleteAdmission(
+  current: DurableResumeState,
+  expectedGeneration: string | null,
+  requireAwaitingCompletion: boolean,
+): void {
+  if (current.generation !== expectedGeneration) {
+    throw new Error('delete generation does not match durable checkpoint');
+  }
+  if (
+    requireAwaitingCompletion
+    && (
+      !current.checkpoint.awaitingCompletion
+      || current.completionGeneration !== expectedGeneration
+    )
+  ) {
+    throw new Error('completion generation does not match durable checkpoint');
+  }
 }
 
 export function normalizeDurableResumeState(
@@ -114,6 +151,15 @@ export function transitionDurableResumeState(
   ) {
     throw new Error('checkpoint conflicts with the committed prefix');
   }
+  if (current.checkpoint.awaitingCompletion && !normalized.checkpoint.awaitingCompletion) {
+    const exactCompletionReset = transition.allowReset
+      && transition.resetAwaitingCompletion
+      && hasExpectedGeneration
+      && transition.expectedGeneration === current.generation;
+    if (!exactCompletionReset) {
+      throw new Error('awaiting-completion state requires an explicit exact reset');
+    }
+  }
 
   return {
     checkpoint: normalized.checkpoint,
@@ -204,6 +250,16 @@ export class ResumeGenerationRegistry {
     return true;
   }
 
+  async rebind(fileId: string, expectedGeneration: string, generation: string): Promise<boolean> {
+    if (!isSafeResumeGeneration(generation)) throw new Error('resume generation is invalid');
+    return this.withFileTransition(fileId, async () => {
+      const owner = this.owners.get(fileId);
+      if (!owner || owner.generation !== expectedGeneration) return false;
+      owner.generation = generation;
+      return true;
+    });
+  }
+
   isCurrent(fileId: string, generation: string, transportEpoch?: number): boolean {
     const owner = this.owners.get(fileId);
     return owner?.generation === generation
@@ -222,6 +278,19 @@ export class ResumeGenerationRegistry {
     return this.withFileTransition(fileId, async () => {
       const owner = this.owners.get(fileId);
       if (!owner) return false;
+      await this.stopOwner(fileId, owner, reason);
+      return true;
+    });
+  }
+
+  async abortExact(
+    fileId: string,
+    generation: string,
+    reason: unknown = new Error('resume generation aborted'),
+  ): Promise<boolean> {
+    return this.withFileTransition(fileId, async () => {
+      const owner = this.owners.get(fileId);
+      if (!owner || owner.generation !== generation) return false;
       await this.stopOwner(fileId, owner, reason);
       return true;
     });

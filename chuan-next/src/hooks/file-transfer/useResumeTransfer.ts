@@ -7,12 +7,16 @@ import { transferStorage } from '@/services/transfer/TransferStorage';
 import { createEmptyCheckpoint, type PersistedResumeIdentity, type ResumeCheckpointV2 } from '@/lib/transfer/resumeCheckpoint';
 import { FILE_CHUNK_SIZE, advanceIntegrityHash, sha256Hex } from '@/lib/transfer/protocolV2';
 import { resolveSafeResumeCheckpoint } from '@/lib/transfer/resumeRecovery';
-import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
 import {
   prepareExactResumeRetry,
   ResumeSuppressionRegistry,
 } from '@/lib/transfer/resumeSuppression';
 import { ResumeGenerationRegistry } from '@/lib/transfer/resumeState';
+import {
+  deleteDurableGenerationThenAbortOwner,
+  runResumeSetup,
+} from '@/lib/transfer/resumeOrchestration';
+import { ResumeRefreshGuard } from '@/lib/transfer/resumeRefresh';
 
 export interface PendingTransferInfo {
   id: string;
@@ -33,7 +37,7 @@ interface UseResumeTransferProps {
     checkpoint: PersistedResumeIdentity,
     ownerGeneration: string,
     expectedEpoch: number,
-  ) => boolean;
+  ) => boolean | Promise<boolean>;
   registerStreamWriter: (
     fileId: string,
     writer: FileSystemWritableFileStream,
@@ -42,6 +46,10 @@ interface UseResumeTransferProps {
     expectedEpoch?: number,
   ) => Promise<string>;
   unregisterStreamWriter: (fileId: string, ownerGeneration?: string) => Promise<void>;
+  retainFailedStreamWriter: (
+    fileId: string,
+    writer: FileSystemWritableFileStream,
+  ) => Promise<void>;
 }
 
 const STALE_CLEANUP_MIN_AGE_MS = 30 * 60 * 1000;
@@ -68,6 +76,7 @@ export function useResumeTransfer({
   onSendResumeRequest,
   registerStreamWriter,
   unregisterStreamWriter,
+  retainFailedStreamWriter,
 }: UseResumeTransferProps) {
   const [pendingTransfers, setPendingTransfers] = useState<PendingTransferInfo[]>([]);
   const [showResumeDialog, setShowResumeDialog] = useState(false);
@@ -78,10 +87,14 @@ export function useResumeTransfer({
   const resumeSuppressionsRef = useRef(new ResumeSuppressionRegistry());
   const resumeGenerationsRef = useRef(new ResumeGenerationRegistry());
   const resumeAttemptSequenceRef = useRef(0);
+  const refreshGuardRef = useRef(new ResumeRefreshGuard());
+  const refreshScopeRef = useRef({ enabled, roomCode });
   const transportEpochRef = useRef(transportEpoch);
   const mountedRef = useRef(true);
 
+  refreshScopeRef.current = { enabled, roomCode };
   transportEpochRef.current = transportEpoch;
+  refreshGuardRef.current.synchronize(enabled, roomCode, mountedRef.current);
 
   useEffect(() => {
     showResumeDialogRef.current = showResumeDialog;
@@ -99,9 +112,16 @@ export function useResumeTransfer({
 
   useEffect(() => {
     const resumeGenerations = resumeGenerationsRef.current;
+    const refreshGuard = refreshGuardRef.current;
     mountedRef.current = true;
+    refreshGuard.synchronize(
+      refreshScopeRef.current.enabled,
+      refreshScopeRef.current.roomCode,
+      true,
+    );
     return () => {
       mountedRef.current = false;
+      refreshGuard.synchronize(false, '', false);
       void resumeGenerations.abortAll(new Error('恢复组件已卸载')).catch(error => {
         console.warn('[useResumeTransfer] 卸载时清理恢复任务失败:', error);
       });
@@ -111,13 +131,19 @@ export function useResumeTransfer({
   // 检查待恢复的传输
   const checkPendingTransfers = useCallback(async () => {
     if (!enabled || !roomCode) return [];
+    const refreshGuard = refreshGuardRef.current;
+    refreshGuard.synchronize(enabled, roomCode, mountedRef.current);
+    const refreshToken = refreshGuard.begin();
+    const isCurrentRefresh = () => refreshGuard.isCurrent(refreshToken);
 
     try {
       // 清理过期记录
       await transferStorage.cleanupExpired();
+      if (!isCurrentRefresh()) return [];
 
       // 获取待恢复的传输
       const pending = await transferStorage.getPendingTransfers(roomCode);
+      if (!isCurrentRefresh()) return [];
       const pendingIdSet = new Set(pending.map(t => t.id));
       const suppressions = resumeSuppressionsRef.current;
 
@@ -135,12 +161,13 @@ export function useResumeTransfer({
 
       // 弹窗已打开时，避免被瞬时空结果清空导致“闪现后消失”
       setPendingTransfers(prev => {
+        if (!isCurrentRefresh()) return prev;
         if (infos.length > 0) return infos;
         if (showResumeDialogRef.current && prev.length > 0) return prev;
         return infos;
       });
 
-      if (infos.length > 0 && !resumingTransferRef.current) {
+      if (isCurrentRefresh() && infos.length > 0 && !resumingTransferRef.current) {
         setShowResumeDialog(true);
       }
       return infos;
@@ -167,6 +194,7 @@ export function useResumeTransfer({
   // 非接收模式下关闭恢复弹窗并清空展示状态
   useEffect(() => {
     if (!enabled) {
+      refreshGuardRef.current.synchronize(false, '', mountedRef.current);
       void resumeGenerationsRef.current.abortAll(new Error('已退出文件接收模式')).catch(error => {
         console.warn('[useResumeTransfer] 退出接收模式时清理恢复任务失败:', error);
       });
@@ -187,21 +215,22 @@ export function useResumeTransfer({
     fileType: string,
     handle: FileSystemFileHandle
   ): Promise<PersistedResumeIdentity> => {
+    const initialGeneration = `initial_${Date.now()}_${++resumeAttemptSequenceRef.current}`;
     const expected: PersistedResumeIdentity = {
       fileId,
       fileName,
       fileSize,
       fileType,
-      checkpointGeneration: null,
+      checkpointGeneration: initialGeneration,
       ...createEmptyCheckpoint(fileSize),
     };
     await transferStorage.saveTransfer({
       id: fileId,
       ...expected,
-      generation: null,
+      generation: initialGeneration,
       roomCode,
       fileHandle: handle,
-    });
+    }, { createOnly: true });
 
     console.log(`[useResumeTransfer] 初始化传输记录: ${fileName}`);
     return expected;
@@ -213,10 +242,21 @@ export function useResumeTransfer({
     checkpoint: ResumeCheckpointV2,
     allowReset: boolean = false,
     generation?: string,
-    transition?: { expectedGeneration: string | null },
+    transition?: { expectedGeneration: string | null; resetAwaitingCompletion?: boolean },
   ) => {
     try {
       await transferStorage.updateCheckpoint(fileId, checkpoint, allowReset, generation, transition);
+      if (
+        generation
+        && typeof transition?.expectedGeneration === 'string'
+        && transition.expectedGeneration !== generation
+      ) {
+        await resumeGenerationsRef.current.rebind(
+          fileId,
+          transition.expectedGeneration,
+          generation,
+        );
+      }
     } catch (error) {
       console.error('[useResumeTransfer] 更新进度失败:', error);
       throw error;
@@ -224,10 +264,21 @@ export function useResumeTransfer({
   }, []);
 
   // 标记传输完成
-  const completeTransfer = useCallback(async (fileId: string, generation?: string) => {
+  const completeTransfer = useCallback(async (fileId: string, generation: string) => {
     try {
-      await resumeGenerationsRef.current.abort(fileId, new Error('恢复记录已完成'));
-      await transferStorage.completeTransfer(fileId, generation);
+      await deleteDurableGenerationThenAbortOwner({
+        fileId,
+        generation,
+        deleteDurable: (id, expectedGeneration) => transferStorage.completeTransfer(
+          id,
+          expectedGeneration,
+        ),
+        abortOwner: (id, expectedGeneration) => resumeGenerationsRef.current.abortExact(
+          id,
+          expectedGeneration,
+          new Error('恢复记录已完成'),
+        ),
+      });
       resumeSuppressionsRef.current.release(fileId);
       setPendingTransfers(prev => prev.filter(t => t.id !== fileId));
       console.log(`[useResumeTransfer] 传输完成，已清理记录: ${fileId}`);
@@ -235,6 +286,31 @@ export function useResumeTransfer({
       console.error('[useResumeTransfer] 标记完成失败:', error);
       throw error;
     }
+  }, []);
+
+  const discardTransfer = useCallback(async (
+    fileId: string,
+    generation: string | null,
+  ): Promise<void> => {
+    if (generation) {
+      await deleteDurableGenerationThenAbortOwner({
+        fileId,
+        generation,
+        deleteDurable: (id, expectedGeneration) => transferStorage.discardTransfer(
+          id,
+          expectedGeneration,
+        ),
+        abortOwner: (id, expectedGeneration) => resumeGenerationsRef.current.abortExact(
+          id,
+          expectedGeneration,
+          new Error('恢复记录已丢弃'),
+        ),
+      });
+    } else {
+      await transferStorage.discardTransfer(fileId, null);
+    }
+    resumeSuppressionsRef.current.release(fileId);
+    setPendingTransfers(prev => prev.filter(t => t.id !== fileId));
   }, []);
 
   // 恢复传输
@@ -324,7 +400,10 @@ export function useResumeTransfer({
           checkpoint,
           true,
           attemptGeneration,
-          { expectedGeneration: record.generation },
+          {
+            expectedGeneration: record.generation,
+            ...(record.awaitingCompletion ? { resetAwaitingCompletion: true } : {}),
+          },
         ),
       });
       assertCurrentAttempt();
@@ -351,58 +430,58 @@ export function useResumeTransfer({
         checkpointGeneration: attemptGeneration,
         ...safeCheckpoint,
       };
-      const transaction = await runWriterTransaction({
-        createWriter: async () => {
-          const writable = await record.fileHandle.createWritable({ keepExistingData: true });
-          try {
-            assertCurrentAttempt();
-          } catch (error) {
-            await writable.abort(error).catch(() => undefined);
-            throw error;
-          }
-          return writable;
-        },
-        prepareWriter: async writable => {
-          assertCurrentAttempt();
-          await writable.truncate(safeCheckpoint.committedBytes);
-          assertCurrentAttempt();
-          await writable.seek(safeCheckpoint.committedBytes);
-          assertCurrentAttempt();
-        },
-        registerWriter: async writable => {
-          assertCurrentAttempt();
-          const ownerGeneration = await registerStreamWriter(
-            info.fileId,
-            writable,
-            record.fileHandle,
-            expected,
-            attemptEpoch,
-          );
-          try {
-            assertCurrentAttempt();
-          } catch (error) {
-            await unregisterStreamWriter(info.fileId, ownerGeneration).catch(() => undefined);
-            throw error;
-          }
-          return ownerGeneration;
-        },
-        sendRequest: async ownerGeneration => {
+      const sendRequest = async (ownerGeneration: string) => {
           assertCurrentAttempt();
           if (!suppressions.replaceExact(info.id, suppressionIdentity, ownerGeneration)) return false;
           suppressionIdentity = ownerGeneration;
           for (let attempt = 0; attempt < RESUME_REQUEST_RETRY_TIMES; attempt++) {
             assertCurrentAttempt();
-            if (onSendResumeRequest(expected, ownerGeneration, attemptEpoch)) return true;
+            if (await onSendResumeRequest(expected, ownerGeneration, attemptEpoch)) return true;
             await new Promise(resolve => setTimeout(resolve, RESUME_REQUEST_RETRY_DELAY_MS));
           }
           return false;
+      };
+      const transaction = await runResumeSetup({
+        checkpoint: safeCheckpoint,
+        completionOwnerGeneration: attemptGeneration,
+        sendCompletionOnly: sendRequest,
+        writer: {
+          createWriter: () => record.fileHandle.createWritable({ keepExistingData: true }),
+          prepareWriter: async writable => {
+            assertCurrentAttempt();
+            await writable.truncate(safeCheckpoint.committedBytes);
+            assertCurrentAttempt();
+            await writable.seek(safeCheckpoint.committedBytes);
+            assertCurrentAttempt();
+          },
+          registerWriter: async writable => {
+            assertCurrentAttempt();
+            const ownerGeneration = await registerStreamWriter(
+              info.fileId,
+              writable,
+              record.fileHandle,
+              expected,
+              attemptEpoch,
+            );
+            try {
+              assertCurrentAttempt();
+            } catch (error) {
+              await unregisterStreamWriter(info.fileId, ownerGeneration);
+              throw error;
+            }
+            return ownerGeneration;
+          },
+          sendRequest,
+          unregisterWriter: ownerGeneration => unregisterStreamWriter(info.fileId, ownerGeneration),
+          retainFailedWriter: writer => retainFailedStreamWriter(info.fileId, writer),
         },
-        unregisterWriter: ownerGeneration => unregisterStreamWriter(info.fileId, ownerGeneration),
       });
       assertCurrentAttempt();
       resumeGenerationsRef.current.attachCleanup(info.id, attemptGeneration, async () => {
         suppressions.releaseExact(info.id, transaction.ownerGeneration);
-        await unregisterStreamWriter(info.fileId, transaction.ownerGeneration);
+        if (!transaction.completionOnly) {
+          await unregisterStreamWriter(info.fileId, transaction.ownerGeneration);
+        }
       });
 
       console.log(`[useResumeTransfer] 开始恢复传输: ${info.fileName}, 从块 ${safeCheckpoint.committedChunks} 开始`);
@@ -421,15 +500,13 @@ export function useResumeTransfer({
         if (mountedRef.current) setResumingTransfer(null);
       }
     }
-  }, [isDataChannelReady, onSendResumeRequest, registerStreamWriter, unregisterStreamWriter]);
+  }, [isDataChannelReady, onSendResumeRequest, registerStreamWriter, retainFailedStreamWriter, unregisterStreamWriter]);
 
   // 跳过恢复
   const skipResume = useCallback(async (info: PendingTransferInfo) => {
     try {
-      await resumeGenerationsRef.current.abort(info.id, new Error('用户跳过恢复'));
-      await transferStorage.completeTransfer(info.id);
-      resumeSuppressionsRef.current.release(info.id);
-      setPendingTransfers(prev => prev.filter(t => t.id !== info.id));
+      const record = await transferStorage.getTransfer(info.id);
+      if (record) await discardTransfer(info.id, record.generation);
       if (pendingTransfers.length <= 1) {
         showResumeDialogRef.current = false;
         setShowResumeDialog(false);
@@ -437,15 +514,14 @@ export function useResumeTransfer({
     } catch (error) {
       console.error('[useResumeTransfer] 跳过恢复失败:', error);
     }
-  }, [pendingTransfers.length]);
+  }, [discardTransfer, pendingTransfers.length]);
 
   // 跳过所有恢复
   const skipAllResume = useCallback(async () => {
     try {
       for (const info of pendingTransfers) {
-        await resumeGenerationsRef.current.abort(info.id, new Error('用户跳过全部恢复'));
-        await transferStorage.completeTransfer(info.id);
-        resumeSuppressionsRef.current.release(info.id);
+        const record = await transferStorage.getTransfer(info.id);
+        if (record) await discardTransfer(info.id, record.generation);
       }
       setPendingTransfers([]);
       showResumeDialogRef.current = false;
@@ -453,7 +529,7 @@ export function useResumeTransfer({
     } catch (error) {
       console.error('[useResumeTransfer] 跳过所有恢复失败:', error);
     }
-  }, [pendingTransfers]);
+  }, [discardTransfer, pendingTransfers]);
 
   // 关闭对话框
   const closeResumeDialog = useCallback(() => {
@@ -498,6 +574,7 @@ export function useResumeTransfer({
     initTransfer,
     updateProgress,
     completeTransfer,
+    discardTransfer,
     resumeTransfer,
     prepareResumeRetry,
     skipResume,

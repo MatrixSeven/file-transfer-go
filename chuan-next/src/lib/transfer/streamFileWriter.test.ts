@@ -14,8 +14,9 @@ function fileHandle(writable: Partial<FileSystemWritableFileStream>): FileSystem
 }
 
 describe('StreamFileWriter resource cleanup', () => {
-  it('retains an abort-failed stream so cleanup can be retried exactly', async () => {
+  it('falls back to close when abort fails and releases the exact stream', async () => {
     let abortAttempts = 0;
+    let closeAttempts = 0;
     const writable = {
       truncate: async () => undefined,
       seek: async () => undefined,
@@ -23,16 +24,34 @@ describe('StreamFileWriter resource cleanup', () => {
         abortAttempts += 1;
         if (abortAttempts === 1) throw new Error('abort failed');
       },
-      close: async () => undefined,
+      close: async () => { closeAttempts += 1; },
     };
     const writer = new StreamFileWriter();
     assert.equal(await writer.resume(fileHandle(writable), 0), true);
 
-    assert.equal((await writer.abort()).success, false);
-    assert.equal(writer.getWritable(), writable);
     assert.equal((await writer.abort()).success, true);
     assert.equal(writer.getWritable(), null);
     assert.equal(writer.getFileHandle(), null);
+    assert.equal(abortAttempts, 1);
+    assert.equal(closeAttempts, 1);
+  });
+
+  it('retains the exact stream when abort and close both fail', async () => {
+    const writable = {
+      truncate: async () => undefined,
+      seek: async () => undefined,
+      abort: async () => { throw new Error('abort failed'); },
+      close: async () => { throw new Error('close failed'); },
+    };
+    const writer = new StreamFileWriter();
+    assert.equal(await writer.resume(fileHandle(writable), 0), true);
+
+    const result = await writer.abort();
+
+    assert.equal(result.success, false);
+    assert.match(result.error ?? '', /abort and close both failed/);
+    assert.equal(writer.getWritable(), writable);
+    assert.notEqual(writer.getFileHandle(), null);
   });
 
   it('does not retain a handle when resume permission is denied', async () => {

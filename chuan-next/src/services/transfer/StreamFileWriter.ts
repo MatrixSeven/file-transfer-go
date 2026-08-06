@@ -3,6 +3,8 @@
  * 支持创建新文件和追加写入（断点续传）
  */
 
+import { disposeWriter } from '../../lib/transfer/writerOwnership.ts';
+
 export interface StreamWriterResult {
   success: boolean;
   error?: string;
@@ -140,11 +142,7 @@ export class StreamFileWriter {
       return { success: true };
     }
     try {
-      if (typeof writable.abort === 'function') {
-        await writable.abort(reason);
-      } else {
-        await writable.close();
-      }
+      await disposeWriter(writable, reason);
       if (this.writable === writable) {
         this.writable = null;
         this.handle = null;
@@ -152,7 +150,10 @@ export class StreamFileWriter {
       return { success: true };
     } catch (error) {
       console.error('[StreamFileWriter] 中止失败:', error);
-      return { success: false, error: String(error) };
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
   }
 

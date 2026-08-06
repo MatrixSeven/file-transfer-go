@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { waitForTransaction, type TransactionEventTarget } from './idbTransaction.ts';
+import {
+  createTransactionSettlement,
+  waitForTransaction,
+  type AbortableTransactionEventTarget,
+  type TransactionEventTarget,
+} from './idbTransaction.ts';
 
 function fakeTransaction(): TransactionEventTarget {
   return { oncomplete: null, onerror: null, onabort: null, error: null };
+}
+
+function fakeAbortableTransaction(): AbortableTransactionEventTarget & { abortCalls: number } {
+  return {
+    ...fakeTransaction(),
+    abortCalls: 0,
+    abort() { this.abortCalls += 1; },
+  };
 }
 
 describe('IndexedDB transaction settlement', () => {
@@ -34,4 +47,39 @@ describe('IndexedDB transaction settlement', () => {
       await assert.rejects(() => promise, new RegExp(`${eventName} failed`));
     });
   }
+
+
+  it('keeps a domain validation failure pending until the abort event settles the transaction', async () => {
+    const transaction = fakeAbortableTransaction();
+    const settlement = createTransactionSettlement(transaction, () => 'never');
+    let rejected = false;
+    const promise = settlement.promise.catch(error => {
+      rejected = true;
+      throw error;
+    });
+
+    settlement.abortWith(new Error('generation compare-and-set failed'));
+    await Promise.resolve();
+    assert.equal(transaction.abortCalls, 1);
+    assert.equal(rejected, false);
+
+    transaction.onabort?.(new Event('abort'));
+    await assert.rejects(() => promise, /compare-and-set failed/);
+  });
+
+  it('settles a request failure only through the transaction abort event', async () => {
+    const transaction = fakeAbortableTransaction();
+    const settlement = createTransactionSettlement(transaction, () => 'never');
+    let rejected = false;
+    const promise = settlement.promise.catch(error => {
+      rejected = true;
+      throw error;
+    });
+
+    settlement.abortWith(new Error('request failed'));
+    await Promise.resolve();
+    assert.equal(rejected, false);
+    transaction.onabort?.(new Event('abort'));
+    await assert.rejects(() => promise, /request failed/);
+  });
 });

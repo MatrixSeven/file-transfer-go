@@ -9,6 +9,8 @@ import {
 } from './resumeCheckpoint.ts';
 import {
   ResumeGenerationRegistry,
+  assertTransferDeleteAdmission,
+  assertTransferSaveAdmission,
   normalizeDurableResumeState,
   transitionDurableResumeState,
 } from './resumeState.ts';
@@ -25,6 +27,56 @@ const oneChunkCheckpoint: ResumeCheckpointV2 = {
 };
 
 describe('durable resume generation state', () => {
+  it('admits create-only persistence only when no durable record exists', () => {
+    assert.doesNotThrow(() => assertTransferSaveAdmission(undefined, { createOnly: true }));
+    assert.throws(
+      () => assertTransferSaveAdmission('generation-live', { createOnly: true }),
+      /already exists/,
+    );
+  });
+
+  it('admits replacement persistence only through an exact generation compare-and-set', () => {
+    assert.doesNotThrow(() => assertTransferSaveAdmission(
+      'generation-old',
+      { expectedGeneration: 'generation-old' },
+    ));
+    assert.throws(
+      () => assertTransferSaveAdmission(
+        'generation-new',
+        { expectedGeneration: 'generation-old' },
+      ),
+      /compare-and-set/,
+    );
+  });
+
+  it('rejects a stale completion delete against a replacement durable generation', () => {
+    assert.throws(() => assertTransferDeleteAdmission({
+      checkpoint: {
+        ...oneChunkCheckpoint,
+        totalChunks: 1,
+        committedChunks: 1,
+        committedBytes: FILE_CHUNK_SIZE,
+        awaitingCompletion: true,
+      },
+      generation: 'generation-new',
+      completionGeneration: 'generation-new',
+    }, 'generation-old', true), /does not match/);
+  });
+
+  it('admits only the exact awaiting-completion generation for completion deletion', () => {
+    assert.doesNotThrow(() => assertTransferDeleteAdmission({
+      checkpoint: {
+        ...oneChunkCheckpoint,
+        totalChunks: 1,
+        committedChunks: 1,
+        committedBytes: FILE_CHUNK_SIZE,
+        awaitingCompletion: true,
+      },
+      generation: 'generation-final',
+      completionGeneration: 'generation-final',
+    }, 'generation-final', true));
+  });
+
   it('resets an incompatible legacy layout instead of retaining its prefix', () => {
     const normalized = normalizeDurableResumeState({
       protocolVersion: 1,
@@ -121,6 +173,49 @@ describe('durable resume generation state', () => {
     assert.equal(next.completionGeneration, 'receive-generation-final');
     assert.equal(next.checkpoint.awaitingCompletion, true);
     assert.equal(next.checkpoint.integrityHash, 'a'.repeat(64));
+  });
+
+  it('does not clear awaiting-completion through an ordinary same-generation checkpoint', () => {
+    const completed: ResumeCheckpointV2 = {
+      protocolVersion: PROTOCOL_VERSION,
+      chunkSize: FILE_CHUNK_SIZE,
+      totalChunks: 1,
+      committedChunks: 1,
+      committedBytes: FILE_CHUNK_SIZE,
+      integrityHash: 'a'.repeat(64),
+      awaitingCompletion: true,
+    };
+    assert.throws(() => transitionDurableResumeState({
+      checkpoint: completed,
+      generation: 'receive-generation-final',
+      completionGeneration: 'receive-generation-final',
+    }, { ...completed, awaitingCompletion: false }, FILE_CHUNK_SIZE, {
+      generation: 'receive-generation-final',
+    }), /awaiting-completion/);
+  });
+
+  it('clears awaiting-completion only through an explicit exact reset', () => {
+    const completed: ResumeCheckpointV2 = {
+      protocolVersion: PROTOCOL_VERSION,
+      chunkSize: FILE_CHUNK_SIZE,
+      totalChunks: 1,
+      committedChunks: 1,
+      committedBytes: FILE_CHUNK_SIZE,
+      integrityHash: 'a'.repeat(64),
+      awaitingCompletion: true,
+    };
+    const reset = transitionDurableResumeState({
+      checkpoint: completed,
+      generation: 'receive-generation-final',
+      completionGeneration: 'receive-generation-final',
+    }, createEmptyCheckpoint(FILE_CHUNK_SIZE), FILE_CHUNK_SIZE, {
+      generation: 'receive-generation-reset',
+      expectedGeneration: 'receive-generation-final',
+      allowReset: true,
+      resetAwaitingCompletion: true,
+    });
+    assert.equal(reset.checkpoint.awaitingCompletion, false);
+    assert.equal(reset.generation, 'receive-generation-reset');
   });
 });
 
