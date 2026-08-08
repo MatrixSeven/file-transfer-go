@@ -80,6 +80,11 @@ export class WriterOwnershipRegistry {
     return this.lifecycle;
   }
 
+  reopen(): void {
+    this.lifecycle += 1;
+    this.closed = false;
+  }
+
   isLifecycleCurrent(lifecycle: number): boolean {
     return !this.closed && lifecycle === this.lifecycle;
   }

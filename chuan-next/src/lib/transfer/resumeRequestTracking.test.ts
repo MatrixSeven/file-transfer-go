@@ -117,33 +117,61 @@ describe('resume request tracking', () => {
     assert.equal(requests.has(request.checkpoint.fileId), false);
   });
 
-  for (const disposition of ['terminal-delete', 'nonterminal-retry'] as const) {
-    it(`disposes the exact owner before ${disposition}`, async () => {
-      const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
-      const request = tracked();
-      requests.set(request.checkpoint.fileId, request);
-      const events: string[] = [];
+  it('commits an exact terminal durable delete before disposing its owner and finalizing', async () => {
+    const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
+    const request = tracked();
+    requests.set(request.checkpoint.fileId, request);
+    const events: string[] = [];
 
-      const consumed = await consumeTrackedResumeReject({
-        requests,
-        fileId: request.checkpoint.fileId,
-        requestGeneration: request.requestGeneration,
-        disposeOwner: async (fileId, ownerGeneration) => {
-          events.push(`dispose:${fileId}:${ownerGeneration}`);
-        },
-        onRejected: async current => {
-          events.push(`${disposition}:${current.requestGeneration}`);
-        },
-      });
-
-      assert.equal(consumed, request);
-      assert.deepEqual(events, [
-        'dispose:file_1:owner-request-1',
-        `${disposition}:request-1`,
-      ]);
-      assert.equal(requests.has('file_1'), false);
+    const consumed = await consumeTrackedResumeReject({
+      requests,
+      fileId: request.checkpoint.fileId,
+      requestGeneration: request.requestGeneration,
+      beforeDispose: async current => {
+        events.push(`durable-delete:${current.requestGeneration}`);
+      },
+      disposeOwner: async (fileId, ownerGeneration) => {
+        events.push(`dispose:${fileId}:${ownerGeneration}`);
+      },
+      afterDispose: async current => {
+        events.push(`terminal-finalize:${current.requestGeneration}`);
+      },
     });
-  }
+
+    assert.equal(consumed, request);
+    assert.deepEqual(events, [
+      'durable-delete:request-1',
+      'dispose:file_1:owner-request-1',
+      'terminal-finalize:request-1',
+    ]);
+    assert.equal(requests.has('file_1'), false);
+  });
+
+  it('disposes a nonterminal owner before preparing its retry', async () => {
+    const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
+    const request = tracked();
+    requests.set(request.checkpoint.fileId, request);
+    const events: string[] = [];
+
+    const consumed = await consumeTrackedResumeReject({
+      requests,
+      fileId: request.checkpoint.fileId,
+      requestGeneration: request.requestGeneration,
+      disposeOwner: async (fileId, ownerGeneration) => {
+        events.push(`dispose:${fileId}:${ownerGeneration}`);
+      },
+      afterDispose: async current => {
+        events.push(`retry:${current.requestGeneration}`);
+      },
+    });
+
+    assert.equal(consumed, request);
+    assert.deepEqual(events, [
+      'dispose:file_1:owner-request-1',
+      'retry:request-1',
+    ]);
+    assert.equal(requests.has('file_1'), false);
+  });
 
   it('ignores a stale reject without disposing a replacement owner', async () => {
     const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
@@ -156,7 +184,7 @@ describe('resume request tracking', () => {
       fileId: 'file_1',
       requestGeneration: 'request-old',
       disposeOwner: async () => { events.push('disposed'); },
-      onRejected: async () => { events.push('handled'); },
+      afterDispose: async () => { events.push('handled'); },
     });
 
     assert.equal(consumed, undefined);
@@ -164,7 +192,7 @@ describe('resume request tracking', () => {
     assert.equal(requests.get('file_1'), replacement);
   });
 
-  it('propagates persistence handling failure after the owner is disposed', async () => {
+  it('retains the exact tracked request and writer owner when terminal persistence fails', async () => {
     const requests = new Map<string, TrackedResumeRequest<Checkpoint>>();
     const request = tracked();
     requests.set('file_1', request);
@@ -175,12 +203,14 @@ describe('resume request tracking', () => {
       fileId: 'file_1',
       requestGeneration: 'request-1',
       disposeOwner: async () => { events.push('disposed'); },
-      onRejected: async () => {
-        events.push('persist');
+      beforeDispose: async () => {
+        events.push('durable-delete');
         throw new Error('durable delete failed');
       },
+      afterDispose: async () => { events.push('finalized'); },
     }), /durable delete failed/);
-    assert.deepEqual(events, ['disposed', 'persist']);
+    assert.deepEqual(events, ['durable-delete']);
+    assert.equal(requests.get('file_1'), request);
   });
 
   it('retains the exact tracked request when owner disposal fails so cleanup can retry', async () => {
@@ -193,7 +223,8 @@ describe('resume request tracking', () => {
       fileId: 'file_1',
       requestGeneration: 'request-1',
       disposeOwner: async () => { throw new Error('writer cleanup failed'); },
-      onRejected: async () => undefined,
+      beforeDispose: async () => undefined,
+      afterDispose: async () => undefined,
     }), /writer cleanup failed/);
 
     assert.equal(requests.get('file_1'), request);

@@ -28,6 +28,11 @@ export class TransferGenerationRegistry {
     return this.lifecycle;
   }
 
+  reopen(): void {
+    this.lifecycle += 1;
+    this.closed = false;
+  }
+
   private lifecycleIsCurrent(expected: number): boolean {
     return !this.closed && expected === this.lifecycle;
   }

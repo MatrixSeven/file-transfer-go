@@ -71,8 +71,9 @@ export interface ConsumeResumeRejectOptions<TCheckpoint extends { fileId: string
   requests: Map<string, TrackedResumeRequest<TCheckpoint>>;
   fileId: string;
   requestGeneration: string;
+  beforeDispose?(request: TrackedResumeRequest<TCheckpoint>): Promise<void>;
   disposeOwner(fileId: string, ownerGeneration: string): Promise<void>;
-  onRejected(request: TrackedResumeRequest<TCheckpoint>): Promise<void>;
+  afterDispose?(request: TrackedResumeRequest<TCheckpoint>): Promise<void>;
 }
 
 export async function consumeTrackedResumeReject<TCheckpoint extends { fileId: string }>(
@@ -84,9 +85,10 @@ export async function consumeTrackedResumeReject<TCheckpoint extends { fileId: s
     async () => {
       const request = options.requests.get(options.fileId);
       if (!request || request.requestGeneration !== options.requestGeneration) return undefined;
+      await options.beforeDispose?.(request);
       await options.disposeOwner(options.fileId, request.ownerGeneration);
       if (options.requests.get(options.fileId) === request) options.requests.delete(options.fileId);
-      await options.onRejected(request);
+      await options.afterDispose?.(request);
       return request;
     },
   );

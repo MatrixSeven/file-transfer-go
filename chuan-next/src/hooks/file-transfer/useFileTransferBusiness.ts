@@ -54,6 +54,7 @@ import {
   type ReceiveOwnerScope,
 } from '@/lib/transfer/receiveOwnership';
 import { runAbortRecovery } from '@/lib/transfer/abortRecovery';
+import { claimCompletionOnlyReceiptMetadata } from '@/lib/transfer/resumeOrchestration';
 import {
   captureRecoveryFailureGeneration,
   reduceTransferFailures,
@@ -132,7 +133,7 @@ type ResumeRejectCallback = (payload: ResumeRejectPayload & {
   ownerGeneration: string;
   checkpointGeneration: string | null;
   origin: ResumeRequestOrigin;
-}) => void | Promise<void>;
+}, phase: 'before-dispose' | 'after-dispose') => void | Promise<void>;
 type ProgressUpdateCallback = (
   fileId: string,
   checkpoint: ResumeCheckpointV2,
@@ -478,6 +479,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     const resumeRequests = requestedResumeCheckpoints.current;
     const acceptedCompletion = acceptedCompletionResumes.current;
     const fileRecoveryRequests = requestedFileRecoveryFailures.current;
+    pendingWriterOwnership.current.reopen();
+    orphanedWriters.reopen();
+    outgoingGenerations.current.reopen();
     return () => {
       retryTimers.forEach(timer => clearTimeout(timer));
       retryTimers.clear();
@@ -878,8 +882,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   ): Promise<void> => {
     const pending = pendingStreamWriters.current.get(fileId);
     if (!pending || (ownerGeneration !== undefined && pending.ownerGeneration !== ownerGeneration)) return;
-    pendingStreamWriters.current.delete(fileId);
     await pendingWriterOwnership.current.abort(fileId, pending.ownerGeneration, new Error('pending writer cancelled'));
+    if (pendingStreamWriters.current.get(fileId) === pending) {
+      pendingStreamWriters.current.delete(fileId);
+    }
     console.log('注销流式写入器:', fileId, pending.ownerGeneration);
   }, []);
 
@@ -1210,15 +1216,21 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
                 activeMemoryFileId: activeMemoryReceiveFile.current,
                 generation: message.payload.generation,
               });
-              await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(
-                completedMetadata.id,
-                checkpointFromReceiveState(retryState, true),
-                false,
-                retryState.generation,
-                pending
-                  ? { expectedGeneration: pending.expected.checkpointGeneration }
-                  : undefined,
-              )));
+              await claimCompletionOnlyReceiptMetadata({
+                metadata: completedMetadata,
+                request: completionOnlyRequest,
+                senderGeneration: retryState.generation,
+                checkpoint: checkpointFromReceiveState(retryState, true),
+                persist: async (fileId, checkpoint, senderGeneration, expectedGeneration) => {
+                  await Promise.all([...progressUpdateCallbacks.current].map(cb => cb(
+                    fileId,
+                    checkpoint,
+                    false,
+                    senderGeneration,
+                    { expectedGeneration },
+                  )));
+                },
+              });
               if (pending) {
                 pendingStreamWriters.current.delete(metadata.id);
                 const completionOnlyPending = pending;
@@ -1783,8 +1795,16 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           requests: requestedResumeCheckpoints.current,
           fileId: rejectPayload.fileId,
           requestGeneration: rejectPayload.requestGeneration,
+          beforeDispose: async request => {
+            await Promise.all([...resumeRejectCallbacks.current].map(cb => cb({
+              ...rejectPayload,
+              ownerGeneration: request.ownerGeneration,
+              checkpointGeneration: request.checkpoint.checkpointGeneration,
+              origin: request.origin,
+            }, 'before-dispose')));
+          },
           disposeOwner: unregisterPendingWriter,
-          onRejected: async request => {
+          afterDispose: async request => {
             if (request.origin !== 'manual') {
               await emitFileFailure({
                 fileId: rejectPayload.fileId,
@@ -1798,7 +1818,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
               ownerGeneration: request.ownerGeneration,
               checkpointGeneration: request.checkpoint.checkpointGeneration,
               origin: request.origin,
-            })));
+            }, 'after-dispose')));
           },
         });
         if (!consumed) break;
