@@ -1,4 +1,4 @@
-import { useRef, useCallback } from 'react';
+import { useRef, useCallback, useMemo } from 'react';
 import { WebRTCStateManager } from '../ui/webRTCStore';
 import type { WebRTCMessage, MessageHandler, DataHandler, Unsubscribe } from './types';
 import {
@@ -12,6 +12,7 @@ import {
   type TransportAdmission,
 } from '../../lib/transfer/transportEpoch';
 import { OrderedInboundQueue } from '../../lib/transfer/orderedInboundQueue';
+import { createIdentitySafeRegistry } from './subscriptionRegistry';
 
 // Re-export types for backward compatibility
 export type { WebRTCMessage, MessageHandler, DataHandler };
@@ -34,6 +35,8 @@ export interface WebRTCDataChannelManager {
   closeRelay: (relayWs?: WebSocket) => void;
   /** 清理当前 DataChannel（移除事件处理器 + 关闭 + 解除引用）*/
   cleanupChannel: () => void;
+  /** 释放页面级管理器拥有的通道、回调和入站队列 */
+  dispose: () => void;
 
   // ── 消息收发 ──
 
@@ -102,8 +105,8 @@ export function useWebRTCDataChannelManager(
   }, [stateManager]);
 
   // 处理器注册表
-  const messageHandlers = useRef<Map<string, MessageHandler>>(new Map());
-  const dataHandlers = useRef<Map<string, DataHandler>>(new Map());
+  const messageHandlers = useRef(createIdentitySafeRegistry<string, MessageHandler>());
+  const dataHandlers = useRef(createIdentitySafeRegistry<string, DataHandler>());
   const inboundQueues = useRef<WeakMap<object, OrderedInboundQueue<TransportAdmission>>>(new WeakMap());
 
   // ────────────────────────────────────────
@@ -481,6 +484,15 @@ export function useWebRTCDataChannelManager(
     }
   }, [detachAndCloseDataChannel, transportEpochController]);
 
+  const dispose = useCallback(() => {
+    fallbackCallbackRef.current = null;
+    cleanupChannel();
+    closeRelay();
+    messageHandlers.current.clear();
+    dataHandlers.current.clear();
+    inboundQueues.current = new WeakMap();
+  }, [cleanupChannel, closeRelay]);
+
   const handleRelayMessage = useCallback((event: MessageEvent, relayWs: WebSocket) => {
     dispatchIncoming(
       event,
@@ -559,17 +571,11 @@ export function useWebRTCDataChannelManager(
   // ────────────────────────────────────────
 
   const registerMessageHandler = useCallback((channel: string, handler: MessageHandler): Unsubscribe => {
-    messageHandlers.current.set(channel, handler);
-    return () => {
-      messageHandlers.current.delete(channel);
-    };
+    return messageHandlers.current.register(channel, handler);
   }, []);
 
   const registerDataHandler = useCallback((channel: string, handler: DataHandler): Unsubscribe => {
-    dataHandlers.current.set(channel, handler);
-    return () => {
-      dataHandlers.current.delete(channel);
-    };
+    return dataHandlers.current.register(channel, handler);
   }, []);
 
   // ────────────────────────────────────────
@@ -626,7 +632,7 @@ export function useWebRTCDataChannelManager(
     });
   }, [getActiveSendTransport, transportEpochController]);
 
-  return {
+  return useMemo(() => ({
     get transportEpoch() {
       return transportEpochController.current;
     },
@@ -634,6 +640,7 @@ export function useWebRTCDataChannelManager(
     switchToRelay,
     closeRelay,
     cleanupChannel,
+    dispose,
     handleRelayMessage,
     sendMessage,
     sendData,
@@ -644,5 +651,22 @@ export function useWebRTCDataChannelManager(
     waitForBufferDrain,
     setFallbackCallback,
     setTransferActivity,
-  };
+  }), [
+    cleanupChannel,
+    closeRelay,
+    createDataChannel,
+    dispose,
+    getBufferedAmount,
+    getChannelState,
+    handleRelayMessage,
+    registerDataHandler,
+    registerMessageHandler,
+    sendData,
+    sendMessage,
+    setFallbackCallback,
+    setTransferActivity,
+    switchToRelay,
+    transportEpochController,
+    waitForBufferDrain,
+  ]);
 }
