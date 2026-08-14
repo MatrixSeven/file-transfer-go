@@ -6,18 +6,23 @@ export interface IdentitySafeRegistry<K, V> {
 }
 
 export function createIdentitySafeRegistry<K, V>(): IdentitySafeRegistry<K, V> {
-  const entries = new Map<K, V>();
+  const entries = new Map<K, { value: V }>();
 
   return {
-    get: key => entries.get(key),
-    values: () => entries.values(),
+    get: key => entries.get(key)?.value,
+    values: function* values() {
+      for (const entry of entries.values()) {
+        yield entry.value;
+      }
+    },
     register: (key, value) => {
-      entries.set(key, value);
+      const entry = { value };
+      entries.set(key, entry);
       let active = true;
       return () => {
         if (!active) return;
         active = false;
-        if (entries.get(key) === value) {
+        if (entries.get(key) === entry) {
           entries.delete(key);
         }
       };
