@@ -1,6 +1,10 @@
 import { useState, useCallback, useEffect, useRef, type SetStateAction } from 'react';
 import type { FileInfo } from '@/types';
-import { reconcileFileSelections, type FileSelection } from '@/lib/transfer/fileSelection';
+import {
+  reconcileFileSelections,
+  updateFileProgressById,
+  type FileSelection,
+} from '@/lib/transfer/fileSelection';
 
 interface UseFileStateManagerProps {
   mode: 'send' | 'receive';
@@ -86,34 +90,7 @@ export const useFileStateManager = ({
 
   // 更新文件进度
   const updateFileProgress = useCallback((fileId: string, _fileName: string, progress: number, speed?: number, eta?: number) => {
-    const newStatus = progress >= 100 ? 'completed' as const : 'downloading' as const;
-    setFileList(prev => {
-      let changed = false;
-      const next = prev.map(item => {
-        if (item.id !== fileId) {
-          return item;
-        }
-        const nextSpeed = newStatus === 'completed' ? undefined : (speed !== undefined ? speed : item.speed);
-        const nextEta = newStatus === 'completed' ? undefined : (eta !== undefined ? eta : item.eta);
-        if (
-          item.progress === progress &&
-          item.status === newStatus &&
-          item.speed === nextSpeed &&
-          item.eta === nextEta
-        ) {
-          return item;
-        }
-        changed = true;
-        return {
-          ...item,
-          progress,
-          status: newStatus,
-          speed: nextSpeed,
-          eta: nextEta
-        };
-      });
-      return changed ? next : prev;
-    });
+    setFileList(prev => updateFileProgressById(prev, fileId, progress, speed, eta));
   }, []);
 
   // 仅在文件选择结构或连接状态变化时同步目录，避免把高频进度更新发回接收端。

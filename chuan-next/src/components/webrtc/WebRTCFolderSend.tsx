@@ -5,7 +5,13 @@ import { Button } from '@/components/ui/button';
 import { ChevronDown, ChevronRight, File as FileIcon, Folder, FolderOpen, FolderSync, Upload } from 'lucide-react';
 import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
-import type { FileInfo, FolderNode, FolderSyncPayload } from '@/types';
+import {
+  buildFolderSyncPayload,
+  collectDroppedFolderFiles,
+  directoryInputSelections,
+  type FolderFileSelection,
+} from '@/lib/transfer/folderTraversal';
+import type { FolderSyncPayload } from '@/types';
 
 interface FileProgress {
   fileName: string;
@@ -40,6 +46,7 @@ export function WebRTCFolderSend({
   const folderInputRef = useRef<HTMLInputElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [supportsDirectoryDrop, setSupportsDirectoryDrop] = useState(false);
+  const [selectionError, setSelectionError] = useState('');
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set(['']));
 
   useEffect(() => {
@@ -77,55 +84,23 @@ export function WebRTCFolderSend({
     return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
   };
 
-  const buildPayload = (files: File[]): { payload: FolderSyncPayload; map: Map<string, File> } => {
-    const folderMap = new Map<string, FolderNode>();
-    const fileMap = new Map<string, File>();
-    const now = Date.now();
-
-    const generatedFiles: FileInfo[] = files.map((file, index) => {
-      const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-      const normalizedPath = relativePath.replace(/^\/+/, '');
-      const segments = normalizedPath.split('/');
-      const folderPath = segments.length > 1 ? segments.slice(0, -1).join('/') : '(根目录)';
-
-      const node = folderMap.get(folderPath) || {
-        path: folderPath,
-        name: folderPath === '(根目录)' ? folderPath : segments.slice(-2, -1)[0] || folderPath,
-        fileCount: 0,
-        totalSize: 0,
-      };
-      node.fileCount += 1;
-      node.totalSize += file.size;
-      folderMap.set(folderPath, node);
-
-      const id = `folder_${now}_${index}_${Math.random().toString(36).slice(2, 8)}`;
-      fileMap.set(id, file);
-
-      return {
-        id,
-        name: normalizedPath,
-        size: file.size,
-        type: file.type,
-        status: 'ready',
-        progress: 0,
-        lastModified: file.lastModified,
-      };
-    });
-
-    return {
-      payload: {
-        folders: Array.from(folderMap.values()).sort((a, b) => a.path.localeCompare(b.path)),
-        files: generatedFiles,
-      },
-      map: fileMap,
-    };
+  const applySelections = (entries: readonly FolderFileSelection[]) => {
+    const built = buildFolderSyncPayload(entries);
+    setSelectionError('');
+    onPayloadChange(built.payload, built.fileMap);
   };
 
   const handleFolderInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
-    const built = buildPayload(files);
-    onPayloadChange(built.payload, built.map);
+    try {
+      applySelections(directoryInputSelections(files));
+    } catch (error) {
+      console.error('目录选择无效:', error);
+      setSelectionError('目录包含无效路径，已拒绝选择；请重新选择目录');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -142,14 +117,21 @@ export function WebRTCFolderSend({
     }
   };
 
-  const handleDrop = (e: React.DragEvent) => {
+  const handleDrop = async (e: React.DragEvent) => {
     if (!supportsDirectoryDrop) return;
     e.preventDefault();
     setIsDragOver(false);
-    const files = Array.from(e.dataTransfer.files || []);
-    if (files.length === 0) return;
-    const built = buildPayload(files);
-    onPayloadChange(built.payload, built.map);
+    try {
+      const entries = await collectDroppedFolderFiles(Array.from(e.dataTransfer.items));
+      if (entries.length === 0) {
+        setSelectionError('拖入的目录中没有可传输文件');
+        return;
+      }
+      applySelections(entries);
+    } catch (error) {
+      console.error('目录拖放遍历失败:', error);
+      setSelectionError('无法读取目录结构；请使用最新版 Chrome/Edge 后重试');
+    }
   };
 
   const summary = useMemo(() => {
@@ -471,6 +453,12 @@ export function WebRTCFolderSend({
             )}
           </div>
         </>
+      )}
+
+      {selectionError && (
+        <p role="alert" className="text-sm text-red-600 text-center">
+          {selectionError}
+        </p>
       )}
 
       <input
