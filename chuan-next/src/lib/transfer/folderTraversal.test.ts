@@ -107,6 +107,8 @@ describe('folder input payloads', () => {
   });
 
   it('budgets an iterable without length before reading an over-limit file path', () => {
+    let nextCalls = 0;
+    let yielded = 0;
     let thirdPathReads = 0;
     const third = fakeFile('three.txt') as File & { webkitRelativePath?: string };
     Object.defineProperty(third, 'webkitRelativePath', {
@@ -115,16 +117,32 @@ describe('folder input payloads', () => {
         return 'root/three.txt';
       },
     });
-    const files = [
+    const source = [
       Object.assign(fakeFile('one.txt'), { webkitRelativePath: 'root/one.txt' }),
       Object.assign(fakeFile('two.txt'), { webkitRelativePath: 'root/two.txt' }),
       third,
+      Object.assign(fakeFile('four.txt'), { webkitRelativePath: 'root/four.txt' }),
     ];
+    const files: IterableIterator<File> = {
+      next() {
+        nextCalls += 1;
+        if (yielded >= source.length) return { done: true, value: undefined };
+        const value = source[yielded];
+        yielded += 1;
+        return { done: false, value };
+      },
+      [Symbol.iterator]() {
+        return this;
+      },
+    };
 
     assert.throws(
       () => directoryInputSelections(files, { maxEntries: 2 }),
       /entry count/i,
     );
+    assert.equal('length' in files, false);
+    assert.equal(nextCalls, 3);
+    assert.equal(yielded, 3);
     assert.equal(thirdPathReads, 0);
   });
 

@@ -91,10 +91,12 @@ export function WebRTCFolderSend({
   };
 
   const handleFolderInput = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    if (files.length === 0) return;
+    const files = e.target.files;
+    if (!files) return;
     try {
-      applySelections(directoryInputSelections(files));
+      const entries = directoryInputSelections(files);
+      if (entries.length === 0) return;
+      applySelections(entries);
     } catch (error) {
       console.error('目录选择无效:', error);
       setSelectionError(`目录无法发送: ${error instanceof Error ? error.message : String(error)}`);
@@ -122,7 +124,7 @@ export function WebRTCFolderSend({
     e.preventDefault();
     setIsDragOver(false);
     try {
-      const entries = await collectDroppedFolderFiles(Array.from(e.dataTransfer.items));
+      const entries = await collectDroppedFolderFiles(e.dataTransfer.items);
       if (entries.length === 0) {
         setSelectionError('拖入的目录中没有可传输文件');
         return;
