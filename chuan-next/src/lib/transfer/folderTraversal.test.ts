@@ -88,6 +88,65 @@ describe('folder input payloads', () => {
 
     assert.throws(() => buildFolderSyncPayload(entries), /entry count exceeds/i);
   });
+
+  it('preflights a FileList-like length before iterating or materializing it', () => {
+    let iterations = 0;
+    const files = {
+      length: 3,
+      *[Symbol.iterator]() {
+        iterations += 1;
+        yield Object.assign(fakeFile('one.txt'), { webkitRelativePath: 'root/one.txt' });
+      },
+    };
+
+    assert.throws(
+      () => directoryInputSelections(files, { maxEntries: 2 }),
+      /entry count/i,
+    );
+    assert.equal(iterations, 0);
+  });
+
+  it('budgets an iterable without length before reading an over-limit file path', () => {
+    let thirdPathReads = 0;
+    const third = fakeFile('three.txt') as File & { webkitRelativePath?: string };
+    Object.defineProperty(third, 'webkitRelativePath', {
+      get() {
+        thirdPathReads += 1;
+        return 'root/three.txt';
+      },
+    });
+    const files = [
+      Object.assign(fakeFile('one.txt'), { webkitRelativePath: 'root/one.txt' }),
+      Object.assign(fakeFile('two.txt'), { webkitRelativePath: 'root/two.txt' }),
+      third,
+    ];
+
+    assert.throws(
+      () => directoryInputSelections(files, { maxEntries: 2 }),
+      /entry count/i,
+    );
+    assert.equal(thirdPathReads, 0);
+  });
+
+  it('stops directory input materialization as soon as aggregate bytes exceed the budget', () => {
+    let yielded = 0;
+    const files = {
+      *[Symbol.iterator]() {
+        yielded += 1;
+        yield Object.assign(fakeFile('one.bin', 2), { webkitRelativePath: 'root/one.bin' });
+        yielded += 1;
+        yield Object.assign(fakeFile('two.bin', 2), { webkitRelativePath: 'root/two.bin' });
+        yielded += 1;
+        yield Object.assign(fakeFile('three.bin', 1), { webkitRelativePath: 'root/three.bin' });
+      },
+    };
+
+    assert.throws(
+      () => directoryInputSelections(files, { maxAggregateFileBytes: 3 }),
+      /aggregate file size/i,
+    );
+    assert.equal(yielded, 2);
+  });
 });
 
 describe('recursive drag and drop traversal', () => {
@@ -214,6 +273,121 @@ describe('recursive drag and drop traversal', () => {
     assert.deepEqual(await collectDroppedFolderFiles([item]), [
       { file: fallbackFile, relativePath: 'fallback.txt' },
     ]);
+  });
+
+  it('rejects the first modern leaf above the entry budget before getFile', async () => {
+    const getFileCalls = [0, 0, 0];
+    const root = {
+      kind: 'directory' as const,
+      name: 'root',
+      async *values() {
+        for (let index = 0; index < 3; index += 1) {
+          yield {
+            kind: 'file' as const,
+            name: `${index}.txt`,
+            getFile: async () => {
+              getFileCalls[index] += 1;
+              return fakeFile(`${index}.txt`);
+            },
+          };
+        }
+      },
+    };
+
+    await assert.rejects(
+      () => collectDroppedFolderFiles(
+        [{ getAsFileSystemHandle: async () => root }],
+        { maxEntries: 2 },
+      ),
+      /entry count/i,
+    );
+    assert.deepEqual(getFileCalls, [1, 1, 0]);
+  });
+
+  it('rejects the first WebKit repeated-batch leaf above the budget before file()', async () => {
+    const fileCalls = [0, 0, 0];
+    const entries = fileCalls.map((_, index) => ({
+      isFile: true as const,
+      isDirectory: false as const,
+      name: `${index}.txt`,
+      file(success: (file: File) => void) {
+        fileCalls[index] += 1;
+        success(fakeFile(`${index}.txt`));
+      },
+    }));
+    let batchIndex = 0;
+    const root = {
+      isFile: false as const,
+      isDirectory: true as const,
+      name: 'root',
+      createReader() {
+        const batches = [[entries[0]], [entries[1]], [entries[2]], []];
+        return {
+          readEntries(success: (batch: typeof entries) => void) {
+            success(batches[batchIndex++] ?? []);
+          },
+        };
+      },
+    };
+
+    await assert.rejects(
+      () => collectDroppedFolderFiles(
+        [{ webkitGetAsEntry: () => root }],
+        { maxEntries: 2 },
+      ),
+      /entry count/i,
+    );
+    assert.deepEqual(fileCalls, [1, 1, 0]);
+  });
+
+  it('rejects a known over-budget modern path before getFile', async () => {
+    let getFileCalls = 0;
+    const fileHandle = {
+      kind: 'file' as const,
+      name: 'too-long.txt',
+      getFile: async () => {
+        getFileCalls += 1;
+        return fakeFile('too-long.txt');
+      },
+    };
+
+    await assert.rejects(
+      () => collectDroppedFolderFiles(
+        [{ getAsFileSystemHandle: async () => fileHandle }],
+        { maxPathBytes: 4 },
+      ),
+      /path bytes/i,
+    );
+    assert.equal(getFileCalls, 0);
+  });
+
+  it('stops traversal immediately after a read exceeds aggregate bytes', async () => {
+    const getFileCalls = [0, 0, 0];
+    const root = {
+      kind: 'directory' as const,
+      name: 'root',
+      async *values() {
+        for (let index = 0; index < 3; index += 1) {
+          yield {
+            kind: 'file' as const,
+            name: `${index}.bin`,
+            getFile: async () => {
+              getFileCalls[index] += 1;
+              return fakeFile(`${index}.bin`, index < 2 ? 2 : 1);
+            },
+          };
+        }
+      },
+    };
+
+    await assert.rejects(
+      () => collectDroppedFolderFiles(
+        [{ getAsFileSystemHandle: async () => root }],
+        { maxAggregateFileBytes: 3 },
+      ),
+      /aggregate file size/i,
+    );
+    assert.deepEqual(getFileCalls, [1, 1, 0]);
   });
 });
 
