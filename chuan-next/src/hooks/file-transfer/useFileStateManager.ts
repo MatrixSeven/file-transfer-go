@@ -1,9 +1,8 @@
 import { useState, useCallback, useEffect, useRef, type SetStateAction } from 'react';
 import type { FileInfo } from '@/types';
 import {
-  reconcileFileSelections,
+  reconcileFileSelectionMap,
   updateFileProgressById,
-  type FileSelection,
 } from '@/lib/transfer/fileSelection';
 
 interface UseFileStateManagerProps {
@@ -20,26 +19,21 @@ export const useFileStateManager = ({
   isPeerConnected
 }: UseFileStateManagerProps) => {
   const [selectedFiles, setSelectedFilesState] = useState<File[]>([]);
-  const selectionsRef = useRef<FileSelection[]>([]);
+  const selectionsRef = useRef<Map<string, File>>(new Map());
   const [selectionRevision, setSelectionRevision] = useState(0);
   const [fileList, setFileList] = useState<FileInfo[]>([]);
   const [downloadedFiles, setDownloadedFiles] = useState<Map<string, File>>(new Map());
 
-  // 生成文件ID
-  const generateFileId = useCallback(() => {
-    return Date.now().toString(36) + Math.random().toString(36).substr(2);
-  }, []);
-
   const setSelectedFiles = useCallback((action: SetStateAction<File[]>) => {
-    const currentFiles = selectionsRef.current.map(selection => selection.file);
+    const currentFiles = Array.from(selectionsRef.current.values());
     const nextFiles = typeof action === 'function' ? action(currentFiles) : action;
-    const nextSelections = reconcileFileSelections(selectionsRef.current, nextFiles, generateFileId);
+    const nextSelections = reconcileFileSelectionMap(selectionsRef.current, nextFiles);
     selectionsRef.current = nextSelections;
-    setSelectedFilesState(nextFiles);
+    setSelectedFilesState(Array.from(nextSelections.values()));
     setSelectionRevision(revision => revision + 1);
     setFileList(current => {
       const currentById = new Map(current.map(info => [info.id, info]));
-      return nextSelections.map(({ id, file }) => currentById.get(id) ?? {
+      return Array.from(nextSelections, ([id, file]) => currentById.get(id) ?? {
         id,
         name: file.name,
         size: file.size,
@@ -48,10 +42,10 @@ export const useFileStateManager = ({
         progress: 0,
       });
     });
-  }, [generateFileId]);
+  }, []);
 
   const getSelectedFileById = useCallback((fileId: string): File | undefined => (
-    selectionsRef.current.find(selection => selection.id === fileId)?.file
+    selectionsRef.current.get(fileId)
   ), []);
 
   // 文件选择处理
@@ -65,7 +59,7 @@ export const useFileStateManager = ({
   // 清空文件
   const clearFiles = useCallback(() => {
     console.log('=== 清空文件 ===');
-    selectionsRef.current = [];
+    selectionsRef.current = new Map();
     setSelectedFiles([]);
     setFileList([]);
   }, [setSelectedFiles]);
@@ -73,7 +67,7 @@ export const useFileStateManager = ({
   // 重置状态
   const resetFiles = useCallback(() => {
     console.log('=== 重置文件状态 ===');
-    selectionsRef.current = [];
+    selectionsRef.current = new Map();
     setSelectedFiles([]);
     setFileList([]);
     setDownloadedFiles(new Map());
@@ -96,7 +90,7 @@ export const useFileStateManager = ({
   // 仅在文件选择结构或连接状态变化时同步目录，避免把高频进度更新发回接收端。
   useEffect(() => {
     if (isPeerConnected && mode === 'send' && pickupCode) {
-      const catalog: FileInfo[] = selectionsRef.current.map(({ id, file }) => ({
+      const catalog: FileInfo[] = Array.from(selectionsRef.current, ([id, file]) => ({
         id,
         name: file.name,
         size: file.size,

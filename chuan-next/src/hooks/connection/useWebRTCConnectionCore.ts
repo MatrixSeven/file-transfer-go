@@ -8,6 +8,7 @@ import { WebRTCDataChannelManager } from './useWebRTCDataChannelManager';
 import { WebRTCTrackManager } from './useWebRTCTrackManager';
 import {
   WEBRTC_PROTOCOL_VERSION,
+  type WebRTCMessage,
   type WebRTCSessionReadyPayload,
 } from './types';
 import {
@@ -31,6 +32,7 @@ import {
   shutdownCurrentTransport,
   type RelayShutdownCause,
 } from '../../lib/transfer/transportEpoch';
+import { parseBoundedControlMessage } from '../../lib/transfer/controlMessage';
 
 type ConnectionPhase =
   | 'idle'
@@ -41,6 +43,11 @@ type ConnectionPhase =
   | 'p2p-ready'
   | 'relay-connecting'
   | 'relay-ready';
+
+type SignalingMessage = WebRTCMessage & {
+  code?: string;
+  error?: string;
+};
 
 type FallbackReason =
   | 'ice-failed'
@@ -541,7 +548,7 @@ export function useWebRTCConnectionCore(
         // 文本消息：先检查是否是中继控制消息
         if (typeof event.data === 'string') {
           try {
-            const msg = JSON.parse(event.data);
+            const msg = parseBoundedControlMessage<Record<string, unknown>>(event.data);
             
             // 中继服务的控制消息
             if (msg.type === 'relay-ready') {
@@ -1181,7 +1188,7 @@ export function useWebRTCConnectionCore(
       ws.onmessage = async (event) => {
         if (!signalingAttempts.isCurrent(attempt, ws) || !isCurrentSocketEvent(wsRef.current, ws)) return;
         try {
-          const message = JSON.parse(event.data);
+          const message = parseBoundedControlMessage<SignalingMessage>(event.data);
           console.log('[ConnectionCore] 📨 收到信令消息:', message.type);
 
           switch (message.type) {
