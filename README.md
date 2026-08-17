@@ -164,6 +164,6 @@ MIT License
 
 ⭐ 如果觉得这个项目对你有帮助，请给个星标！
 
-[![Star History Chart](https://api.star-history.com/svg?repos=MatrixSeven/file-transfer-go&type=timeline)]
+[![Star History Chart](https://star-history.dera.page/svg?repos=MatrixSeven/file-transfer-go&type=timeline)]
 
 </div>
