@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { reconcileFileSelections } from './fileSelection.ts';
+import { reconcileFileSelections, updateFileProgressById } from './fileSelection.ts';
 
 function fakeFile(name: string, size: number): File {
   return { name, size, type: 'application/octet-stream' } as File;
@@ -32,5 +32,27 @@ describe('file selection identity', () => {
 
     assert.deepEqual(remaining.map(item => item.id), [initial[1].id]);
     assert.equal(remaining[0].file, second);
+  });
+
+  it('updates progress only for the requested ID when names are identical', () => {
+    const files = [
+      { id: 'first', name: 'same.bin', status: 'ready' as const, progress: 0 },
+      { id: 'second', name: 'same.bin', status: 'ready' as const, progress: 0 },
+    ];
+
+    const updated = updateFileProgressById(files, 'second', 37, 1_024, 9);
+
+    assert.deepEqual(updated, [
+      files[0],
+      {
+        id: 'second',
+        name: 'same.bin',
+        status: 'downloading',
+        progress: 37,
+        speed: 1_024,
+        eta: 9,
+      },
+    ]);
+    assert.equal(updated[0], files[0]);
   });
 });

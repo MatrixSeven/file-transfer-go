@@ -38,6 +38,7 @@ import { disposeWriter, WriterOwnershipRegistry } from '@/lib/transfer/writerOwn
 import { TransferGenerationRegistry } from '@/lib/transfer/transferGeneration';
 import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
 import { attemptControlSend } from '@/lib/transfer/controlRetry';
+import { normalizeFolderSyncPayload } from '@/lib/transfer/folderTraversal';
 import {
   CompletionReceiptRegistry,
   CompletionResponderRegistry,
@@ -1688,7 +1689,13 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         break;
 
       case 'folder-list':
-        folderListCallbacks.current.forEach(cb => cb(message.payload));
+        try {
+          const payload = normalizeFolderSyncPayload(message.payload);
+          folderListCallbacks.current.forEach(cb => cb(payload));
+        } catch (folderListError) {
+          console.error('拒绝不安全的目录列表:', folderListError);
+          updateState({ error: '收到不安全的目录列表，已拒绝目录同步' });
+        }
         break;
 
       case 'folder-list-request':

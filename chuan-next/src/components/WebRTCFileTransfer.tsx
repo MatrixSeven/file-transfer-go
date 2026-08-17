@@ -16,6 +16,7 @@ import { generateShortUrl } from '@/lib/short-code';
 import { advanceFolderAfterFailure, LazyFolderQueue } from '@/lib/transfer/lazyFolderQueue';
 import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
 import { canRequestFile, shouldClearTransferQueue } from '@/lib/transfer/transferFailureState';
+import { normalizeRelativePath, selectFolderFiles } from '@/lib/transfer/folderTraversal';
 import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
 import PasswordDialog from '@/components/ui/password-dialog';
@@ -45,7 +46,7 @@ interface FolderDownloadDescriptor {
 async function ensureNestedDirectory(root: FileSystemDirectoryHandle, segments: string[]) {
   let current = root;
   for (const segment of segments) {
-    if (!segment || segment === '(根目录)') continue;
+    normalizeRelativePath(segment);
     current = await current.getDirectoryHandle(segment, { create: true });
   }
   return current;
@@ -602,11 +603,13 @@ export const WebRTCFileTransfer: React.FC = () => {
       let expected: Awaited<ReturnType<typeof initTransfer>> | undefined;
       let destinationHandle: FileSystemFileHandle | undefined;
       try {
+        const safeRelativePath = normalizeRelativePath(relativePath);
         await runWriterTransaction({
           persist: async () => {
             assertDescriptorActive();
-            const parts = relativePath.split('/');
-            const filename = parts.pop() || relativePath;
+            const parts = safeRelativePath.split('/');
+            const filename = parts.pop();
+            if (!filename) throw new Error('目录文件路径缺少文件名');
             const directory = await ensureNestedDirectory(rootHandle, parts);
             destinationHandle = await directory.getFileHandle(filename, { create: true });
             assertDescriptorActive();
@@ -1046,8 +1049,11 @@ export const WebRTCFileTransfer: React.FC = () => {
       const fileInfo = fileList.find(f => f.id === fileId) || receivedFolderPayload.files.find(f => f.id === fileId);
       if (fileInfo) {
         try {
+          const suggestedName = receiveType === 'folder'
+            ? normalizeRelativePath(fileInfo.name).split('/').at(-1)!
+            : fileInfo.name;
           const handle = await window.showSaveFilePicker({
-            suggestedName: fileInfo.name,
+            suggestedName,
           });
           let expected: Awaited<ReturnType<typeof initTransfer>> | undefined;
           await runWriterTransaction({
@@ -1094,10 +1100,15 @@ export const WebRTCFileTransfer: React.FC = () => {
       return;
     }
 
-    const targetFiles = receivedFolderPayload.files.filter(file =>
-      folderPath === '(根目录)' ? !file.name.includes('/') : file.name.startsWith(`${folderPath}/`)
-    );
-    if (targetFiles.length === 0) {
+    let selectedFiles;
+    try {
+      selectedFiles = selectFolderFiles(receivedFolderPayload, folderPath);
+    } catch (pathError) {
+      console.error('拒绝不安全的目录路径:', pathError);
+      showToast('目录列表包含不安全路径，已拒绝同步', 'error');
+      return;
+    }
+    if (selectedFiles.length === 0) {
       showToast('该目录下无文件可同步', 'error');
       return;
     }
@@ -1105,16 +1116,15 @@ export const WebRTCFileTransfer: React.FC = () => {
     if (typeof window !== 'undefined' && window.showDirectoryPicker) {
       try {
         const rootHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-        const basePrefix = folderPath === '(根目录)' ? '' : `${folderPath}/`;
-        const descriptors = targetFiles.map(fileInfo => {
-          const relativePath = basePrefix && fileInfo.name.startsWith(basePrefix)
-            ? fileInfo.name.slice(basePrefix.length)
-            : fileInfo.name;
-          return { id: fileInfo.id, fileInfo, rootHandle, relativePath };
-        });
+        const descriptors = selectedFiles.map(({ fileInfo, relativePath }) => ({
+          id: fileInfo.id,
+          fileInfo,
+          rootHandle,
+          relativePath,
+        }));
         folderDownloadQueueRef.current.enqueue(descriptors);
         void startNextFolderDownload();
-        showToast(`已发起 ${targetFiles.length} 个文件同步`, 'success');
+        showToast(`已发起 ${selectedFiles.length} 个文件同步`, 'success');
         return;
       } catch (e: unknown) {
         if (e instanceof DOMException && e.name === 'AbortError') return;
