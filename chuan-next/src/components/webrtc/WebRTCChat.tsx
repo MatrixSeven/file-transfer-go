@@ -10,7 +10,7 @@ import { useToast } from '@/components/ui/toast-simple';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   MessageSquare, Image, Send, Copy, Check, Upload,
-  X, ImageIcon, Download
+  X, ImageIcon, Download, Trash2
 } from 'lucide-react';
 import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
@@ -360,14 +360,17 @@ export const WebRTCChat: React.FC = () => {
   const handleSend = useCallback(() => {
     const text = inputText.trim();
     if (!text || !connection.isPeerConnected) return;
-    chat.sendTextMessage(text);
+    if (!chat.sendTextMessage(text)) {
+      showToast('消息内容不能超过 100KB', 'error');
+      return;
+    }
     setInputText('');
 
     // 重置 textarea 高度
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
-  }, [inputText, connection.isPeerConnected, chat]);
+  }, [inputText, connection.isPeerConnected, chat, showToast]);
 
   // ── 文本输入 ──
 
@@ -407,7 +410,9 @@ export const WebRTCChat: React.FC = () => {
       showToast('等待对方加入后才能发送图片', 'error');
       return;
     }
-    chat.sendImage(file);
+    if (!chat.sendImage(file)) {
+      showToast('图片无法发送，请检查类型、大小和连接状态', 'error');
+    }
     e.target.value = '';
   }, [connection.isPeerConnected, chat, showToast]);
 
@@ -427,12 +432,19 @@ export const WebRTCChat: React.FC = () => {
             showToast('等待对方加入后才能发送图片', 'error');
             return;
           }
-          chat.sendImage(file);
+          if (!chat.sendImage(file)) {
+            showToast('图片无法发送，请检查类型、大小和连接状态', 'error');
+          }
         }
         break;
       }
     }
   }, [connection.isPeerConnected, chat, showToast]);
+
+  const handleClearMessages = useCallback(() => {
+    setPreviewImage(null);
+    chat.clearMessages();
+  }, [chat]);
 
   // ── 复制分享链接 ──
 
@@ -678,6 +690,16 @@ export const WebRTCChat: React.FC = () => {
                   </div>
                 </div>
                 <div className="flex items-center space-x-4">
+                  <Button
+                    onClick={handleClearMessages}
+                    disabled={chat.messages.length === 0}
+                    variant="ghost"
+                    size="sm"
+                    className="text-slate-500 hover:text-red-500 hover:bg-red-50"
+                    title="清空聊天记录"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </Button>
                   <ConnectionStatus
                     currentRoom={{ code: roomCode, role: mode === 'send' ? 'sender' : 'receiver' }}
                   />
