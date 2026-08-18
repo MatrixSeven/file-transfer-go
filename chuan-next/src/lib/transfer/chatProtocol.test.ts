@@ -8,13 +8,18 @@ import {
   MAX_CHAT_IMAGE_BYTES,
   MAX_CHAT_TEXT_BYTES,
   BlobUrlRegistry,
+  ChatLifecycleController,
   ChatAckWaiterRegistry,
   InboundChatRegistry,
   deliverChatImage,
   deliverChatText,
   generateChatMessageId,
+  chatMessageKey,
+  mapChatMessagesByIdentity,
+  readChatImageForDelivery,
   receiveImageChunk,
   receiveText,
+  removeChatMessagesByIdentity,
   validateChatImageStartPayload,
   validateChatTextPayload,
   type ChatClock,
@@ -145,12 +150,13 @@ describe('bounded inbound chat state', () => {
   });
 
   it('sends a negative ACK when a validated text cannot be committed', () => {
-    const acknowledgements: boolean[] = [];
+    const acknowledgements: Array<{ success: boolean; error?: string }> = [];
     assert.equal(receiveText(textPayload(), new InboundChatRegistry(), {
-      commit: () => { throw new Error('commit failed'); },
-      acknowledge: ack => acknowledgements.push(ack.success),
+      commit: () => { throw new Error('中'.repeat(400)); },
+      acknowledge: ack => acknowledgements.push({ success: ack.success, error: ack.error }),
     }), false);
-    assert.deepEqual(acknowledgements, [false]);
+    assert.equal(acknowledgements[0].success, false);
+    assert.ok(Buffer.byteLength(acknowledgements[0].error!, 'utf8') <= 1_024);
   });
 
   it('deduplicates inbound IDs across text and image messages', () => {
@@ -158,6 +164,14 @@ describe('bounded inbound chat state', () => {
     assert.equal(receiveText(textPayload(), registry, { commit: () => undefined, acknowledge: () => undefined }), true);
     assert.equal(receiveText(textPayload(), registry, { commit: () => assert.fail('duplicate committed'), acknowledge: ack => assert.equal(ack.success, false) }), false);
     assert.throws(() => registry.startImage(imageStart({ id: textPayload().id }), 1), /duplicate/);
+  });
+
+  it('rejects replay of the first ID after more than 4096 live messages', () => {
+    const registry = new InboundChatRegistry();
+    for (let index = 0; index < 4_097; index += 1) {
+      registry.acceptText(textPayload({ id: `msg_${index}` }));
+    }
+    assert.throws(() => registry.acceptText(textPayload({ id: 'msg_0' })), /duplicate/);
   });
 
   it('rejects invalid ranges, count mismatches, malformed base64, and duplicate chunks', () => {
@@ -294,6 +308,29 @@ describe('ACK-driven outbound delivery', () => {
     assert.deepEqual(statuses, ['sending', 'sent']);
   });
 
+  it('ignores a positive text ACK injected before the successful send is armed', async () => {
+    const waiters = new ChatAckWaiterRegistry();
+    const statuses: string[] = [];
+    let earlyAccepted: boolean | undefined;
+    const delivery = deliverChatText({
+      payload: textPayload(),
+      transportEpoch: 9,
+      getTransportEpoch: () => 9,
+      waiters,
+      sendMessage: () => {
+        earlyAccepted = waiters.acknowledge('text', { id: textPayload().id, success: true }, 9);
+        return true;
+      },
+      onStatus: status => statuses.push(status),
+    });
+
+    assert.equal(earlyAccepted, false);
+    assert.deepEqual(statuses, ['sending']);
+    assert.equal(waiters.acknowledge('text', { id: textPayload().id, success: true }, 9), true);
+    assert.equal(await delivery, true);
+    assert.deepEqual(statuses, ['sending', 'sent']);
+  });
+
   it('ignores an ACK with the wrong kind or ID until the exact waiter expires', async () => {
     const clock = new ManualClock();
     const waiters = new ChatAckWaiterRegistry({ clock });
@@ -375,6 +412,135 @@ describe('ACK-driven outbound delivery', () => {
     assert.deepEqual(statuses, ['sending', 'failed']);
   });
 
+  it('cancels an in-flight drain immediately on a negative image ACK and sends no later chunks', async () => {
+    const clock = new ManualClock();
+    const waiters = new ChatAckWaiterRegistry({ clock });
+    const statuses: string[] = [];
+    const encodedBytes = CHAT_IMAGE_CHUNK_ENCODED_BYTES + 4;
+    let resolveDrain!: () => void;
+    const drain = new Promise<void>(resolve => { resolveDrain = resolve; });
+    let sends = 0;
+    const id = imageStart().id;
+    const delivery = deliverChatImage({
+      start: imageStart({
+        fileSize: (encodedBytes / 4) * 3,
+        encodedBytes,
+        totalChunks: 2,
+      }),
+      chunks: [
+        imageChunk({
+          data: 'A'.repeat(CHAT_IMAGE_CHUNK_ENCODED_BYTES),
+          encodedBytes: CHAT_IMAGE_CHUNK_ENCODED_BYTES,
+          totalChunks: 2,
+        }),
+        imageChunk({ chunkIndex: 1, data: 'AAAA', totalChunks: 2 }),
+      ],
+      transportEpoch: 6,
+      getTransportEpoch: () => 6,
+      waiters,
+      waitForBufferDrain: async () => drain,
+      sendMessage: () => { sends += 1; return true; },
+      onStatus: status => statuses.push(status),
+    });
+
+    assert.equal(sends, 1);
+    assert.equal(clock.timers.size, 0);
+    assert.equal(waiters.acknowledge('image', { id, success: false, error: 'rejected' }, 6), false);
+    resolveDrain();
+    assert.equal(await delivery, false);
+    assert.equal(sends, 1);
+    assert.deepEqual(statuses, ['sending', 'failed']);
+  });
+
+  it('cancels an in-flight image drain on clear without waiting for the drain', async () => {
+    const clock = new ManualClock();
+    const waiters = new ChatAckWaiterRegistry({ clock });
+    const statuses: string[] = [];
+    let resolveDrain!: () => void;
+    const drain = new Promise<void>(resolve => { resolveDrain = resolve; });
+    let sends = 0;
+    const delivery = deliverChatImage({
+      start: imageStart({ fileSize: 6, encodedBytes: 8 }),
+      chunks: [imageChunk({ data: 'YWJjZGVm', encodedBytes: 8 })],
+      transportEpoch: 6,
+      getTransportEpoch: () => 6,
+      waiters,
+      waitForBufferDrain: async () => drain,
+      sendMessage: () => { sends += 1; return true; },
+      onStatus: status => statuses.push(status),
+    });
+
+    assert.equal(sends, 1);
+    assert.equal(clock.timers.size, 0);
+    waiters.clear();
+    assert.equal(await delivery, false);
+    assert.equal(sends, 1);
+    assert.deepEqual(statuses, ['sending', 'failed']);
+    resolveDrain();
+  });
+
+  it('starts the image ACK timeout only after the final chunk send succeeds', async () => {
+    const clock = new ManualClock();
+    const waiters = new ChatAckWaiterRegistry({ clock });
+    let resolveDrain!: () => void;
+    const drain = new Promise<void>(resolve => { resolveDrain = resolve; });
+    let sends = 0;
+    const statuses: string[] = [];
+    const delivery = deliverChatImage({
+      start: imageStart({ fileSize: 6, encodedBytes: 8 }),
+      chunks: [imageChunk({ data: 'YWJjZGVm', encodedBytes: 8 })],
+      transportEpoch: 6,
+      getTransportEpoch: () => 6,
+      waiters,
+      waitForBufferDrain: async () => drain,
+      sendMessage: () => { sends += 1; return true; },
+      onStatus: status => statuses.push(status),
+    });
+
+    assert.equal(sends, 1);
+    assert.equal(clock.timers.size, 0);
+    resolveDrain();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(sends, 2);
+    assert.equal(clock.timers.size, 1);
+    clock.fireAll();
+    assert.equal(await delivery, false);
+    assert.deepEqual(statuses, ['sending', 'failed']);
+  });
+
+  it('ignores a positive image ACK injected inside the final chunk send', async () => {
+    const clock = new ManualClock();
+    const waiters = new ChatAckWaiterRegistry({ clock });
+    const id = imageStart().id;
+    let sends = 0;
+    let earlyAccepted: boolean | undefined;
+    const statuses: string[] = [];
+    const delivery = deliverChatImage({
+      start: imageStart({ fileSize: 6, encodedBytes: 8 }),
+      chunks: [imageChunk({ data: 'YWJjZGVm', encodedBytes: 8 })],
+      transportEpoch: 6,
+      getTransportEpoch: () => 6,
+      waiters,
+      waitForBufferDrain: async () => undefined,
+      sendMessage: message => {
+        sends += 1;
+        if (message.type === 'chat-image-chunk') {
+          earlyAccepted = waiters.acknowledge('image', { id, success: true }, 6);
+        }
+        return true;
+      },
+      onStatus: status => statuses.push(status),
+    });
+
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(sends, 2);
+    assert.equal(earlyAccepted, false);
+    assert.deepEqual(statuses, ['sending']);
+    assert.equal(waiters.acknowledge('image', { id, success: true }, 6), true);
+    assert.equal(await delivery, true);
+    assert.deepEqual(statuses, ['sending', 'sent']);
+  });
+
   it('checks every image send result and clears all pending ACK timers', async () => {
     const clock = new ManualClock();
     const waiters = new ChatAckWaiterRegistry({ clock });
@@ -447,5 +613,118 @@ describe('chat resource cleanup', () => {
 
     assert.deepEqual(revoked, ['blob:first', 'blob:second']);
     assert.equal(urls.size, 0);
+  });
+
+  it('scopes status, completion, and removal to sender/type/id', () => {
+    const messages = [
+      { id: 'shared', sender: 'me' as const, type: 'image' as const, content: 'blob:local', status: 'sending' },
+      { id: 'shared', sender: 'peer' as const, type: 'image' as const, content: '', status: 'sending' },
+      { id: 'shared', sender: 'peer' as const, type: 'text' as const, content: 'keep', status: 'sent' },
+    ];
+
+    const completed = mapChatMessagesByIdentity(
+      messages,
+      { id: 'shared', sender: 'peer', type: 'image' },
+      message => ({ ...message, content: 'blob:remote', status: 'sent' }),
+    );
+    assert.deepEqual(completed.map(message => [message.content, message.status]), [
+      ['blob:local', 'sending'],
+      ['blob:remote', 'sent'],
+      ['keep', 'sent'],
+    ]);
+    assert.deepEqual(removeChatMessagesByIdentity(
+      completed,
+      { id: 'shared', sender: 'peer', type: 'image' },
+    ), [completed[0], completed[2]]);
+    assert.equal(new Set(messages.map(chatMessageKey)).size, 3);
+  });
+
+  it('invalidates file reads on clear and protects a replay owner from stale cleanup', async () => {
+    const lifecycle = new ChatLifecycleController();
+    const releaseFirst = lifecycle.acquire();
+    const firstGeneration = lifecycle.capture();
+    let resolveRead!: (buffer: ArrayBuffer) => void;
+    const read = new Promise<ArrayBuffer>(resolve => { resolveRead = resolve; });
+    const prepared = readChatImageForDelivery({
+      read: async () => read,
+      generation: firstGeneration,
+      isGenerationCurrent: generation => lifecycle.isCurrent(generation),
+      transportEpoch: 4,
+      getTransportEpoch: () => 4,
+    });
+
+    lifecycle.clear();
+    resolveRead(new Uint8Array([1, 2, 3]).buffer);
+    assert.equal(await prepared, undefined);
+
+    const releaseReplacement = lifecycle.acquire();
+    const replacementGeneration = lifecycle.capture();
+    assert.equal(releaseFirst(), false);
+    assert.equal(lifecycle.isCurrent(replacementGeneration), true);
+    assert.equal(releaseReplacement(), true);
+    assert.equal(lifecycle.isCurrent(replacementGeneration), false);
+  });
+
+  it('removes only the peer image placeholder when its assembly times out', () => {
+    const clock = new ManualClock();
+    let messages = [
+      { id: 'shared', sender: 'me' as const, type: 'image' as const, content: 'blob:local' },
+      { id: 'shared', sender: 'peer' as const, type: 'image' as const, content: '' },
+      { id: 'shared', sender: 'peer' as const, type: 'text' as const, content: 'keep' },
+    ];
+    const registry = new InboundChatRegistry({
+      clock,
+      onImageTimeout: id => {
+        messages = removeChatMessagesByIdentity(messages, { id, sender: 'peer', type: 'image' });
+      },
+    });
+    registry.startImage(imageStart({ id: 'shared' }), 1);
+
+    clock.fireAll();
+
+    assert.deepEqual(messages.map(message => [message.sender, message.type, message.content]), [
+      ['me', 'image', 'blob:local'],
+      ['peer', 'text', 'keep'],
+    ]);
+  });
+
+  it('does not resurrect cleared UI state when a cancelled drain continuation settles', async () => {
+    const lifecycle = new ChatLifecycleController();
+    lifecycle.acquire();
+    const generation = lifecycle.capture();
+    const waiters = new ChatAckWaiterRegistry();
+    let resolveDrain!: () => void;
+    const drain = new Promise<void>(resolve => { resolveDrain = resolve; });
+    let messages = [{
+      id: imageStart().id,
+      sender: 'me' as const,
+      type: 'image' as const,
+      status: 'sending',
+    }];
+    const delivery = deliverChatImage({
+      start: imageStart({ fileSize: 6, encodedBytes: 8 }),
+      chunks: [imageChunk({ data: 'YWJjZGVm', encodedBytes: 8 })],
+      transportEpoch: 4,
+      getTransportEpoch: () => 4,
+      waiters,
+      waitForBufferDrain: async () => drain,
+      sendMessage: () => true,
+      isActive: () => lifecycle.isCurrent(generation),
+      onStatus: status => {
+        if (!lifecycle.isCurrent(generation)) return;
+        messages = mapChatMessagesByIdentity(messages, {
+          id: imageStart().id,
+          sender: 'me',
+          type: 'image',
+        }, message => ({ ...message, status }));
+      },
+    });
+
+    lifecycle.clear();
+    waiters.clear();
+    messages = [];
+    assert.equal(await delivery, false);
+    assert.deepEqual(messages, []);
+    resolveDrain();
   });
 });

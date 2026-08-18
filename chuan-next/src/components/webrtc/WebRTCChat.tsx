@@ -80,7 +80,7 @@ const ChatBubble: React.FC<{
                 </div>
               </div>
             )}
-            {message.status === 'sending' && (
+            {isMine && message.status === 'sending' && (
               <div className="absolute inset-0 bg-black/10 rounded-xl flex items-center justify-center">
                 <div className="bg-white/90 rounded-full px-3 py-1 text-xs text-slate-600 flex items-center gap-1">
                   <div className="w-3 h-3 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
@@ -726,7 +726,7 @@ export const WebRTCChat: React.FC = () => {
                   ) : (
                     chat.messages.map((msg) => (
                       <ChatBubble
-                        key={msg.id}
+                        key={`${msg.sender}:${msg.type}:${msg.id}`}
                         message={msg}
                         onPreviewImage={setPreviewImage}
                       />
