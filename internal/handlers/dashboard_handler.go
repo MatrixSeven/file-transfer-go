@@ -26,6 +26,16 @@ type DashboardHandler struct {
 	ipRegionMu    sync.RWMutex
 }
 
+var publicSiteConfigKeys = [...]string{
+	"relay_enabled",
+	"relay_auto_fallback",
+	"relay_max_file_size",
+	"wechat_enabled",
+	"wechat_qr_url",
+	"wechat_title",
+	"wechat_subtitle",
+}
+
 // NewDashboardHandler 创建管理后台处理器
 func NewDashboardHandler(ws *services.WebRTCService) *DashboardHandler {
 	return &DashboardHandler{
@@ -382,9 +392,15 @@ func (dh *DashboardHandler) GetPublicFeatures(w http.ResponseWriter, r *http.Req
 	}
 
 	// 同时返回公共配置
-	configMap, err := database.GetSiteConfigMap()
+	allConfig, err := database.GetSiteConfigMap()
 	if err != nil {
-		configMap = make(map[string]string)
+		allConfig = make(map[string]string)
+	}
+	configMap := make(map[string]string, len(publicSiteConfigKeys))
+	for _, key := range publicSiteConfigKeys {
+		if value, ok := allConfig[key]; ok {
+			configMap[key] = value
+		}
 	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
