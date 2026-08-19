@@ -112,9 +112,41 @@ func (h *Handler) CreateRoomHandler(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(response)
 }
 
-// GetIceServersHandler 获取 ICE 服务器配置（公共接口，无需认证）
+// GetIceServersHandler 获取当前信令会话可用的 ICE 服务器配置。
 func (h *Handler) GetIceServersHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+
+	code := r.URL.Query().Get("code")
+	role := r.URL.Query().Get("role")
+	protocol := r.URL.Query().Get("protocol")
+	authorization := r.Header.Get("Authorization")
+	if code == "" || (role != "sender" && role != "receiver") || protocol != "2" ||
+		!strings.HasPrefix(authorization, "Bearer ") {
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "缺少有效的会话凭据",
+		})
+		return
+	}
+	token := strings.TrimPrefix(authorization, "Bearer ")
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "缺少有效的会话凭据",
+		})
+		return
+	}
+	if h.webrtcService == nil || !h.webrtcService.ValidateRelayAccess(code, role, 2, token) {
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "会话凭据无效或已过期",
+		})
+		return
+	}
 
 	iceServersJSON, err := database.GetSiteConfig("ice_servers")
 	if err != nil || iceServersJSON == "" {
@@ -174,9 +206,9 @@ func (h *Handler) GetSecurityConfigHandler(w http.ResponseWriter, r *http.Reques
 		"success":          true,
 		"password_enabled": true,
 		"types": map[string]bool{
-			"file_transfer":  configMap["security_password_file_transfer"] != "" || configMap["security_password_global"] != "",
-			"text_transfer":  configMap["security_password_text_transfer"] != "" || configMap["security_password_global"] != "",
-			"desktop_share":  configMap["security_password_desktop_share"] != "" || configMap["security_password_global"] != "",
+			"file_transfer": configMap["security_password_file_transfer"] != "" || configMap["security_password_global"] != "",
+			"text_transfer": configMap["security_password_text_transfer"] != "" || configMap["security_password_global"] != "",
+			"desktop_share": configMap["security_password_desktop_share"] != "" || configMap["security_password_global"] != "",
 		},
 	}
 
@@ -282,7 +314,7 @@ func (h *Handler) ReportAuditHandler(w http.ResponseWriter, r *http.Request) {
 		"file_send": true, "file_receive": true,
 		"text_send": true, "text_receive": true,
 		"desktop_share_start": true,
-		"p2p_success": true, "p2p_failed": true,
+		"p2p_success":         true, "p2p_failed": true,
 		"ws_fallback_success": true,
 	}
 	if !allowedActions[req.Action] {

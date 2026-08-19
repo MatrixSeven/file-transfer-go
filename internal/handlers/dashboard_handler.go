@@ -36,6 +36,12 @@ var publicSiteConfigKeys = [...]string{
 	"wechat_subtitle",
 }
 
+var publicFeatureKeys = [...]string{
+	"file_transfer",
+	"text_transfer",
+	"desktop_share",
+}
+
 // NewDashboardHandler 创建管理后台处理器
 func NewDashboardHandler(ws *services.WebRTCService) *DashboardHandler {
 	return &DashboardHandler{
@@ -385,10 +391,16 @@ func (dh *DashboardHandler) GetPublicFeatures(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// 只返回启用状态，不暴露管理信息
-	result := make(map[string]bool)
+	// 只返回前端实际消费的公开开关，未知/内部功能默认不公开。
+	allFeatures := make(map[string]bool, len(features))
 	for _, f := range features {
-		result[f.Key] = f.Enabled
+		allFeatures[f.Key] = f.Enabled
+	}
+	result := make(map[string]bool, len(publicFeatureKeys))
+	for _, key := range publicFeatureKeys {
+		if enabled, ok := allFeatures[key]; ok {
+			result[key] = enabled
+		}
 	}
 
 	// 同时返回公共配置
