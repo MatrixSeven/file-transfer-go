@@ -13,6 +13,7 @@ import {
 } from '../../lib/transfer/transportEpoch';
 import { OrderedInboundQueue } from '../../lib/transfer/orderedInboundQueue';
 import { createIdentitySafeRegistry } from './subscriptionRegistry';
+import { parseBoundedControlMessage, serializeBoundedControlMessage } from '../../lib/transfer/controlMessage';
 
 // Re-export types for backward compatibility
 export type { WebRTCMessage, MessageHandler, DataHandler };
@@ -180,7 +181,7 @@ export function useWebRTCDataChannelManager(
       queue = new OrderedInboundQueue<TransportAdmission>({
         isCurrent: isAdmissionCurrent,
         dispatchText: async text => {
-          const message = JSON.parse(text) as WebRTCMessage;
+          const message = parseBoundedControlMessage<WebRTCMessage>(text);
           await dispatchJsonMessage(message);
         },
         dispatchBinary: dispatchBinaryData,
@@ -531,8 +532,8 @@ export function useWebRTCDataChannelManager(
     }
 
     const messageWithChannel = channel ? { ...message, channel } : message;
-    const jsonStr = JSON.stringify(messageWithChannel);
     try {
+      const jsonStr = serializeBoundedControlMessage(messageWithChannel);
       // Keep this check adjacent to send: future asynchronous preparation cannot
       // accidentally make an earlier admission decision stale.
       transportEpochController.assertUsable(transport, expectedEpoch);

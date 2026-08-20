@@ -38,7 +38,7 @@ import { disposeWriter, WriterOwnershipRegistry } from '@/lib/transfer/writerOwn
 import { TransferGenerationRegistry } from '@/lib/transfer/transferGeneration';
 import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
 import { attemptControlSend } from '@/lib/transfer/controlRetry';
-import { normalizeFolderSyncPayload } from '@/lib/transfer/folderTraversal';
+import { dispatchCatalogMessage, sendValidatedCatalog } from '@/lib/transfer/catalogProtocol';
 import {
   CompletionReceiptRegistry,
   CompletionResponderRegistry,
@@ -1684,17 +1684,20 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       }
 
       case 'file-list':
-        console.log('收到文件列表:', message.payload);
-        fileListCallbacks.current.forEach(cb => cb(message.payload));
-        break;
-
       case 'folder-list':
         try {
-          const payload = normalizeFolderSyncPayload(message.payload);
-          folderListCallbacks.current.forEach(cb => cb(payload));
-        } catch (folderListError) {
-          console.error('拒绝不安全的目录列表:', folderListError);
-          updateState({ error: '收到不安全的目录列表，已拒绝目录同步' });
+          dispatchCatalogMessage(message, {
+            onFileList: files => {
+              console.log('收到文件列表:', files);
+              fileListCallbacks.current.forEach(cb => cb(files));
+            },
+            onFolderList: payload => {
+              folderListCallbacks.current.forEach(cb => cb(payload));
+            },
+          });
+        } catch (catalogError) {
+          console.error('拒绝不安全或过大的文件目录列表:', catalogError);
+          updateState({ error: '收到不安全或过大的文件列表，已拒绝同步' });
         }
         break;
 
@@ -2428,31 +2431,18 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       fileListLength: fileList.length
     });
 
-    // 如果数据通道已打开或者 P2P 已连接，就可以发送文件列表
-    if (channelState === 'open' || peerConnected) {
-      console.log('发送文件列表:', fileList);
-      sendControlMessageWithRetry('file-list', {
-        type: 'file-list',
-        payload: fileList
-      });
-    } else {
-      console.log('P2P连接未建立，等待连接后再发送文件列表');
-      sendControlMessageWithRetry('file-list', {
-        type: 'file-list',
-        payload: fileList
-      });
+    if (channelState !== 'open' && !peerConnected) {
+      console.log('P2P连接未建立，文件列表将进入有界重试');
     }
+    return sendValidatedCatalog('file-list', fileList, message => (
+      sendControlMessageWithRetry('file-list', message)
+    ));
   }, [sendControlMessageWithRetry]);
 
   const sendFolderList = useCallback((payload: FolderSyncPayload) => {
-    const conn = connectionRef.current;
-    const channelState = conn.getChannelState();
-    const peerConnected = conn.isPeerConnected;
-    if (channelState === 'open' || peerConnected) {
-      sendControlMessageWithRetry('folder-list', { type: 'folder-list', payload });
-    } else {
-      sendControlMessageWithRetry('folder-list', { type: 'folder-list', payload });
-    }
+    return sendValidatedCatalog('folder-list', payload, message => (
+      sendControlMessageWithRetry('folder-list', message)
+    ));
   }, [sendControlMessageWithRetry]);
 
   const sendTransferKind = useCallback((kind: 'file' | 'folder') => {

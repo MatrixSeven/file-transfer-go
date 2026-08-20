@@ -97,7 +97,7 @@ export function WebRTCFolderSend({
       applySelections(directoryInputSelections(files));
     } catch (error) {
       console.error('目录选择无效:', error);
-      setSelectionError('目录包含无效路径，已拒绝选择；请重新选择目录');
+      setSelectionError(`目录无法发送: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       e.target.value = '';
     }

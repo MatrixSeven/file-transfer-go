@@ -1,8 +1,10 @@
 import { useRef, useCallback, useEffect } from 'react';
 import type { FileInfo } from '@/types';
+import { surfaceCatalogSendResult, type CatalogSendResult } from '@/lib/transfer/catalogProtocol';
 
 interface UseFileListSyncProps {
-  sendFileList: (fileInfos: FileInfo[]) => void;
+  sendFileList: (fileInfos: FileInfo[]) => CatalogSendResult;
+  onSyncError: (message: string) => void;
   mode: 'send' | 'receive';
   pickupCode: string;
   isConnected: boolean;
@@ -12,6 +14,7 @@ interface UseFileListSyncProps {
 
 export const useFileListSync = ({
   sendFileList,
+  onSyncError,
   mode,
   pickupCode,
   isConnected,
@@ -37,10 +40,11 @@ export const useFileListSync = ({
     syncTimeoutRef.current = setTimeout(() => {
       if (isPeerConnected && getChannelState() === 'open') {
         console.log(`发送文件列表到接收方 (${reason}):`, fileInfos.map(f => f.name));
-        sendFileList(fileInfos);
+        const result = sendFileList(fileInfos);
+        surfaceCatalogSendResult(result, onSyncError);
       }
     }, 150);
-  }, [mode, pickupCode, isConnected, isPeerConnected, getChannelState, sendFileList]);
+  }, [mode, pickupCode, isConnected, isPeerConnected, getChannelState, sendFileList, onSyncError]);
 
   // 清理防抖定时器
   useEffect(() => {

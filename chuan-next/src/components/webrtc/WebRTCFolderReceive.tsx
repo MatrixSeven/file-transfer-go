@@ -39,9 +39,9 @@ const formatETA = (s: number): string => {
 interface WebRTCFolderReceiveProps {
   pickupCode?: string;
   payload: FolderSyncPayload;
-  selectedFolderPath: string;
-  onSelectFolderPath: (path: string) => void;
-  onSyncFolderAll: (path: string) => void;
+  selectedFolderPath: string | null;
+  onSelectFolderPath: (path: string | null) => void;
+  onSyncFolderAll: (path: string | null) => void;
   onDownloadSingle: (fileId: string) => void;
   fileProgress?: Map<string, FileProgress>;
 }
@@ -121,7 +121,7 @@ export function WebRTCFolderReceive({
       }
       return next;
     });
-    onSelectFolderPath(path || '(根目录)');
+    onSelectFolderPath(path || null);
   };
 
   // 总进度计算（只统计已开始传输的文件）
@@ -159,7 +159,7 @@ export function WebRTCFolderReceive({
       if (node.isDirectory) {
         const expanded = expandedFolders.has(node.path);
         const children = fileTree.sortNode(node);
-        const selectPath = node.path || '(根目录)';
+        const selectPath = node.path || null;
         const isActive = selectedFolderPath === selectPath;
         return (
           <div key={node.path || node.name}>

@@ -16,7 +16,13 @@ import { generateShortUrl } from '@/lib/short-code';
 import { advanceFolderAfterFailure, LazyFolderQueue } from '@/lib/transfer/lazyFolderQueue';
 import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
 import { canRequestFile, shouldClearTransferQueue } from '@/lib/transfer/transferFailureState';
-import { normalizeRelativePath, selectFolderFiles } from '@/lib/transfer/folderTraversal';
+import { normalizeFolderSyncPayload, normalizeRelativePath, selectFolderFiles } from '@/lib/transfer/folderTraversal';
+import { admitFolderFileWriter, folderLeafFileName } from '@/lib/transfer/folderWriterAdmission';
+import {
+  normalizeFileCatalog,
+  surfaceCatalogSendResult,
+  type CatalogSendResult,
+} from '@/lib/transfer/catalogProtocol';
 import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
 import PasswordDialog from '@/components/ui/password-dialog';
@@ -105,7 +111,7 @@ export const WebRTCFileTransfer: React.FC = () => {
   const folderFileMapRef = useRef<Map<string, File>>(new Map());
   const [folderPayload, setFolderPayload] = useState<FolderSyncPayload>({ folders: [], files: [] });
   const [receivedFolderPayload, setReceivedFolderPayload] = useState<FolderSyncPayload>({ folders: [], files: [] });
-  const [selectedFolderPath, setSelectedFolderPath] = useState<string>('');
+  const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [folderFileProgress, setFolderFileProgress] = useState<Map<string, {
     fileName: string;
     progress: number;
@@ -162,9 +168,17 @@ export const WebRTCFileTransfer: React.FC = () => {
     onCompletionConfirmed,
   } = useFileTransferBusiness(connection);
 
+  const showCatalogSendFailure = useCallback((result: CatalogSendResult) => {
+    surfaceCatalogSendResult(result, message => showToast(message, 'error'));
+  }, [showToast]);
+  const showCatalogSyncError = useCallback((message: string) => {
+    showToast(message, 'error');
+  }, [showToast]);
+
   // 使用自定义 hooks
   const { syncFileListToReceiver } = useFileListSync({
     sendFileList,
+    onSyncError: showCatalogSyncError,
     mode,
     pickupCode,
     isConnected,
@@ -483,6 +497,17 @@ export const WebRTCFileTransfer: React.FC = () => {
       return;
     }
 
+    try {
+      if (sendMode === 'folder') {
+        normalizeFolderSyncPayload(folderPayload);
+      } else {
+        normalizeFileCatalog(fileList);
+      }
+    } catch (catalogError) {
+      showToast(`文件列表无法发送: ${catalogError instanceof Error ? catalogError.message : String(catalogError)}`, 'error');
+      return;
+    }
+
     // 检查是否需要密码
     if (isPasswordRequired(securityConfig, 'file_transfer')) {
       setPasswordDialog({ open: true, loading: false, error: '' });
@@ -508,7 +533,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     setStreamedFiles(new Set());
     setFolderPayload({ folders: [], files: [] });
     setReceivedFolderPayload({ folders: [], files: [] });
-    setSelectedFolderPath('');
+    setSelectedFolderPath(null);
     setReceiveType('unknown');
     setFolderFileProgress(new Map());
     folderFileMapRef.current = new Map();
@@ -682,7 +707,7 @@ export const WebRTCFileTransfer: React.FC = () => {
         }
         setReceiveType('folder');
         setReceivedFolderPayload(payload);
-        setSelectedFolderPath(payload.folders[0]?.path || '');
+        setSelectedFolderPath(payload.folders[0]?.path || null);
       }),
       onFileReceived((fileData) => {
         clearResumeRetry(fileData.id);
@@ -817,7 +842,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       onFolderListRequested(() => {
         if (mode !== 'send' || sendMode !== 'folder') return;
         if (folderPayload.files.length === 0) return;
-        sendFolderList(folderPayload);
+        showCatalogSendFailure(sendFolderList(folderPayload));
       }),
       // 断点续传：处理发送方收到的恢复请求
       onResumeRequest((payload) => {
@@ -880,16 +905,16 @@ export const WebRTCFileTransfer: React.FC = () => {
   }, [onFileListReceived, onFolderListReceived, onFileReceived, onFileProgress, onFileFailed, onProgressUpdate, onCompletionConfirmed, onFileRequested, onTransferKind, onFolderListRequested,
       mode, receiveType, sendMode, sendFile, showToast, updateFileStatus, updateFileProgress, updateProgress,
       folderPayload, sendFolderList, requestFolderList, connectionError, receivedFolderPayload.files, startNextFolderDownload, rejectResume, acceptResume, completeTransfer, deleteTransferRecord, finalizeDiscardedTransfer, discardTransfer, prepareResumeRetry, cleanupStaleTransfers, checkPendingTransfers, clearResumeRetry, scheduleResumeRetry, showResumeDialog, resumingTransfer, supportsDirectoryAccessApi, notifyDirectoryApiUnsupported, trackSentFile, getSelectedFileById,
-      connection, onResumeAccept, onResumeReject, onResumeRequest, setDownloadedFiles, setFileList]);
+      connection, onResumeAccept, onResumeReject, onResumeRequest, setDownloadedFiles, setFileList, showCatalogSendFailure]);
 
   useEffect(() => {
     if (mode !== 'send') return;
     if (!pickupCode || !isConnected || !connection.isPeerConnected) return;
     sendTransferKind(sendMode === 'folder' ? 'folder' : 'file');
     if (sendMode === 'folder' && folderPayload.files.length > 0) {
-      sendFolderList(folderPayload);
+      showCatalogSendFailure(sendFolderList(folderPayload));
     }
-  }, [mode, pickupCode, isConnected, connection.isPeerConnected, sendMode, sendTransferKind, sendFolderList, folderPayload]);
+  }, [mode, pickupCode, isConnected, connection.isPeerConnected, sendMode, sendTransferKind, sendFolderList, folderPayload, showCatalogSendFailure]);
 
   // === 错误处理和连接状态清理 ===
   const lastErrorRef = useRef<string>('');
@@ -995,7 +1020,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     setFolderPayload(payload);
     if (mode === 'send' && pickupCode && isConnected && connection.isPeerConnected) {
       sendTransferKind('folder');
-      sendFolderList(payload);
+      showCatalogSendFailure(sendFolderList(payload));
     }
   };
 
@@ -1050,31 +1075,27 @@ export const WebRTCFileTransfer: React.FC = () => {
       if (fileInfo) {
         try {
           const suggestedName = receiveType === 'folder'
-            ? normalizeRelativePath(fileInfo.name).split('/').at(-1)!
+            ? folderLeafFileName(fileInfo.name)
             : fileInfo.name;
           const handle = await window.showSaveFilePicker({
             suggestedName,
           });
-          let expected: Awaited<ReturnType<typeof initTransfer>> | undefined;
-          await runWriterTransaction({
-            persist: async () => {
-              expected = await initTransfer(fileId, fileInfo.name, fileInfo.size, fileInfo.type, handle);
-            },
-            createWriter: () => handle.createWritable({ keepExistingData: true }),
-            prepareWriter: async writer => {
-              await writer.truncate(0);
-              await writer.seek(0);
-            },
-            registerWriter: writer => {
-              if (!expected) throw new Error('文件传输记录未初始化');
-              return registerStreamWriter(fileId, writer, handle, expected);
-            },
-            sendRequest: () => requestFile(fileId),
+          await admitFolderFileWriter({
+            fileInfo,
+            catalogPath: fileInfo.name,
+            handle,
+            initTransfer,
+            registerWriter: (
+              writer: FileSystemWritableFileStream,
+              fileHandle: FileSystemFileHandle,
+              expected,
+            ) => (
+              registerStreamWriter(fileId, writer, fileHandle, expected)
+            ),
+            requestFile: () => requestFile(fileId),
             unregisterWriter: ownerGeneration => unregisterStreamWriter(fileId, ownerGeneration),
-            retainFailedWriter: writer => retainFailedStreamWriter(fileId, writer),
-            rollbackPersistence: async () => {
-              if (expected) await discardTransfer(fileId, expected.checkpointGeneration);
-            },
+            retainFailedWriter: (writer: FileSystemWritableFileStream) => retainFailedStreamWriter(fileId, writer),
+            rollbackTransfer: expected => discardTransfer(fileId, expected.checkpointGeneration),
           });
           return;
         } catch (e: unknown) {
@@ -1094,7 +1115,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     requestFile(fileId);
   };
 
-  const handleSyncFolderAll = async (folderPath: string) => {
+  const handleSyncFolderAll = async (folderPath: string | null) => {
     if (!supportsDirectoryAccessApi) {
       notifyDirectoryApiUnsupported();
       return;

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { reconcileFileSelections, updateFileProgressById } from './fileSelection.ts';
+import {
+  reconcileFileSelectionMap,
+  reconcileFileSelections,
+  updateFileProgressById,
+} from './fileSelection.ts';
 
 function fakeFile(name: string, size: number): File {
   return { name, size, type: 'application/octet-stream' } as File;
@@ -54,5 +58,34 @@ describe('file selection identity', () => {
       },
     ]);
     assert.equal(updated[0], files[0]);
+  });
+
+  it('stores ordinary files in an ID-keyed Map and preserves object identity', () => {
+    const first = fakeFile('same.bin', 42);
+    const second = fakeFile('same.bin', 42);
+    const ids = ['file_one', 'file_two'];
+    let nextId = 0;
+
+    const selections = reconcileFileSelectionMap(new Map(), [first, second], () => ids[nextId++]);
+
+    assert.equal(selections.get('file_one'), first);
+    assert.equal(selections.get('file_two'), second);
+    assert.deepEqual([...selections.keys()], ['file_one', 'file_two']);
+  });
+
+  it('retries a generated ID collision instead of aliasing two ordinary files', () => {
+    const first = fakeFile('first.bin', 1);
+    const second = fakeFile('second.bin', 1);
+    const generated = ['file_one', 'file_two'];
+    let index = 0;
+
+    const selections = reconcileFileSelectionMap(
+      new Map([['file_one', first]]),
+      [first, second],
+      () => generated[index++],
+    );
+
+    assert.equal(selections.get('file_one'), first);
+    assert.equal(selections.get('file_two'), second);
   });
 });

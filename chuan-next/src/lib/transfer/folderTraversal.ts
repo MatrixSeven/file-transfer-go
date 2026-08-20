@@ -1,4 +1,10 @@
 import type { FileInfo, FolderNode, FolderSyncPayload } from '../../types/index.ts';
+import {
+  assertCatalogEntryCount,
+  assertCatalogSerializedSize,
+  assertCatalogTotals,
+  utf8ByteLength,
+} from './catalogLimits.ts';
 
 const MAX_PATH_SEGMENT_BYTES = 255;
 const SAFE_FILE_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -68,10 +74,6 @@ export class DirectoryTraversalUnsupportedError extends Error {
 
 function folderPathError(message: string): never {
   throw new Error(`Invalid relative folder path: ${message}`);
-}
-
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
 }
 
 /** Validate an untrusted relative file path without silently repairing aliases. */
@@ -195,32 +197,89 @@ function assertUniqueRelativePaths(files: readonly FolderFileSelection[]): void 
     }
     paths.add(entry.relativePath);
   }
+  assertNoFileAncestorCollisions(paths);
+}
+
+interface PathTrieNode {
+  terminal: boolean;
+  children: Map<string, PathTrieNode>;
+}
+
+function assertNoFileAncestorCollisions(paths: Iterable<string>): void {
+  const root: PathTrieNode = { terminal: false, children: new Map() };
+  for (const path of paths) {
+    let current = root;
+    for (const segment of path.split('/')) {
+      if (current.terminal) {
+        folderPathError(`file ancestor collision at ${path}`);
+      }
+      let child = current.children.get(segment);
+      if (!child) {
+        child = { terminal: false, children: new Map() };
+        current.children.set(segment, child);
+      }
+      current = child;
+    }
+    if (current.children.size > 0) {
+      folderPathError(`file ancestor collision at ${path}`);
+    }
+    current.terminal = true;
+  }
 }
 
 /** Recursively collect dropped directories without falling back to flat DataTransfer.files. */
 export async function collectDroppedFolderFiles(
   items: Iterable<DroppedFolderItem>,
 ): Promise<FolderFileSelection[]> {
-  const output: FolderFileSelection[] = [];
-  let usedTraversalApi = false;
+  type CapturedItem = {
+    modern?: Promise<{ value?: unknown; error?: unknown }>;
+    webkitEntry?: unknown;
+    webkitError?: unknown;
+  };
+  const captured: CapturedItem[] = [];
   for (const item of items) {
     if (item.kind !== undefined && item.kind !== 'file') continue;
+    const capture: CapturedItem = {};
     if (typeof item.getAsFileSystemHandle === 'function') {
-      const handle = await item.getAsFileSystemHandle();
-      if (handle) {
-        usedTraversalApi = true;
-        await traverseModernHandle(handle, '', output);
-        continue;
+      try {
+        capture.modern = Promise.resolve(item.getAsFileSystemHandle()).then(
+          value => ({ value }),
+          error => ({ error }),
+        );
+      } catch (error) {
+        capture.modern = Promise.resolve({ error });
       }
     }
     if (typeof item.webkitGetAsEntry === 'function') {
-      const entry = item.webkitGetAsEntry();
-      if (entry) {
+      try {
+        capture.webkitEntry = item.webkitGetAsEntry();
+      } catch (error) {
+        capture.webkitError = error;
+      }
+    }
+    captured.push(capture);
+  }
+
+  const output: FolderFileSelection[] = [];
+  let usedTraversalApi = false;
+  for (const item of captured) {
+    let modernError: unknown;
+    if (item.modern) {
+      const result = await item.modern;
+      modernError = result.error;
+      if (result.value) {
         usedTraversalApi = true;
-        await traverseWebkitEntry(entry, '', output);
+        await traverseModernHandle(result.value, '', output);
         continue;
       }
     }
+    if (item.webkitEntry) {
+      usedTraversalApi = true;
+      await traverseWebkitEntry(item.webkitEntry, '', output);
+      continue;
+    }
+    if (modernError) throw modernError;
+    if (item.webkitError) throw item.webkitError;
     throw new DirectoryTraversalUnsupportedError();
   }
   if (!usedTraversalApi) throw new DirectoryTraversalUnsupportedError();
@@ -257,8 +316,8 @@ function buildFolderNodes(files: readonly FileInfo[]): FolderNode[] {
   const folderMap = new Map<string, FolderNode>();
   for (const file of files) {
     const segments = file.name.split('/');
-    const path = segments.length > 1 ? segments.slice(0, -1).join('/') : ROOT_FOLDER_LABEL;
-    const name = path === ROOT_FOLDER_LABEL ? path : segments[segments.length - 2];
+    const path = segments.length > 1 ? segments.slice(0, -1).join('/') : '';
+    const name = path === '' ? ROOT_FOLDER_LABEL : segments[segments.length - 2];
     const current = folderMap.get(path) ?? { path, name, fileCount: 0, totalSize: 0 };
     current.fileCount += 1;
     current.totalSize += file.size;
@@ -272,12 +331,20 @@ export function buildFolderSyncPayload(
   entries: readonly FolderFileSelection[],
   createId: () => string = defaultFileId,
 ): FolderPayloadBuildResult {
+  assertCatalogEntryCount(entries.length);
   const fileMap = new Map<string, File>();
   const paths = new Set<string>();
+  let totalPathBytes = 0;
+  let aggregateFileBytes = 0;
   const files = entries.map(entry => {
     const relativePath = normalizeRelativePath(entry.relativePath);
     if (paths.has(relativePath)) folderPathError(`duplicate destination path: ${relativePath}`);
     paths.add(relativePath);
+    totalPathBytes += utf8ByteLength(relativePath);
+    aggregateFileBytes += entry.file.size;
+    if (!Number.isSafeInteger(aggregateFileBytes)) {
+      throw new Error('Catalog aggregate file size exceeds the safe integer bound');
+    }
     const id = createId();
     validateFileId(id);
     if (fileMap.has(id)) throw new Error(`Duplicate folder file ID: ${id}`);
@@ -292,7 +359,11 @@ export function buildFolderSyncPayload(
       lastModified: entry.file.lastModified,
     };
   });
-  return { payload: { folders: buildFolderNodes(files), files }, fileMap };
+  assertNoFileAncestorCollisions(paths);
+  assertCatalogTotals(totalPathBytes, aggregateFileBytes);
+  const payload = { folders: buildFolderNodes(files), files };
+  assertCatalogSerializedSize(payload);
+  return { payload, fileMap };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -331,23 +402,35 @@ export function normalizeFolderSyncPayload(value: unknown): FolderSyncPayload {
   if (!isRecord(value) || !Array.isArray(value.files) || !Array.isArray(value.folders)) {
     throw new Error('Invalid folder sync payload');
   }
+  assertCatalogEntryCount(value.files.length);
   const ids = new Set<string>();
   const paths = new Set<string>();
+  let totalPathBytes = 0;
+  let aggregateFileBytes = 0;
   const files = value.files.map(rawFile => {
     const file = normalizePeerFile(rawFile);
     if (ids.has(file.id)) throw new Error(`Duplicate folder file ID: ${file.id}`);
     if (paths.has(file.name)) folderPathError(`duplicate destination path: ${file.name}`);
     ids.add(file.id);
     paths.add(file.name);
+    totalPathBytes += utf8ByteLength(file.name);
+    aggregateFileBytes += file.size;
+    if (!Number.isSafeInteger(aggregateFileBytes)) {
+      throw new Error('Catalog aggregate file size exceeds the safe integer bound');
+    }
     return file;
   });
-  return { files, folders: buildFolderNodes(files) };
+  assertNoFileAncestorCollisions(paths);
+  assertCatalogTotals(totalPathBytes, aggregateFileBytes);
+  const payload = { files, folders: buildFolderNodes(files) };
+  assertCatalogSerializedSize(payload);
+  return payload;
 }
 
 /** Match a validated directory by path segments and derive safe destinations below it. */
-export function selectFolderFiles(value: unknown, folderPath: string): SelectedFolderFile[] {
+export function selectFolderFiles(value: unknown, folderPath: string | null): SelectedFolderFile[] {
   const payload = normalizeFolderSyncPayload(value);
-  if (folderPath === ROOT_FOLDER_LABEL) {
+  if (folderPath === null) {
     return payload.files
       .filter(file => !file.name.includes('/'))
       .map(fileInfo => ({ fileInfo, relativePath: normalizeRelativePath(fileInfo.name) }));

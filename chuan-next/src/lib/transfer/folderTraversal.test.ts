@@ -9,6 +9,7 @@ import {
   normalizeRelativePath,
   selectFolderFiles,
 } from './folderTraversal.ts';
+import { MAX_CATALOG_ENTRIES } from './catalogLimits.ts';
 
 function fakeFile(name: string, size = 1): File {
   return { name, size, type: 'application/octet-stream', lastModified: 7 } as File;
@@ -77,6 +78,15 @@ describe('folder input payloads', () => {
     ]);
     assert.equal(built.fileMap.get('folder_first'), first);
     assert.equal(built.fileMap.get('folder_second'), second);
+  });
+
+  it('rejects an outbound catalog above the explicit entry bound', () => {
+    const entries = Array.from({ length: MAX_CATALOG_ENTRIES + 1 }, (_, index) => ({
+      file: fakeFile(`file-${index}.txt`),
+      relativePath: `root/file-${index}.txt`,
+    }));
+
+    assert.throws(() => buildFolderSyncPayload(entries), /entry count exceeds/i);
   });
 });
 
@@ -147,6 +157,64 @@ describe('recursive drag and drop traversal', () => {
       { file: second, relativePath: 'root/second.txt' },
     ]);
   });
+
+  it('captures every top-level accessor before the first asynchronous handle resolves', async () => {
+    const firstFile = fakeFile('first.txt');
+    const secondFile = fakeFile('second.txt');
+    let accessorsValid = true;
+    const fileHandle = (name: string, file: File) => ({
+      kind: 'file' as const,
+      name,
+      getFile: async () => file,
+    });
+    const firstItem = {
+      getAsFileSystemHandle: () => new Promise(resolve => {
+        queueMicrotask(() => {
+          accessorsValid = false;
+          resolve(fileHandle('first.txt', firstFile));
+        });
+      }),
+    };
+    const secondItem = {
+      getAsFileSystemHandle: async () => {
+        if (!accessorsValid) throw new Error('drop accessor expired');
+        return fileHandle('second.txt', secondFile);
+      },
+    };
+
+    const files = await collectDroppedFolderFiles([firstItem, secondItem]);
+
+    assert.deepEqual(files, [
+      { file: firstFile, relativePath: 'first.txt' },
+      { file: secondFile, relativePath: 'second.txt' },
+    ]);
+  });
+
+  it('captures the WebKit fallback before a modern handle resolves to null', async () => {
+    const fallbackFile = fakeFile('fallback.txt');
+    let accessorValid = true;
+    const item = {
+      getAsFileSystemHandle: () => new Promise<null>(resolve => {
+        queueMicrotask(() => {
+          accessorValid = false;
+          resolve(null);
+        });
+      }),
+      webkitGetAsEntry: () => {
+        if (!accessorValid) throw new Error('webkit accessor expired');
+        return {
+          isFile: true,
+          isDirectory: false,
+          name: 'fallback.txt',
+          file(success: (file: File) => void) { success(fallbackFile); },
+        };
+      },
+    };
+
+    assert.deepEqual(await collectDroppedFolderFiles([item]), [
+      { file: fallbackFile, relativePath: 'fallback.txt' },
+    ]);
+  });
 });
 
 describe('received folder payload safety', () => {
@@ -196,5 +264,38 @@ describe('received folder payload safety', () => {
       selectFolderFiles(safePayload, 'rooted').map(item => item.fileInfo.id),
       ['file_three'],
     );
+  });
+
+  it('treats the display label as a real directory name rather than a root sentinel', () => {
+    const payload = {
+      folders: [],
+      files: [
+        { id: 'root_file', name: 'root.txt', size: 1, type: 'text/plain', status: 'ready' as const, progress: 0 },
+        { id: 'label_file', name: '(根目录)/x.txt', size: 1, type: 'text/plain', status: 'ready' as const, progress: 0 },
+      ],
+    };
+
+    assert.deepEqual(selectFolderFiles(payload, null).map(item => item.fileInfo.id), ['root_file']);
+    assert.deepEqual(selectFolderFiles(payload, '(根目录)').map(item => item.fileInfo.id), ['label_file']);
+  });
+
+  it('rejects a file whose path is an ancestor of another file path', () => {
+    assert.throws(() => normalizeFolderSyncPayload({
+      folders: [],
+      files: [
+        { id: 'ancestor', name: 'a', size: 1, type: '', status: 'ready', progress: 0 },
+        { id: 'child', name: 'a/b.txt', size: 1, type: '', status: 'ready', progress: 0 },
+      ],
+    }), /ancestor|collision/i);
+  });
+
+  it('rejects an inbound catalog whose aggregate size is not a safe integer', () => {
+    assert.throws(() => normalizeFolderSyncPayload({
+      folders: [],
+      files: [
+        { id: 'huge_file', name: 'huge.bin', size: Number.MAX_SAFE_INTEGER, type: '', status: 'ready', progress: 0 },
+        { id: 'extra_file', name: 'extra.bin', size: 1, type: '', status: 'ready', progress: 0 },
+      ],
+    }), /aggregate file size/i);
   });
 });
