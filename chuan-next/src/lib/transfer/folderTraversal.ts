@@ -1,5 +1,8 @@
 import type { FileInfo, FolderNode, FolderSyncPayload } from '../../types/index.ts';
 import {
+  MAX_CATALOG_AGGREGATE_FILE_BYTES,
+  MAX_CATALOG_ENTRIES,
+  MAX_CATALOG_TOTAL_PATH_BYTES,
   assertCatalogEntryCount,
   assertCatalogSerializedSize,
   assertCatalogTotals,
@@ -23,6 +26,72 @@ export interface FolderPayloadBuildResult {
 export interface SelectedFolderFile {
   fileInfo: FileInfo;
   relativePath: string;
+}
+
+export interface FolderCollectionLimits {
+  maxEntries: number;
+  maxPathBytes: number;
+  maxAggregateFileBytes: number;
+}
+
+const DEFAULT_FOLDER_COLLECTION_LIMITS: FolderCollectionLimits = {
+  maxEntries: MAX_CATALOG_ENTRIES,
+  maxPathBytes: MAX_CATALOG_TOTAL_PATH_BYTES,
+  maxAggregateFileBytes: MAX_CATALOG_AGGREGATE_FILE_BYTES,
+};
+
+function resolveFolderCollectionLimits(
+  overrides: Partial<FolderCollectionLimits> = {},
+): FolderCollectionLimits {
+  const limits = { ...DEFAULT_FOLDER_COLLECTION_LIMITS, ...overrides };
+  for (const [name, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`Invalid folder collection limit: ${name}`);
+    }
+  }
+  return limits;
+}
+
+class FolderCollectionBudget {
+  private entryCount = 0;
+  private totalPathBytes = 0;
+  private aggregateFileBytes = 0;
+  private readonly limits: FolderCollectionLimits;
+
+  constructor(limits: FolderCollectionLimits) {
+    this.limits = limits;
+  }
+
+  preflightEntryCount(entryCount: number): void {
+    if (!Number.isSafeInteger(entryCount) || entryCount < 0 || entryCount > this.limits.maxEntries) {
+      throw new Error(`Catalog entry count exceeds ${this.limits.maxEntries}`);
+    }
+  }
+
+  reserveEntry(): void {
+    const nextCount = this.entryCount + 1;
+    this.preflightEntryCount(nextCount);
+    this.entryCount = nextCount;
+  }
+
+  reservePath(relativePath: string): void {
+    const nextTotal = this.totalPathBytes + utf8ByteLength(relativePath);
+    if (!Number.isSafeInteger(nextTotal) || nextTotal > this.limits.maxPathBytes) {
+      throw new Error(`Catalog path bytes exceed ${this.limits.maxPathBytes}`);
+    }
+    this.totalPathBytes = nextTotal;
+  }
+
+  admitFile(file: File): void {
+    if (!Number.isSafeInteger(file.size) || file.size < 0) {
+      throw new Error('Catalog aggregate file size contains an invalid file size');
+    }
+    const nextTotal = this.aggregateFileBytes + file.size;
+    if (!Number.isSafeInteger(nextTotal) || nextTotal > this.limits.maxAggregateFileBytes) {
+      throw new Error('Catalog aggregate file size exceeds the configured bound');
+    }
+    this.aggregateFileBytes = nextTotal;
+  }
 }
 
 interface ModernFileHandleLike {
@@ -123,16 +192,20 @@ async function traverseModernHandle(
   rawHandle: unknown,
   parentPath: string,
   output: FolderFileSelection[],
+  budget: FolderCollectionBudget,
 ): Promise<void> {
   const handle = assertModernHandle(rawHandle);
   const relativePath = appendPath(parentPath, handle.name);
   if (handle.kind === 'file') {
+    budget.reserveEntry();
+    budget.reservePath(relativePath);
     const file = await handle.getFile();
+    budget.admitFile(file);
     output.push({ file, relativePath });
     return;
   }
   for await (const child of handle.values()) {
-    await traverseModernHandle(child, relativePath, output);
+    await traverseModernHandle(child, relativePath, output, budget);
   }
 }
 
@@ -170,11 +243,15 @@ async function traverseWebkitEntry(
   rawEntry: unknown,
   parentPath: string,
   output: FolderFileSelection[],
+  budget: FolderCollectionBudget,
 ): Promise<void> {
   const entry = assertWebkitEntry(rawEntry);
   const relativePath = appendPath(parentPath, entry.name);
   if (entry.isFile) {
+    budget.reserveEntry();
+    budget.reservePath(relativePath);
     const file = await readWebkitFile(entry);
+    budget.admitFile(file);
     output.push({ file, relativePath });
     return;
   }
@@ -184,7 +261,7 @@ async function traverseWebkitEntry(
     const batch = await readWebkitEntries(reader);
     if (batch.length === 0) break;
     for (const child of batch) {
-      await traverseWebkitEntry(child, relativePath, output);
+      await traverseWebkitEntry(child, relativePath, output, budget);
     }
   }
 }
@@ -230,6 +307,7 @@ function assertNoFileAncestorCollisions(paths: Iterable<string>): void {
 /** Recursively collect dropped directories without falling back to flat DataTransfer.files. */
 export async function collectDroppedFolderFiles(
   items: Iterable<DroppedFolderItem>,
+  limitOverrides: Partial<FolderCollectionLimits> = {},
 ): Promise<FolderFileSelection[]> {
   type CapturedItem = {
     modern?: Promise<{ value?: unknown; error?: unknown }>;
@@ -261,6 +339,7 @@ export async function collectDroppedFolderFiles(
   }
 
   const output: FolderFileSelection[] = [];
+  const budget = new FolderCollectionBudget(resolveFolderCollectionLimits(limitOverrides));
   let usedTraversalApi = false;
   for (const item of captured) {
     let modernError: unknown;
@@ -269,13 +348,13 @@ export async function collectDroppedFolderFiles(
       modernError = result.error;
       if (result.value) {
         usedTraversalApi = true;
-        await traverseModernHandle(result.value, '', output);
+        await traverseModernHandle(result.value, '', output, budget);
         continue;
       }
     }
     if (item.webkitEntry) {
       usedTraversalApi = true;
-      await traverseWebkitEntry(item.webkitEntry, '', output);
+      await traverseWebkitEntry(item.webkitEntry, '', output, budget);
       continue;
     }
     if (modernError) throw modernError;
@@ -289,12 +368,25 @@ export async function collectDroppedFolderFiles(
 }
 
 /** Convert a directory input FileList to the same explicit payload used by drag/drop. */
-export function directoryInputSelections(files: Iterable<File>): FolderFileSelection[] {
-  const output = Array.from(files, file => {
+export function directoryInputSelections(
+  files: Iterable<File>,
+  limitOverrides: Partial<FolderCollectionLimits> = {},
+): FolderFileSelection[] {
+  const budget = new FolderCollectionBudget(resolveFolderCollectionLimits(limitOverrides));
+  if (typeof files === 'object' && files !== null && 'length' in files) {
+    budget.preflightEntryCount((files as Iterable<File> & { length: number }).length);
+  }
+
+  const output: FolderFileSelection[] = [];
+  for (const file of files) {
+    budget.reserveEntry();
     const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
     if (!relativePath) throw new Error('Directory input file is missing an explicit relative path');
-    return { file, relativePath: normalizeRelativePath(relativePath) };
-  });
+    const normalizedPath = normalizeRelativePath(relativePath);
+    budget.reservePath(normalizedPath);
+    budget.admitFile(file);
+    output.push({ file, relativePath: normalizedPath });
+  }
   assertUniqueRelativePaths(output);
   return output;
 }
