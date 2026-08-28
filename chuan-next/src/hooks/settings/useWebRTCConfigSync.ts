@@ -1,13 +1,13 @@
 import { useEffect, useCallback } from 'react';
 import { useToast } from '@/components/ui/toast-simple';
-import { fetchAndCacheIceServers } from './useIceServersConfig';
+import { clearLegacyRemoteIceCache } from './useIceServersConfig';
 
 export function useWebRTCConfigSync() {
   const { showToast } = useToast();
 
-  // 页面加载时立即拉取后端 ICE 服务器配置
+  // 远程 TURN 凭据只允许存在于活动信令会话内存中。
   useEffect(() => {
-    fetchAndCacheIceServers();
+    clearLegacyRemoteIceCache();
   }, []);
 
   // 监听存储变化事件
