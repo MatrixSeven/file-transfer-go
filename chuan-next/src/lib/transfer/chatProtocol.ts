@@ -11,7 +11,6 @@ export const CHAT_IMAGE_CHUNK_ENCODED_BYTES = 4 * Math.ceil(CHAT_IMAGE_CHUNK_RAW
 const MAX_CHAT_FILE_NAME_BYTES = 255;
 const MAX_CHAT_MIME_BYTES = 255;
 const MAX_ACK_ERROR_BYTES = 1_024;
-const MAX_REMEMBERED_MESSAGE_IDS = 4_096;
 const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
@@ -57,6 +56,89 @@ export interface ChatAckPayload {
 
 export type ChatDeliveryKind = 'text' | 'image';
 export type ChatDeliveryStatus = 'sending' | 'sent' | 'failed';
+
+export interface ChatMessageIdentity {
+  readonly id: string;
+  readonly sender: 'me' | 'peer';
+  readonly type: 'text' | 'image';
+}
+
+function hasChatMessageIdentity(message: ChatMessageIdentity, identity: ChatMessageIdentity): boolean {
+  return message.id === identity.id && message.sender === identity.sender && message.type === identity.type;
+}
+
+export function chatMessageKey(message: ChatMessageIdentity): string {
+  return `${message.sender}:${message.type}:${message.id}`;
+}
+
+export function mapChatMessagesByIdentity<T extends ChatMessageIdentity>(
+  messages: readonly T[],
+  identity: ChatMessageIdentity,
+  update: (message: T) => T,
+): T[] {
+  return messages.map(message => hasChatMessageIdentity(message, identity) ? update(message) : message);
+}
+
+export function removeChatMessagesByIdentity<T extends ChatMessageIdentity>(
+  messages: readonly T[],
+  identity: ChatMessageIdentity,
+): T[] {
+  return messages.filter(message => !hasChatMessageIdentity(message, identity));
+}
+
+export class ChatLifecycleController {
+  private generation = 0;
+  private owner: symbol | null = null;
+
+  acquire(): () => boolean {
+    const owner = Symbol('chat-lifecycle-owner');
+    this.owner = owner;
+    this.generation += 1;
+    let released = false;
+    return () => {
+      if (released || this.owner !== owner) return false;
+      released = true;
+      this.owner = null;
+      this.generation += 1;
+      return true;
+    };
+  }
+
+  capture(): number {
+    return this.generation;
+  }
+
+  get isActive(): boolean {
+    return this.owner !== null;
+  }
+
+  isCurrent(generation: number): boolean {
+    return this.owner !== null && this.generation === generation;
+  }
+
+  clear(): void {
+    this.generation += 1;
+  }
+}
+
+export interface ReadChatImageForDeliveryOptions {
+  readonly read: () => Promise<ArrayBuffer>;
+  readonly generation: number;
+  readonly isGenerationCurrent: (generation: number) => boolean;
+  readonly transportEpoch: number;
+  readonly getTransportEpoch: () => number;
+}
+
+export async function readChatImageForDelivery(
+  options: ReadChatImageForDeliveryOptions,
+): Promise<Uint8Array | undefined> {
+  const buffer = await options.read();
+  if (
+    !options.isGenerationCurrent(options.generation) ||
+    options.getTransportEpoch() !== options.transportEpoch
+  ) return undefined;
+  return new Uint8Array(buffer);
+}
 
 export class BlobUrlRegistry {
   private readonly urls = new Set<string>();
@@ -238,9 +320,18 @@ function decodeBase64(value: string): Uint8Array {
   return bytes;
 }
 
-function errorText(error: unknown): string {
+export function boundedChatErrorText(error: unknown): string {
   const message = error instanceof Error ? error.message : 'rejected';
-  return message.slice(0, MAX_ACK_ERROR_BYTES);
+  if (utf8ByteLength(message) <= MAX_ACK_ERROR_BYTES) return message;
+  let truncated = '';
+  let bytes = 0;
+  for (const character of message) {
+    const characterBytes = utf8ByteLength(character);
+    if (bytes + characterBytes > MAX_ACK_ERROR_BYTES) break;
+    truncated += character;
+    bytes += characterBytes;
+  }
+  return truncated;
 }
 
 function safePayloadId(value: unknown): string | undefined {
@@ -379,13 +470,7 @@ export class InboundChatRegistry {
   }
 
   private rememberNew(id: string): void {
-    this.rememberedIds.delete(id);
     this.rememberedIds.set(id, true);
-    while (this.rememberedIds.size > MAX_REMEMBERED_MESSAGE_IDS) {
-      const oldest = this.rememberedIds.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      this.rememberedIds.delete(oldest);
-    }
   }
 }
 
@@ -406,7 +491,7 @@ export function receiveText(
     return true;
   } catch (error) {
     const id = safePayloadId(value);
-    if (id) options.acknowledge({ id, success: false, error: errorText(error) });
+    if (id) options.acknowledge({ id, success: false, error: boundedChatErrorText(error) });
     return false;
   }
 }
@@ -434,7 +519,7 @@ export function receiveImageChunk(
   } catch (error) {
     if (id) {
       registry.abortImage(id);
-      const message = errorText(error);
+      const message = boundedChatErrorText(error);
       if (hadActiveAssembly) options.reject(id, message);
       options.acknowledge({ id, success: false, error: message });
     }
@@ -445,8 +530,11 @@ export function receiveImageChunk(
 interface AckWaiter {
   readonly kind: ChatDeliveryKind;
   readonly transportEpoch: number;
+  phase: 'sending' | 'awaiting-ack';
   readonly resolve: (success: boolean) => void;
-  readonly timeout: ReturnType<typeof setTimeout>;
+  readonly cancelled: Promise<void>;
+  readonly resolveCancelled: () => void;
+  timeout?: ReturnType<typeof setTimeout>;
 }
 
 export interface ChatAckWaiterRegistryOptions {
@@ -473,9 +561,45 @@ export class ChatAckWaiterRegistry {
     if (!isSafeNonNegativeInteger(transportEpoch)) protocolError('transport epoch is invalid');
     if (this.waiters.has(id)) protocolError('duplicate outbound message ID');
     return new Promise<boolean>(resolve => {
-      const timeout = this.clock.setTimeout(() => this.settle(id, false), this.timeoutMs);
-      this.waiters.set(id, { kind, transportEpoch, resolve, timeout });
+      let resolveCancelled!: () => void;
+      const cancelled = new Promise<void>(cancel => { resolveCancelled = cancel; });
+      this.waiters.set(id, {
+        kind,
+        transportEpoch,
+        phase: 'sending',
+        resolve,
+        cancelled,
+        resolveCancelled,
+      });
     });
+  }
+
+  markAwaitingAck(id: string, currentEpoch: number): boolean {
+    const waiter = this.waiters.get(id);
+    if (!waiter || waiter.phase !== 'sending') return false;
+    if (waiter.transportEpoch !== currentEpoch) {
+      this.settle(id, false);
+      return false;
+    }
+    waiter.phase = 'awaiting-ack';
+    waiter.timeout = this.clock.setTimeout(() => this.settle(id, false), this.timeoutMs);
+    return true;
+  }
+
+  isActive(id: string, transportEpoch: number): boolean {
+    const waiter = this.waiters.get(id);
+    return waiter?.transportEpoch === transportEpoch;
+  }
+
+  async raceContinuation(id: string, operation: () => Promise<void>): Promise<boolean> {
+    const waiter = this.waiters.get(id);
+    if (!waiter) return false;
+    const operationPromise = operation();
+    const completed = await Promise.race([
+      operationPromise.then(() => true),
+      waiter.cancelled.then(() => false),
+    ]);
+    return completed && this.waiters.get(id) === waiter;
   }
 
   acknowledge(kind: ChatDeliveryKind, value: unknown, currentEpoch: number): boolean {
@@ -487,9 +611,17 @@ export class ChatAckWaiterRegistry {
     }
     const waiter = this.waiters.get(ack.id);
     if (!waiter || waiter.kind !== kind) return false;
-    const success = ack.success && waiter.transportEpoch === currentEpoch;
-    this.settle(ack.id, success);
-    return success;
+    if (!ack.success) {
+      this.settle(ack.id, false);
+      return false;
+    }
+    if (waiter.transportEpoch !== currentEpoch) {
+      this.settle(ack.id, false);
+      return false;
+    }
+    if (waiter.phase !== 'awaiting-ack') return false;
+    this.settle(ack.id, true);
+    return true;
   }
 
   fail(id: string): boolean {
@@ -514,7 +646,8 @@ export class ChatAckWaiterRegistry {
     const waiter = this.waiters.get(id);
     if (!waiter) return false;
     this.waiters.delete(id);
-    this.clock.clearTimeout(waiter.timeout);
+    if (waiter.timeout) this.clock.clearTimeout(waiter.timeout);
+    waiter.resolveCancelled();
     waiter.resolve(success);
     return true;
   }
@@ -549,6 +682,8 @@ export async function deliverChatText(options: DeliverChatTextOptions): Promise<
   try {
     if (!deliveryStillCurrent(options) || !options.sendMessage({ type: 'chat-text', payload }, options.transportEpoch)) {
       options.waiters.fail(payload.id);
+    } else {
+      options.waiters.markAwaitingAck(payload.id, options.getTransportEpoch());
     }
   } catch {
     options.waiters.fail(payload.id);
@@ -603,14 +738,24 @@ export async function deliverChatImage(options: DeliverChatImageOptions): Promis
       options.waiters.fail(start.id);
     } else {
       for (let index = 0; index < options.chunks.length; index += 1) {
-        if (!deliveryStillCurrent(options)) throw new Error('transport epoch changed');
-        await options.waitForBufferDrain(256 * 1024, options.transportEpoch);
-        if (!deliveryStillCurrent(options)) throw new Error('transport epoch changed');
+        if (
+          !deliveryStillCurrent(options) ||
+          !options.waiters.isActive(start.id, options.transportEpoch)
+        ) throw new Error('image delivery was cancelled');
+        const drained = await options.waiters.raceContinuation(start.id, () => (
+          options.waitForBufferDrain(256 * 1024, options.transportEpoch)
+        ));
+        if (
+          !drained ||
+          !deliveryStillCurrent(options) ||
+          !options.waiters.isActive(start.id, options.transportEpoch)
+        ) throw new Error('image delivery was cancelled');
         const chunk = options.chunks[index];
         if (!options.sendMessage({ type: 'chat-image-chunk', payload: chunk }, options.transportEpoch)) {
           throw new Error('image chunk send failed');
         }
       }
+      options.waiters.markAwaitingAck(start.id, options.getTransportEpoch());
     }
   } catch {
     options.waiters.fail(start.id);

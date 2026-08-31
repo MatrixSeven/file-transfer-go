@@ -5,13 +5,18 @@ import {
   BlobUrlRegistry,
   CHAT_IMAGE_CHUNK_ENCODED_BYTES,
   ChatAckWaiterRegistry,
+  ChatLifecycleController,
   InboundChatRegistry,
   buildChatImagePayloads,
+  boundedChatErrorText,
   deliverChatImage,
   deliverChatText,
   generateChatMessageId,
+  mapChatMessagesByIdentity,
+  readChatImageForDelivery,
   receiveImageChunk,
   receiveText,
+  removeChatMessagesByIdentity,
   validateChatImageStartPayload,
   validateChatTextPayload,
   type ChatAckPayload,
@@ -38,8 +43,7 @@ export function useChatBusiness(connection: WebRTCConnection) {
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
 
-  const mountedRef = useRef(true);
-  const lifecycleRef = useRef(0);
+  const lifecycleRef = useRef(new ChatLifecycleController());
   const blobUrlsRef = useRef(new BlobUrlRegistry());
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const peerTypingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -50,8 +54,12 @@ export function useChatBusiness(connection: WebRTCConnection) {
   if (!inboundRef.current) {
     inboundRef.current = new InboundChatRegistry({
       onImageTimeout: (id, transportEpoch) => {
-        if (!mountedRef.current) return;
-        setMessages(previous => previous.filter(message => message.id !== id));
+        if (!lifecycleRef.current.isActive) return;
+        setMessages(previous => removeChatMessagesByIdentity(previous, {
+          id,
+          sender: 'peer',
+          type: 'image',
+        }));
         connectionRef.current.sendMessage({
           type: 'chat-image-ack',
           payload: { id, success: false, error: 'image assembly timed out' },
@@ -64,11 +72,18 @@ export function useChatBusiness(connection: WebRTCConnection) {
     blobUrlsRef.current.revokeAll();
   }, []);
 
-  const updateOutgoingStatus = useCallback((id: string, status: ChatDeliveryStatus, lifecycle: number) => {
-    if (!mountedRef.current || lifecycleRef.current !== lifecycle) return;
-    setMessages(previous => previous.map(message => (
-      message.id === id ? { ...message, status } : message
-    )));
+  const updateOutgoingStatus = useCallback((
+    id: string,
+    type: 'text' | 'image',
+    status: ChatDeliveryStatus,
+    lifecycle: number,
+  ) => {
+    if (!lifecycleRef.current.isCurrent(lifecycle)) return;
+    setMessages(previous => mapChatMessagesByIdentity(previous, {
+      id,
+      sender: 'me',
+      type,
+    }, message => ({ ...message, status })));
   }, []);
 
   const sendAck = useCallback((kind: 'text' | 'image', ack: ChatAckPayload, expectedEpoch: number) => {
@@ -78,8 +93,22 @@ export function useChatBusiness(connection: WebRTCConnection) {
     }, CHANNEL_NAME, expectedEpoch);
   }, []);
 
+  useEffect(() => {
+    const release = lifecycleRef.current.acquire();
+    return () => {
+      if (!release()) return;
+      ackWaitersRef.current!.clear();
+      inboundRef.current!.clear();
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      if (peerTypingTimeoutRef.current) clearTimeout(peerTypingTimeoutRef.current);
+      typingTimeoutRef.current = null;
+      peerTypingTimeoutRef.current = null;
+      revokeBlobUrls();
+    };
+  }, [revokeBlobUrls]);
+
   const handleMessage = useCallback((message: WebRTCMessage) => {
-    if (!mountedRef.current) return;
+    if (!lifecycleRef.current.isActive) return;
     const currentConnection = connectionRef.current;
     const transportEpoch = currentConnection.transportEpoch;
 
@@ -122,7 +151,7 @@ export function useChatBusiness(connection: WebRTCConnection) {
             sendAck('image', {
               id: payload.id,
               success: false,
-              error: error instanceof Error ? error.message.slice(0, 1_024) : 'image rejected',
+              error: boundedChatErrorText(error),
             }, transportEpoch);
           }
         }
@@ -137,15 +166,19 @@ export function useChatBusiness(connection: WebRTCConnection) {
             const blob = new Blob([committedBytes.buffer], { type: start.mimeType });
             const blobUrl = URL.createObjectURL(blob);
             blobUrlsRef.current.add(blobUrl);
-            setMessages(previous => previous.map(existing => (
-              existing.id === start.id
-                ? { ...existing, content: blobUrl, status: 'sent' }
-                : existing
-            )));
+            setMessages(previous => mapChatMessagesByIdentity(previous, {
+              id: start.id,
+              sender: 'peer',
+              type: 'image',
+            }, existing => ({ ...existing, content: blobUrl, status: 'sent' })));
           },
           acknowledge: ack => { sendAck('image', ack, transportEpoch); },
           reject: id => {
-            setMessages(previous => previous.filter(existing => existing.id !== id));
+            setMessages(previous => removeChatMessagesByIdentity(previous, {
+              id,
+              sender: 'peer',
+              type: 'image',
+            }));
           },
         });
         break;
@@ -161,9 +194,10 @@ export function useChatBusiness(connection: WebRTCConnection) {
         if (peerTypingTimeoutRef.current) clearTimeout(peerTypingTimeoutRef.current);
         peerTypingTimeoutRef.current = null;
         if (typing) {
+          const lifecycle = lifecycleRef.current.capture();
           peerTypingTimeoutRef.current = setTimeout(() => {
             peerTypingTimeoutRef.current = null;
-            if (mountedRef.current) setPeerTyping(false);
+            if (lifecycleRef.current.isCurrent(lifecycle)) setPeerTyping(false);
           }, PEER_TYPING_TIMEOUT_MS);
         }
         break;
@@ -180,7 +214,9 @@ export function useChatBusiness(connection: WebRTCConnection) {
     const abortedIds = inboundRef.current!.abortChangedEpoch(currentEpoch);
     if (abortedIds.length > 0) {
       const aborted = new Set(abortedIds);
-      setMessages(previous => previous.filter(message => !aborted.has(message.id)));
+      setMessages(previous => previous.filter(message => !(
+        message.sender === 'peer' && message.type === 'image' && aborted.has(message.id)
+      )));
     }
   }, [connection.transportEpoch]);
 
@@ -192,7 +228,7 @@ export function useChatBusiness(connection: WebRTCConnection) {
     const id = generateChatMessageId('msg');
     const timestamp = Date.now();
     const transportEpoch = currentConnection.transportEpoch;
-    const lifecycle = lifecycleRef.current;
+    const lifecycle = lifecycleRef.current.capture();
     const payload = { id, content: trimmed, timestamp };
     try {
       validateChatTextPayload(payload);
@@ -219,9 +255,9 @@ export function useChatBusiness(connection: WebRTCConnection) {
         CHANNEL_NAME,
         expectedEpoch,
       ),
-      isActive: () => mountedRef.current && lifecycleRef.current === lifecycle,
-      onStatus: status => updateOutgoingStatus(id, status, lifecycle),
-    }).catch(() => updateOutgoingStatus(id, 'failed', lifecycle));
+      isActive: () => lifecycleRef.current.isCurrent(lifecycle),
+      onStatus: status => updateOutgoingStatus(id, 'text', status, lifecycle),
+    }).catch(() => updateOutgoingStatus(id, 'text', 'failed', lifecycle));
 
     currentConnection.sendMessage({
       type: 'chat-typing',
@@ -242,7 +278,7 @@ export function useChatBusiness(connection: WebRTCConnection) {
     const id = generateChatMessageId('img');
     const timestamp = Date.now();
     const transportEpoch = currentConnection.transportEpoch;
-    const lifecycle = lifecycleRef.current;
+    const lifecycle = lifecycleRef.current.capture();
     const encodedBytes = 4 * Math.ceil(file.size / 3);
     try {
       validateChatImageStartPayload({
@@ -271,16 +307,18 @@ export function useChatBusiness(connection: WebRTCConnection) {
 
     void (async () => {
       try {
-        const buffer = await file.arrayBuffer();
-        if (
-          !mountedRef.current ||
-          lifecycleRef.current !== lifecycle ||
-          connectionRef.current.transportEpoch !== transportEpoch
-        ) {
-          updateOutgoingStatus(id, 'failed', lifecycle);
+        const bytes = await readChatImageForDelivery({
+          read: () => file.arrayBuffer(),
+          generation: lifecycle,
+          isGenerationCurrent: generation => lifecycleRef.current.isCurrent(generation),
+          transportEpoch,
+          getTransportEpoch: () => connectionRef.current.transportEpoch,
+        });
+        if (!bytes) {
+          updateOutgoingStatus(id, 'image', 'failed', lifecycle);
           return;
         }
-        const payloads = buildChatImagePayloads(id, file, new Uint8Array(buffer), timestamp);
+        const payloads = buildChatImagePayloads(id, file, bytes, timestamp);
         await deliverChatImage({
           ...payloads,
           transportEpoch,
@@ -295,12 +333,12 @@ export function useChatBusiness(connection: WebRTCConnection) {
             CHANNEL_NAME,
             expectedEpoch,
           ),
-          isActive: () => mountedRef.current && lifecycleRef.current === lifecycle,
-          onStatus: status => updateOutgoingStatus(id, status, lifecycle),
+          isActive: () => lifecycleRef.current.isCurrent(lifecycle),
+          onStatus: status => updateOutgoingStatus(id, 'image', status, lifecycle),
         });
       } catch (error) {
         console.error('[Chat] 图片发送失败:', error);
-        updateOutgoingStatus(id, 'failed', lifecycle);
+        updateOutgoingStatus(id, 'image', 'failed', lifecycle);
       }
     })();
     return true;
@@ -310,7 +348,7 @@ export function useChatBusiness(connection: WebRTCConnection) {
     const currentConnection = connectionRef.current;
     if (!currentConnection.isPeerConnected) return;
     const transportEpoch = currentConnection.transportEpoch;
-    const lifecycle = lifecycleRef.current;
+    const lifecycle = lifecycleRef.current.capture();
     currentConnection.sendMessage({
       type: 'chat-typing',
       payload: { typing: true },
@@ -320,8 +358,7 @@ export function useChatBusiness(connection: WebRTCConnection) {
     typingTimeoutRef.current = setTimeout(() => {
       typingTimeoutRef.current = null;
       if (
-        !mountedRef.current ||
-        lifecycleRef.current !== lifecycle ||
+        !lifecycleRef.current.isCurrent(lifecycle) ||
         connectionRef.current.transportEpoch !== transportEpoch ||
         !connectionRef.current.isPeerConnected
       ) return;
@@ -333,7 +370,7 @@ export function useChatBusiness(connection: WebRTCConnection) {
   }, []);
 
   const clearMessages = useCallback(() => {
-    lifecycleRef.current += 1;
+    lifecycleRef.current.clear();
     ackWaitersRef.current!.clear();
     inboundRef.current!.clear();
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
@@ -343,21 +380,6 @@ export function useChatBusiness(connection: WebRTCConnection) {
     setPeerTyping(false);
     revokeBlobUrls();
     setMessages([]);
-  }, [revokeBlobUrls]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      lifecycleRef.current += 1;
-      ackWaitersRef.current!.clear();
-      inboundRef.current!.clear();
-      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-      if (peerTypingTimeoutRef.current) clearTimeout(peerTypingTimeoutRef.current);
-      typingTimeoutRef.current = null;
-      peerTypingTimeoutRef.current = null;
-      revokeBlobUrls();
-    };
   }, [revokeBlobUrls]);
 
   return {
