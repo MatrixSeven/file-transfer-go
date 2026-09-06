@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 
 	"chuan/internal/handlers"
@@ -12,6 +13,40 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 )
+
+const redactedQueryValue = "[REDACTED]"
+
+type redactingLogFormatter struct {
+	delegate middleware.LogFormatter
+}
+
+func (formatter redactingLogFormatter) NewLogEntry(r *http.Request) middleware.LogEntry {
+	return formatter.delegate.NewLogEntry(requestForLogging(r))
+}
+
+func requestForLogging(r *http.Request) *http.Request {
+	query := r.URL.Query()
+	if _, ok := query["token"]; !ok {
+		return r
+	}
+
+	query.Set("token", redactedQueryValue)
+	urlCopy := *r.URL
+	urlCopy.RawQuery = query.Encode()
+	requestCopy := r.Clone(r.Context())
+	requestCopy.URL = &urlCopy
+	requestCopy.RequestURI = urlCopy.RequestURI()
+	return requestCopy
+}
+
+func requestLogger() func(http.Handler) http.Handler {
+	return middleware.RequestLogger(redactingLogFormatter{
+		delegate: &middleware.DefaultLogFormatter{
+			Logger:  log.Default(),
+			NoColor: true,
+		},
+	})
+}
 
 // setupRouter 设置路由和中间件
 func setupRouter() http.Handler {
@@ -38,7 +73,7 @@ func setupRouter() http.Handler {
 
 // setupMiddleware 设置中间件
 func setupMiddleware(r *chi.Mux) {
-	r.Use(middleware.Logger)
+	r.Use(requestLogger())
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Compress(5))
 
