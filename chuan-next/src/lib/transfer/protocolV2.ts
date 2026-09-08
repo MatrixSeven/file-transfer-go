@@ -33,6 +33,11 @@ export interface FileChunkFrameInput {
   chunkHash?: string;
 }
 
+export interface EncodedFileChunkFrame {
+  frame: ArrayBuffer;
+  chunkHash: string;
+}
+
 export class FileChunkDecodeError extends Error {
   readonly fileId: string | undefined;
 
@@ -265,10 +270,10 @@ export async function advanceIntegrityHash(
   return sha256Hex(input);
 }
 
-export async function encodeFileChunkFrame(
+export async function encodeFileChunkFrameWithHash(
   input: FileChunkFrameInput,
   payload: ArrayBuffer | ArrayBufferView,
-): Promise<ArrayBuffer> {
+): Promise<EncodedFileChunkFrame> {
   const bytes = asUint8Array(payload);
   if (bytes.byteLength > FILE_CHUNK_SIZE) {
     protocolError('chunk byte length exceeds the 60 KiB limit');
@@ -301,7 +306,14 @@ export async function encodeFileChunkFrame(
   new DataView(frame.buffer).setUint32(6, headerBytes.byteLength, false);
   frame.set(headerBytes, FRAME_PREFIX_BYTES);
   frame.set(bytes, FRAME_PREFIX_BYTES + headerBytes.byteLength);
-  return frame.buffer;
+  return { frame: frame.buffer, chunkHash: computedHash };
+}
+
+export async function encodeFileChunkFrame(
+  input: FileChunkFrameInput,
+  payload: ArrayBuffer | ArrayBufferView,
+): Promise<ArrayBuffer> {
+  return (await encodeFileChunkFrameWithHash(input, payload)).frame;
 }
 
 export function parseFileChunkFrame(

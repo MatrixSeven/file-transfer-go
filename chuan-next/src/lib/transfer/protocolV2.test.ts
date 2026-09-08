@@ -8,9 +8,11 @@ import {
   advanceIntegrityHash,
   decodeFileChunkFrame,
   encodeFileChunkFrame,
+  parseFileChunkFrame,
   sha256Hex,
   validateFileMetadata,
 } from './protocolV2.ts';
+import * as protocolV2 from './protocolV2.ts';
 
 const encoder = new TextEncoder();
 
@@ -25,6 +27,39 @@ async function validFrame(): Promise<Uint8Array> {
 }
 
 describe('protocol v2 file chunk frames', () => {
+  it('encodes a frame and returns its payload hash with one digest', async () => {
+    type EncodeWithHash = (
+      input: Parameters<typeof encodeFileChunkFrame>[0],
+      payload: Parameters<typeof encodeFileChunkFrame>[1],
+    ) => Promise<{ frame: ArrayBuffer; chunkHash: string }>;
+    const encodeWithHash = (protocolV2 as unknown as {
+      encodeFileChunkFrameWithHash?: EncodeWithHash;
+    }).encodeFileChunkFrameWithHash;
+    assert.equal(typeof encodeWithHash, 'function');
+
+    const subtle = crypto.subtle;
+    const originalDigest = subtle.digest.bind(subtle);
+    let digestCalls = 0;
+    subtle.digest = (async (algorithm, data) => {
+      digestCalls += 1;
+      return originalDigest(algorithm, data);
+    }) as SubtleCrypto['digest'];
+    try {
+      const payload = encoder.encode('hello');
+      const encoded = await encodeWithHash!(validHeader, payload);
+      const decoded = parseFileChunkFrame(encoded.frame);
+
+      assert.equal(encoded.chunkHash, decoded.header.chunkHash);
+      assert.equal(
+        encoded.chunkHash,
+        '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+      );
+      assert.equal(digestCalls, 1);
+    } finally {
+      subtle.digest = originalDigest;
+    }
+  });
+
   it('round-trips a valid chunk frame with its verified hash', async () => {
     const payload = encoder.encode('hello');
     const frame = await encodeFileChunkFrame(validHeader, payload);
