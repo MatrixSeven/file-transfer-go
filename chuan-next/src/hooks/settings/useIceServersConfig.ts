@@ -30,69 +30,32 @@ const FALLBACK_ICE_SERVERS: IceServerConfig[] = [
 ];
 
 const STORAGE_KEY = 'webrtc-ice-servers-config-090901';
-export const REMOTE_CACHE_KEY = 'webrtc-ice-servers-remote-cache';
+const LEGACY_REMOTE_CACHE_KEY = 'webrtc-ice-servers-remote-cache';
 
-/**
- * 从后端拉取 ICE 服务器配置并写入 localStorage 缓存
- * 可在任何地方调用（React 组件、普通函数），用于保证 ICE 配置最新
- */
-export async function fetchAndCacheIceServers(): Promise<IceServerConfig[] | null> {
+export function clearLegacyRemoteIceCache(): void {
+  if (typeof localStorage === 'undefined') return;
   try {
-    const res = await fetch('/api/ice-servers');
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!data.success || !Array.isArray(data.servers)) return null;
-
-    const servers: IceServerConfig[] = data.servers.map((s: { urls: string; type?: string; username?: string; credential?: string }, i: number) => ({
-      id: `remote-${i}-${s.urls.replace(/[^a-zA-Z0-9]/g, '')}`,
-      urls: s.urls,
-      username: s.username || undefined,
-      credential: s.credential || undefined,
-      type: (s.type as 'stun' | 'turn') || (s.urls.startsWith('turn') ? 'turn' : 'stun'),
-      enabled: true,
-      isDefault: true,
-      isRemote: true,
-    }));
-
-    // 缓存到 localStorage
-    try {
-      localStorage.setItem(REMOTE_CACHE_KEY, JSON.stringify(servers));
-    } catch { /* ignore */ }
-
-    return servers;
-  } catch {
-    // 尝试使用缓存
-    try {
-      const cached = localStorage.getItem(REMOTE_CACHE_KEY);
-      if (cached) return JSON.parse(cached);
-    } catch { /* ignore */ }
-    return null;
-  }
+    localStorage.removeItem(LEGACY_REMOTE_CACHE_KEY);
+  } catch { /* ignore */ }
 }
 
 export function useIceServersConfig() {
   const [iceServers, setIceServers] = useState<IceServerConfig[]>([]);
-  const [remoteServers, setRemoteServers] = useState<IceServerConfig[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-
-  // 从后端加载远程配置
-  const loadRemoteConfig = useCallback(async () => {
-    const remote = await fetchAndCacheIceServers();
-    if (remote && remote.length > 0) {
-      setRemoteServers(remote);
-      return remote;
-    }
-    return null;
-  }, []);
 
   // 加载本地用户自定义配置
   const loadLocalConfig = useCallback((): IceServerConfig[] | null => {
+    clearLegacyRemoteIceCache();
     try {
       const savedConfig = localStorage.getItem(STORAGE_KEY);
       if (savedConfig) {
         const parsed = JSON.parse(savedConfig);
-        // 只返回用户自定义的（非远程的）
-        return parsed.filter((s: IceServerConfig) => !s.isRemote);
+        if (!Array.isArray(parsed)) return null;
+        const customServers = parsed.filter((server: IceServerConfig) => !server.isRemote);
+        if (customServers.length !== parsed.length) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(customServers));
+        }
+        return customServers;
       }
     } catch (error) {
       console.error('加载ICE服务器配置失败:', error);
@@ -100,25 +63,16 @@ export function useIceServersConfig() {
     return null;
   }, []);
 
-  // 合并远程 + 本地配置
-  const mergeConfigs = useCallback((remote: IceServerConfig[], local: IceServerConfig[] | null): IceServerConfig[] => {
-    const localServers = local || [];
-    // 远程服务器在前，用户自定义在后
-    return [...remote, ...localServers];
-  }, []);
-
   // 加载配置
   const loadConfig = useCallback(async () => {
     setIsLoading(true);
     try {
-      const remote = await loadRemoteConfig();
       const local = loadLocalConfig();
-      const remoteList = remote || FALLBACK_ICE_SERVERS;
-      setIceServers(mergeConfigs(remoteList, local));
+      setIceServers([...FALLBACK_ICE_SERVERS, ...(local || [])]);
     } finally {
       setIsLoading(false);
     }
-  }, [loadRemoteConfig, loadLocalConfig, mergeConfigs]);
+  }, [loadLocalConfig]);
 
   // 保存本地配置（只保存用户自定义的）
   const saveConfig = useCallback((servers: IceServerConfig[]) => {
@@ -164,12 +118,12 @@ export function useIceServersConfig() {
     saveConfig(updatedServers);
   }, [iceServers, saveConfig]);
 
-  // 恢复默认配置（清除用户自定义，保留远程下发）
+  // 恢复默认配置（远程下发仅存在于活动会话内存中）
   const resetToDefault = useCallback(() => {
-    const remote = remoteServers.length > 0 ? remoteServers : FALLBACK_ICE_SERVERS;
     localStorage.removeItem(STORAGE_KEY);
-    setIceServers(remote);
-  }, [remoteServers]);
+    clearLegacyRemoteIceCache();
+    setIceServers(FALLBACK_ICE_SERVERS);
+  }, []);
 
   // 获取WebRTC格式的配置
   const getWebRTCConfig = useCallback((): RTCIceServer[] => {
@@ -225,7 +179,6 @@ export function useIceServersConfig() {
 
   return {
     iceServers,
-    remoteServers,
     isLoading,
     addIceServer,
     updateIceServer,
@@ -239,9 +192,9 @@ export function useIceServersConfig() {
 }
 
 // 独立的函数，用于在非React组件中获取ICE服务器配置
-export function getIceServersConfig(): RTCIceServer[] {
+export function getIceServersConfig(sessionServers: readonly RTCIceServer[] | null = null): RTCIceServer[] {
   if (typeof window === 'undefined') {
-    return [
+    return sessionServers && sessionServers.length > 0 ? [...sessionServers] : [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
     ];
@@ -255,29 +208,30 @@ export function getIceServersConfig(): RTCIceServer[] {
       return rtc;
     });
 
-  // 先尝试加载远程缓存
-  let remoteList: IceServerConfig[] = [];
-  try {
-    const remoteCached = localStorage.getItem(REMOTE_CACHE_KEY);
-    if (remoteCached) {
-      remoteList = JSON.parse(remoteCached);
-    }
-  } catch { /* ignore */ }
+  clearLegacyRemoteIceCache();
 
   // 加载用户自定义配置
   let customList: IceServerConfig[] = [];
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
-      customList = JSON.parse(saved).filter((s: IceServerConfig) => !s.isRemote);
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        customList = parsed.filter((server: IceServerConfig) => !server.isRemote);
+        if (customList.length !== parsed.length) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(customList));
+        }
+      }
     }
   } catch { /* ignore */ }
 
-  // 合并：远程 + 用户自定义
-  const allServers = [...remoteList, ...customList];
+  const sessionList = sessionServers && sessionServers.length > 0
+    ? [...sessionServers]
+    : FALLBACK_ICE_SERVERS.filter(server => server.enabled).map(server => ({ urls: server.urls }));
+  const allServers = [...sessionList, ...toRTCServers(customList)];
 
   if (allServers.length > 0) {
-    return toRTCServers(allServers);
+    return allServers;
   }
 
   // 全部失败时的兜底

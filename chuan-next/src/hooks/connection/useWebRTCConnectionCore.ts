@@ -2,7 +2,7 @@
 import { useRef, useCallback, useMemo } from 'react';
 import { getWsUrl } from '@/lib/config';
 import { reportAudit } from '@/lib/audit-report';
-import { getIceServersConfig, fetchAndCacheIceServers } from '../settings/useIceServersConfig';
+import { getIceServersConfig } from '../settings/useIceServersConfig';
 import { WebRTCStateManager } from '../ui/webRTCStore';
 import { WebRTCDataChannelManager } from './useWebRTCDataChannelManager';
 import { WebRTCTrackManager } from './useWebRTCTrackManager';
@@ -23,6 +23,11 @@ import {
   RELAY_CONNECT_TIMEOUT_MS,
 } from './connectionPolicy';
 import { isCurrentSocketEvent } from './socketEventAdmission';
+import {
+  SessionIceConfigController,
+  StaleSessionIceConfigError,
+} from './sessionIceConfig';
+import { AttemptScopedSingleFlight } from './attemptScopedSingleFlight';
 import {
   SignalingAttemptController,
   type SignalingAttempt,
@@ -133,6 +138,16 @@ export function useWebRTCConnectionCore(
     signalingAttemptsRef.current = new SignalingAttemptController();
   }
   const signalingAttempts = signalingAttemptsRef.current;
+  const sessionIceConfigsRef = useRef<SessionIceConfigController<ActiveSignalingAttempt> | null>(null);
+  if (!sessionIceConfigsRef.current) {
+    sessionIceConfigsRef.current = new SessionIceConfigController();
+  }
+  const sessionIceConfigs = sessionIceConfigsRef.current;
+  const peerConnectionCreationsRef = useRef<AttemptScopedSingleFlight<ActiveSignalingAttempt, RTCPeerConnection> | null>(null);
+  if (!peerConnectionCreationsRef.current) {
+    peerConnectionCreationsRef.current = new AttemptScopedSingleFlight();
+  }
+  const peerConnectionCreations = peerConnectionCreationsRef.current;
 
   // 当前连接的房间信息
   const currentRoom = useRef<{ code: string; role: 'sender' | 'receiver' } | null>(null);
@@ -348,6 +363,8 @@ export function useWebRTCConnectionCore(
   const cleanup = useCallback((shouldNotifyDisconnect: boolean = false) => {
     console.log('[ConnectionCore] 清理连接, 是否发送断开通知:', shouldNotifyDisconnect);
     signalingAttempts.invalidate();
+    sessionIceConfigs.clear();
+    peerConnectionCreations.clear();
     
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
@@ -438,7 +455,7 @@ export function useWebRTCConnectionCore(
       transferActive: false,
     });
     // cleanup 已使尝试失效并解除旧 socket/peer 事件；标志由调用方同步收尾。
-  }, [dataChannelManager, shutdownRelaySocket, signalingAttempts, stateManager, trackManager]);
+  }, [dataChannelManager, peerConnectionCreations, sessionIceConfigs, shutdownRelaySocket, signalingAttempts, stateManager, trackManager]);
 
   // ===== 连接到中继服务器（实际的 WS 连接逻辑） =====
   const connectToRelay = useCallback(() => {
@@ -848,9 +865,13 @@ export function useWebRTCConnectionCore(
     ws: WebSocket,
     role: 'sender' | 'receiver',
     isReconnect: boolean = false,
-  ) => {
+  ): Promise<RTCPeerConnection> => peerConnectionCreations.run(attempt, async () => {
     if (!signalingAttempts.isCurrent(attempt, ws)) {
       throw new Error('Cannot create a peer connection for a stale signaling attempt');
+    }
+    const sessionServers = await sessionIceConfigs.wait(attempt);
+    if (!signalingAttempts.isCurrent(attempt, ws) || !sessionIceConfigs.isCurrent(attempt)) {
+      throw new StaleSessionIceConfigError();
     }
     clearPendingRelayFallback();
     console.log('[ConnectionCore] 🔧 创建PeerConnection...', { role, isReconnect });
@@ -872,9 +893,9 @@ export function useWebRTCConnectionCore(
       trackManager.setPeerConnection(null);
     }
     
-    // 获取用户配置的ICE服务器
-    const iceServers = getIceServersConfig();
-    console.log('[ConnectionCore] 🧊 使用ICE服务器配置:', iceServers);
+    // 会话下发配置只在内存中存在；拉取失败时合并本地自定义配置与硬编码 STUN 兜底。
+    const iceServers = getIceServersConfig(sessionServers);
+    console.log('[ConnectionCore] 🧊 已加载当前会话ICE服务器数量:', iceServers.length);
     
     // 创建 PeerConnection
     const pc = new RTCPeerConnection({
@@ -1087,13 +1108,15 @@ export function useWebRTCConnectionCore(
 
     console.log('[ConnectionCore] ✅ PeerConnection创建完成，角色:', role, '是否重新连接:', isReconnect);
     return pc;
-  }, [
+  }), [
     dataChannelManager,
     stateManager,
     isRelayActive,
+    peerConnectionCreations,
     clearPendingRelayFallback,
     reportConnectionAudit,
     requestRelayFallback,
+    sessionIceConfigs,
     setConnectionPhase,
     signalingAttempts,
     trackManager,
@@ -1126,9 +1149,6 @@ export function useWebRTCConnectionCore(
     
     // 重置主动断开标志
     isUserDisconnecting.current = false;
-
-    // 发起连接前拉取最新的 ICE 服务器配置，确保 createPeerConnection 使用最新列表
-    await fetchAndCacheIceServers().catch(() => {});
 
     if (!signalingAttempts.isCurrent(attempt) || isUserDisconnecting.current) {
       console.log('[ConnectionCore] ⏭️ 连接尝试已被更新的生命周期取消');
@@ -1194,12 +1214,17 @@ export function useWebRTCConnectionCore(
           switch (message.type) {
             case 'session-ready': {
               const payload = message.payload as Partial<WebRTCSessionReadyPayload> | undefined;
+              const room = currentRoom.current;
               if (
                 payload?.protocolVersion !== WEBRTC_PROTOCOL_VERSION ||
                 typeof payload.relayToken !== 'string' ||
-                payload.relayToken.length === 0
+                payload.relayToken.length === 0 ||
+                !room ||
+                room.code !== roomCode ||
+                room.role !== role
               ) {
                 relayTokenRef.current = null;
+                sessionIceConfigs.clear(attempt);
                 stateManager.updateState({
                   error: '会话凭据无效，请刷新页面后重试',
                   isConnecting: false,
@@ -1210,6 +1235,12 @@ export function useWebRTCConnectionCore(
               }
               protocolVersionRef.current = payload.protocolVersion;
               relayTokenRef.current = payload.relayToken;
+              sessionIceConfigs.start(attempt, {
+                code: room.code,
+                role: room.role,
+                protocolVersion: 2,
+                relayToken: payload.relayToken,
+              });
               console.log('[ConnectionCore] ✅ 信令会话已协商协议版本:', payload.protocolVersion);
               break;
             }
@@ -1242,7 +1273,8 @@ export function useWebRTCConnectionCore(
                 });
                 
                 // 对方加入后，创建PeerConnection（内部会自动清理旧 PC + DC）
-                const pc = createPeerConnection(attempt, ws, role, reconnectState.isReconnect);
+                const pc = await createPeerConnection(attempt, ws, role, reconnectState.isReconnect);
+                if (!isCurrentAttempt(pc)) return;
                 
                 // 设置轨道管理器的引用
                 trackManager.setPeerConnection(pc);
@@ -1277,7 +1309,8 @@ export function useWebRTCConnectionCore(
                 });
                 
                 // 对方加入后，立即创建PeerConnection（内部会自动清理旧 PC + DC）
-                const pc = createPeerConnection(attempt, ws, role, reconnectState.isReconnect);
+                const pc = await createPeerConnection(attempt, ws, role, reconnectState.isReconnect);
+                if (!isCurrentAttempt(pc)) return;
                 
                 // 设置轨道管理器的引用
                 trackManager.setPeerConnection(pc);
@@ -1311,7 +1344,8 @@ export function useWebRTCConnectionCore(
               let pcOffer = pcRef.current;
               if (!pcOffer) {
                 console.log('[ConnectionCore] 🔧 PeerConnection不存在，先创建它');
-                pcOffer = createPeerConnection(attempt, ws, role, reconnectState.isReconnect);
+                pcOffer = await createPeerConnection(attempt, ws, role, reconnectState.isReconnect);
+                if (!isCurrentAttempt(pcOffer)) return;
                 
                 // 设置轨道管理器的引用
                 trackManager.setPeerConnection(pcOffer);
@@ -1350,7 +1384,8 @@ export function useWebRTCConnectionCore(
                 // 如果PeerConnection不存在，先创建它
                 if (!pcAnswer) {
                   console.log('[ConnectionCore] 🔧 PeerConnection不存在，先创建它');
-                  pcAnswer = createPeerConnection(attempt, ws, role, reconnectState.isReconnect);
+                  pcAnswer = await createPeerConnection(attempt, ws, role, reconnectState.isReconnect);
+                  if (!isCurrentAttempt(pcAnswer)) return;
                   
                   // 设置轨道管理器的引用
                   trackManager.setPeerConnection(pcAnswer);
@@ -1412,7 +1447,8 @@ export function useWebRTCConnectionCore(
               let pcIce = pcRef.current;
               if (!pcIce) {
                 console.log('[ConnectionCore] 🔧 PeerConnection不存在，先创建它');
-                pcIce = createPeerConnection(attempt, ws, role, reconnectState.isReconnect);
+                pcIce = await createPeerConnection(attempt, ws, role, reconnectState.isReconnect);
+                if (!isCurrentAttempt(pcIce)) return;
                 
                 // 等待一小段时间确保PeerConnection完全初始化
                 await new Promise(resolve => setTimeout(resolve, 100));
@@ -1445,6 +1481,7 @@ export function useWebRTCConnectionCore(
               );
               if (signalingLifecycleRef.current.protocolMismatch) {
                 relayTokenRef.current = null;
+                sessionIceConfigs.clear(attempt);
               }
               stateManager.updateState({
                 error: signalingLifecycleRef.current.error,
@@ -1455,6 +1492,7 @@ export function useWebRTCConnectionCore(
 
             case 'protocol-version-mismatch':
               relayTokenRef.current = null;
+              sessionIceConfigs.clear(attempt);
               signalingLifecycleRef.current = transitionSignalingLifecycle(
                 signalingLifecycleRef.current,
                 { type: 'server-error', code: 'protocol-version-mismatch', message: message.error },
@@ -1593,6 +1631,7 @@ export function useWebRTCConnectionCore(
 
       ws.onclose = (event) => {
         if (!isCurrentAttempt()) return;
+        sessionIceConfigs.clear(attempt);
         signalingAttempts.invalidate(attempt);
         wsRef.current = null;
         trackManager.setWebSocket(null);
@@ -1628,6 +1667,7 @@ export function useWebRTCConnectionCore(
 
     } catch (error) {
       if (!signalingAttempts.isCurrent(attempt)) return;
+      sessionIceConfigs.clear(attempt);
       console.error('[ConnectionCore] 连接失败:', error);
       stateManager.updateState({
         error: error instanceof Error ? error.message : '连接失败',
@@ -1645,6 +1685,7 @@ export function useWebRTCConnectionCore(
     flushPendingRemoteCandidates,
     queueRemoteIceCandidate,
     requestRelayFallback,
+    sessionIceConfigs,
     setConnectionPhase,
     shutdownRelaySocket,
     signalingAttempts,
