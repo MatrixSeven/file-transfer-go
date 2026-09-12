@@ -1,6 +1,7 @@
 import {
   FILE_CHUNK_SIZE,
   PROTOCOL_VERSION,
+  isSupportedFileChunkSize,
   validateSha256Hex,
   type FileMetadataV2,
 } from './protocolV2.ts';
@@ -9,7 +10,7 @@ export const ZERO_INTEGRITY_HASH = '0'.repeat(64);
 
 export interface ResumeCheckpointV2 {
   protocolVersion: typeof PROTOCOL_VERSION;
-  chunkSize: typeof FILE_CHUNK_SIZE;
+  chunkSize: number;
   totalChunks: number;
   committedChunks: number;
   committedBytes: number;
@@ -25,15 +26,21 @@ export interface PersistedResumeIdentity extends ResumeCheckpointV2 {
   checkpointGeneration: string | null;
 }
 
-function exactBytes(fileSize: number, chunkCount: number): number {
-  return Math.min(fileSize, chunkCount * FILE_CHUNK_SIZE);
+function exactBytes(fileSize: number, chunkCount: number, chunkSize: number): number {
+  return Math.min(fileSize, chunkCount * chunkSize);
 }
 
-export function createEmptyCheckpoint(fileSize: number): ResumeCheckpointV2 {
+export function createEmptyCheckpoint(
+  fileSize: number,
+  chunkSize: number = FILE_CHUNK_SIZE,
+): ResumeCheckpointV2 {
+  if (!isSupportedFileChunkSize(chunkSize)) {
+    throw new RangeError('unsupported file chunk size');
+  }
   return {
     protocolVersion: PROTOCOL_VERSION,
-    chunkSize: FILE_CHUNK_SIZE,
-    totalChunks: Math.ceil(fileSize / FILE_CHUNK_SIZE),
+    chunkSize,
+    totalChunks: Math.ceil(fileSize / chunkSize),
     committedChunks: 0,
     committedBytes: 0,
     integrityHash: ZERO_INTEGRITY_HASH,
@@ -46,17 +53,20 @@ export function normalizePersistedCheckpoint(
   fileSize: number,
 ): { compatible: boolean; checkpoint: ResumeCheckpointV2 } {
   const empty = createEmptyCheckpoint(fileSize);
-  const totalChunks = empty.totalChunks;
+  const chunkSize = value.chunkSize;
+  if (!isSupportedFileChunkSize(chunkSize)) {
+    return { compatible: false, checkpoint: empty };
+  }
+  const totalChunks = Math.ceil(fileSize / chunkSize);
   const committedChunks = value.committedChunks;
   const committedBytes = value.committedBytes;
   const compatible = value.protocolVersion === PROTOCOL_VERSION
-    && value.chunkSize === FILE_CHUNK_SIZE
     && value.totalChunks === totalChunks
     && typeof committedChunks === 'number'
     && Number.isSafeInteger(committedChunks)
     && committedChunks >= 0
     && committedChunks <= totalChunks
-    && committedBytes === exactBytes(fileSize, committedChunks)
+    && committedBytes === exactBytes(fileSize, committedChunks, chunkSize)
     && typeof value.integrityHash === 'string'
     && /^[a-f0-9]{64}$/.test(value.integrityHash)
     && typeof value.awaitingCompletion === 'boolean'
@@ -66,13 +76,44 @@ export function normalizePersistedCheckpoint(
     compatible: true,
     checkpoint: {
       protocolVersion: PROTOCOL_VERSION,
-      chunkSize: FILE_CHUNK_SIZE,
+      chunkSize,
       totalChunks,
       committedChunks,
       committedBytes,
       integrityHash: value.integrityHash as string,
       awaitingCompletion: value.awaitingCompletion as boolean,
     },
+  };
+}
+
+/**
+ * A newly selected writer is persisted before the request is sent. Because the
+ * sender chooses the lower of both advertised limits, its untouched zero
+ * checkpoint may safely adopt that final layout before any bytes are written.
+ */
+export function rebaseEmptyCheckpointForMetadata(
+  local: PersistedResumeIdentity,
+  metadata: FileMetadataV2,
+): PersistedResumeIdentity {
+  if (
+    metadata.resume
+    || metadata.startChunk !== 0
+    || metadata.startBytes !== 0
+    || local.committedChunks !== 0
+    || local.committedBytes !== 0
+    || local.integrityHash !== ZERO_INTEGRITY_HASH
+    || local.awaitingCompletion
+    || local.fileId !== metadata.id
+    || local.fileName !== metadata.name
+    || local.fileSize !== metadata.size
+    || local.fileType !== metadata.type
+    || local.protocolVersion !== metadata.protocolVersion
+  ) {
+    throw new Error('only an untouched new checkpoint can adopt a negotiated chunk layout');
+  }
+  return {
+    ...local,
+    ...createEmptyCheckpoint(metadata.size, metadata.chunkSize),
   };
 }
 

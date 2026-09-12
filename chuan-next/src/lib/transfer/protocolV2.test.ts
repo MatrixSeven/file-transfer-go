@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import {
   FILE_CHUNK_SIZE,
+  MAX_FILE_CHUNK_SIZE,
   FileChunkDecodeError,
   PROTOCOL_VERSION,
   advanceIntegrityHash,
@@ -121,14 +122,68 @@ describe('protocol v2 file chunk frames', () => {
     });
   }
 
-  it('rejects a payload larger than the 60 KiB chunk limit', async () => {
+  it('round-trips a dynamically negotiated 240 KiB payload', async () => {
+    const payload = new Uint8Array(MAX_FILE_CHUNK_SIZE);
+    const frame = await encodeFileChunkFrame(validHeader, payload);
+
+    assert.equal((await decodeFileChunkFrame(frame)).payload.byteLength, MAX_FILE_CHUNK_SIZE);
+  });
+
+  it('keeps generated frames within the transport ceiling after its 1 KiB reserve', async () => {
+    const payload = new Uint8Array(63 * 1024);
+    const frame = await encodeFileChunkFrame({
+      fileId: 'f'.repeat(128),
+      chunkIndex: Number.MAX_SAFE_INTEGER - 1,
+      totalChunks: Number.MAX_SAFE_INTEGER,
+    }, payload);
+
+    assert.ok(frame.byteLength <= 64 * 1024);
+  });
+
+  it('rejects a payload larger than the negotiated protocol maximum', async () => {
     await assert.rejects(() =>
-      encodeFileChunkFrame(validHeader, new Uint8Array(FILE_CHUNK_SIZE + 1)),
+      encodeFileChunkFrame(validHeader, new Uint8Array(MAX_FILE_CHUNK_SIZE + 1)),
     );
   });
 });
 
 describe('protocol v2 metadata validation', () => {
+  it('accepts a safe dynamically negotiated chunk size', () => {
+    assert.equal(validateFileMetadata({
+      protocolVersion: PROTOCOL_VERSION,
+      id: 'file_123',
+      name: 'report.pdf',
+      size: MAX_FILE_CHUNK_SIZE + 1,
+      type: 'application/pdf',
+      chunkSize: MAX_FILE_CHUNK_SIZE,
+      totalChunks: 2,
+      resume: false,
+      startChunk: 0,
+      startBytes: 0,
+      startIntegrityHash: '0'.repeat(64),
+      awaitingCompletion: false,
+    }).chunkSize, MAX_FILE_CHUNK_SIZE);
+  });
+
+  for (const chunkSize of [FILE_CHUNK_SIZE - 1024, 120 * 1024 + 1, MAX_FILE_CHUNK_SIZE + 1024]) {
+    it(`rejects unsupported dynamic chunk size ${chunkSize}`, () => {
+      assert.throws(() => validateFileMetadata({
+        protocolVersion: PROTOCOL_VERSION,
+        id: 'file_123',
+        name: 'report.pdf',
+        size: chunkSize,
+        type: 'application/pdf',
+        chunkSize,
+        totalChunks: 1,
+        resume: false,
+        startChunk: 0,
+        startBytes: 0,
+        startIntegrityHash: '0'.repeat(64),
+        awaitingCompletion: false,
+      }));
+    });
+  }
+
   for (const [name, metadata] of [
     [
       'a total chunk count that does not match the declared size',

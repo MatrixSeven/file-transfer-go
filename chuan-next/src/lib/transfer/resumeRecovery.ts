@@ -43,7 +43,7 @@ export async function resolveSafeResumeCheckpoint(
     };
   }
 
-  const checkpoint = createEmptyCheckpoint(record.fileSize);
+  const checkpoint = createEmptyCheckpoint(record.fileSize, record.chunkSize);
   await dependencies.persistReset(checkpoint);
   return { checkpoint, reset: true };
 }

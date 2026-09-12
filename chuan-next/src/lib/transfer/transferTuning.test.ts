@@ -33,6 +33,15 @@ describe('file transfer byte-based tuning', () => {
     assert.ok(tuning.checkpointIntervalChunks * FILE_CHUNK_SIZE >= 1600 * MIB);
   });
 
+  it('keeps byte-based flow windows stable for a negotiated 240 KiB chunk', async () => {
+    const { calculateTransferTuning } = await import('./transferTuning.ts');
+    const tuning = calculateTransferTuning(1 * GIB, false, 240 * 1024);
+
+    assert.equal(tuning.flowAckIntervalChunks, 69);
+    assert.equal(tuning.flowWindowChunks, 274);
+    assert.equal(tuning.checkpointIntervalChunks, 1093);
+  });
+
   it('does not close and reopen a writer mid-transfer for files below 256 MiB', async () => {
     const { calculateTransferTuning } = await import('./transferTuning.ts');
     const fileSize = 255 * MIB;

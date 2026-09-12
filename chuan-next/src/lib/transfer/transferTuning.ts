@@ -15,17 +15,21 @@ export interface FileTransferTuning {
   checkpointIntervalChunks: number;
 }
 
-function chunksForBytes(bytes: number): number {
-  return Math.max(1, Math.ceil(bytes / FILE_CHUNK_SIZE));
-}
-
 export function calculateTransferTuning(
   fileSize: number,
   resume: boolean,
+  chunkSize: number = FILE_CHUNK_SIZE,
 ): FileTransferTuning {
   if (!Number.isSafeInteger(fileSize) || fileSize < 0) {
     throw new RangeError('file size must be a non-negative safe integer');
   }
+  if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) {
+    throw new RangeError('chunk size must be a positive safe integer');
+  }
+
+  const chunksForBytes = (bytes: number): number => (
+    Math.max(1, Math.ceil(bytes / chunkSize))
+  );
 
   const minimumCheckpointBytes = resume
     ? MIN_CHECKPOINT_BYTES_RESUME

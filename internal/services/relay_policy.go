@@ -17,7 +17,9 @@ import (
 const (
 	relayProtocolVersion            = 2
 	relayFileChunkKind              = 1
-	relayFileChunkSize        int64 = 60 * 1024
+	relayMinFileChunkSize     int64 = 60 * 1024
+	relayMaxFileChunkSize     int64 = 240 * 1024
+	relayFileChunkGranularity int64 = 1024
 	relayMaxHeaderBytes             = 8 * 1024
 	relayFramePrefixBytes           = 10
 	relayMaxSafeInteger       int64 = 1<<53 - 1
@@ -49,6 +51,7 @@ type relayFileDeclaration struct {
 	generation    string
 	size          int64
 	totalChunks   int64
+	chunkSize     int64
 	nextChunk     int64
 	receivedBytes int64
 }
@@ -124,8 +127,8 @@ func parseRelayFileChunkFrame(data []byte) (relayFileChunkFrame, error) {
 		return relayFileChunkFrame{}, fmt.Errorf("file frame header is not valid UTF-8")
 	}
 	payload := data[headerEnd:]
-	if len(payload) > int(relayFileChunkSize) {
-		return relayFileChunkFrame{}, fmt.Errorf("file frame payload exceeds 60 KiB")
+	if len(payload) > int(relayMaxFileChunkSize) {
+		return relayFileChunkFrame{}, fmt.Errorf("file frame payload exceeds the negotiated protocol limit")
 	}
 
 	var wire relayFileChunkHeaderWire
@@ -147,7 +150,7 @@ func parseRelayFileChunkFrame(data []byte) (relayFileChunkFrame, error) {
 		return relayFileChunkFrame{}, fmt.Errorf("file frame chunk index is outside the declared count")
 	}
 	byteLength, err := parseRelaySafeInteger(wire.ByteLength, "byte length")
-	if err != nil || byteLength > relayFileChunkSize {
+	if err != nil || byteLength > relayMaxFileChunkSize {
 		return relayFileChunkFrame{}, fmt.Errorf("file frame byte length is invalid")
 	}
 	if byteLength != int64(len(payload)) {
@@ -244,9 +247,9 @@ func (policy *relayFilePolicy) acceptBinary(data []byte) error {
 	if frame.Header.ByteLength > active.size-active.receivedBytes {
 		return fmt.Errorf("file frame cumulative bytes exceed the declared size")
 	}
-	expectedLength := relayFileChunkSize
+	expectedLength := active.chunkSize
 	if frame.Header.ChunkIndex == active.totalChunks-1 {
-		expectedLength = active.size - frame.Header.ChunkIndex*relayFileChunkSize
+		expectedLength = active.size - frame.Header.ChunkIndex*active.chunkSize
 	}
 	if frame.Header.ByteLength != expectedLength {
 		return fmt.Errorf("file frame payload length does not match the declared layout")
@@ -292,15 +295,15 @@ func parseRelayFileMetadata(data []byte, maxFileBytes int64) (*relayFileDeclarat
 		return nil, fmt.Errorf("file size exceeds the configured relay limit")
 	}
 	chunkSize, err := parseRelaySafeInteger(wire.ChunkSize, "chunk size")
-	if err != nil || chunkSize != relayFileChunkSize {
-		return nil, fmt.Errorf("file metadata chunk size must be 60 KiB")
+	if err != nil || chunkSize < relayMinFileChunkSize || chunkSize > relayMaxFileChunkSize || chunkSize%relayFileChunkGranularity != 0 {
+		return nil, fmt.Errorf("file metadata chunk size is outside the negotiated range")
 	}
 	totalChunks, err := parseRelaySafeInteger(wire.TotalChunks, "total chunks")
 	if err != nil {
 		return nil, err
 	}
-	expectedChunks := size / relayFileChunkSize
-	if size%relayFileChunkSize != 0 {
+	expectedChunks := size / chunkSize
+	if size%chunkSize != 0 {
 		expectedChunks++
 	}
 	if totalChunks != expectedChunks {
@@ -322,7 +325,7 @@ func parseRelayFileMetadata(data []byte, maxFileBytes int64) (*relayFileDeclarat
 	if startChunk == 0 && wire.StartIntegrityHash != relayInitialIntegrityHash {
 		return nil, fmt.Errorf("file metadata at chunk zero must use the initial integrity hash")
 	}
-	receivedBytes := startChunk * relayFileChunkSize
+	receivedBytes := startChunk * chunkSize
 	if receivedBytes > size {
 		receivedBytes = size
 	}
@@ -344,6 +347,7 @@ func parseRelayFileMetadata(data []byte, maxFileBytes int64) (*relayFileDeclarat
 		generation:    wire.Generation,
 		size:          size,
 		totalChunks:   totalChunks,
+		chunkSize:     chunkSize,
 		nextChunk:     startChunk,
 		receivedBytes: receivedBytes,
 	}, nil

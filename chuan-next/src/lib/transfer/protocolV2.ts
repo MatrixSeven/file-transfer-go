@@ -1,6 +1,10 @@
 export const PROTOCOL_VERSION = 2;
 export const FILE_CHUNK_FRAME_KIND = 1;
+/** Compatibility floor used when the peer does not advertise dynamic chunks. */
 export const FILE_CHUNK_SIZE = 60 * 1024;
+/** Leaves room below the relay's 256 KiB whole-message limit for the frame header. */
+export const MAX_FILE_CHUNK_SIZE = 240 * 1024;
+export const FILE_CHUNK_SIZE_GRANULARITY = 1024;
 export const MAX_FILE_FRAME_HEADER_BYTES = 8 * 1024;
 export const MAX_FILE_ID_LENGTH = 128;
 export const MAX_FILE_NAME_BYTES = 1024;
@@ -109,6 +113,14 @@ function asUint8Array(value: ArrayBuffer | ArrayBufferView): Uint8Array {
   return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
 }
 
+export function isSupportedFileChunkSize(value: unknown): value is number {
+  return typeof value === 'number'
+    && Number.isSafeInteger(value)
+    && value >= FILE_CHUNK_SIZE
+    && value <= MAX_FILE_CHUNK_SIZE
+    && value % FILE_CHUNK_SIZE_GRANULARITY === 0;
+}
+
 function hexToBytes(value: string): Uint8Array {
   const bytes = new Uint8Array(32);
   for (let index = 0; index < bytes.length; index += 1) {
@@ -151,8 +163,8 @@ export function validateFileChunkHeader(
   if (value.chunkIndex >= value.totalChunks) {
     protocolError('chunk index must be within the declared chunk count');
   }
-  if (!isSafeNonNegativeInteger(value.byteLength) || value.byteLength > FILE_CHUNK_SIZE) {
-    protocolError('chunk byte length exceeds the 60 KiB limit');
+  if (!isSafeNonNegativeInteger(value.byteLength) || value.byteLength > MAX_FILE_CHUNK_SIZE) {
+    protocolError('chunk byte length exceeds the negotiated protocol limit');
   }
   if (payloadLength !== undefined && value.byteLength !== payloadLength) {
     protocolError('chunk byte length does not match the payload');
@@ -194,8 +206,8 @@ export function validateFileMetadata(value: unknown): FileMetadataV2 {
   if (typeof value.type !== 'string' || utf8ByteLength(value.type) > MAX_MIME_TYPE_BYTES || value.type.includes('\0')) {
     protocolError('file MIME type is invalid');
   }
-  if (value.chunkSize !== FILE_CHUNK_SIZE) {
-    protocolError('file chunk size must be 60 KiB');
+  if (!isSupportedFileChunkSize(value.chunkSize)) {
+    protocolError('file chunk size must be a supported 1 KiB-aligned value');
   }
   if (!isSafeNonNegativeInteger(value.totalChunks)) {
     protocolError('total chunks must be a non-negative safe integer');
@@ -275,8 +287,8 @@ export async function encodeFileChunkFrameWithHash(
   payload: ArrayBuffer | ArrayBufferView,
 ): Promise<EncodedFileChunkFrame> {
   const bytes = asUint8Array(payload);
-  if (bytes.byteLength > FILE_CHUNK_SIZE) {
-    protocolError('chunk byte length exceeds the 60 KiB limit');
+  if (bytes.byteLength > MAX_FILE_CHUNK_SIZE) {
+    protocolError('chunk byte length exceeds the negotiated protocol limit');
   }
 
   const computedHash = await sha256Hex(bytes);

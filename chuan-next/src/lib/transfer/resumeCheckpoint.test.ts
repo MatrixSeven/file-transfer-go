@@ -5,9 +5,10 @@ import {
   ZERO_INTEGRITY_HASH,
   createEmptyCheckpoint,
   normalizePersistedCheckpoint,
+  rebaseEmptyCheckpointForMetadata,
   validateCheckpointAgainstMetadata,
 } from './resumeCheckpoint.ts';
-import { FILE_CHUNK_SIZE, type FileMetadataV2 } from './protocolV2.ts';
+import { FILE_CHUNK_SIZE, MAX_FILE_CHUNK_SIZE, type FileMetadataV2 } from './protocolV2.ts';
 
 const prefixHash = 'a'.repeat(64);
 
@@ -30,6 +31,55 @@ function metadata(overrides: Partial<FileMetadataV2> = {}): FileMetadataV2 {
 }
 
 describe('resume checkpoint compatibility', () => {
+  it('preserves a dynamically negotiated chunk layout', () => {
+    const fileSize = MAX_FILE_CHUNK_SIZE + 3;
+    const empty = createEmptyCheckpoint(fileSize, MAX_FILE_CHUNK_SIZE);
+    assert.equal(empty.chunkSize, MAX_FILE_CHUNK_SIZE);
+    assert.equal(empty.totalChunks, 2);
+
+    const result = normalizePersistedCheckpoint({
+      ...empty,
+      committedChunks: 1,
+      committedBytes: MAX_FILE_CHUNK_SIZE,
+      integrityHash: prefixHash,
+    }, fileSize);
+    assert.equal(result.compatible, true);
+    assert.equal(result.checkpoint.chunkSize, MAX_FILE_CHUNK_SIZE);
+    assert.equal(result.checkpoint.committedBytes, MAX_FILE_CHUNK_SIZE);
+  });
+
+  it('rebases only an untouched new writer onto the sender-selected layout', () => {
+    const local = {
+      fileId: 'file-a',
+      fileName: 'example.bin',
+      fileSize: MAX_FILE_CHUNK_SIZE + 3,
+      fileType: 'application/octet-stream',
+      checkpointGeneration: 'receive-generation-1',
+      ...createEmptyCheckpoint(MAX_FILE_CHUNK_SIZE + 3),
+    };
+    const dynamicMetadata = metadata({
+      size: MAX_FILE_CHUNK_SIZE + 3,
+      chunkSize: MAX_FILE_CHUNK_SIZE,
+      totalChunks: 2,
+      resume: false,
+      startChunk: 0,
+      startBytes: 0,
+      startIntegrityHash: ZERO_INTEGRITY_HASH,
+    });
+
+    const rebased = rebaseEmptyCheckpointForMetadata(local, dynamicMetadata);
+    assert.equal(rebased.chunkSize, MAX_FILE_CHUNK_SIZE);
+    assert.equal(rebased.totalChunks, 2);
+    assert.equal(rebased.checkpointGeneration, local.checkpointGeneration);
+
+    assert.throws(() => rebaseEmptyCheckpointForMetadata({
+      ...local,
+      committedChunks: 1,
+      committedBytes: FILE_CHUNK_SIZE,
+      integrityHash: prefixHash,
+    }, dynamicMetadata));
+  });
+
   it('restarts legacy 256 KiB records at zero', () => {
     const result = normalizePersistedCheckpoint({
       protocolVersion: 1,
