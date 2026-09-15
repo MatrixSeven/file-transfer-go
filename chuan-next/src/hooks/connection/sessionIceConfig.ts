@@ -18,6 +18,18 @@ type SessionIceLoader = (
   signal: AbortSignal,
 ) => Promise<RTCIceServer[]>;
 
+export const SESSION_ICE_FETCH_TIMEOUT_MS = 5_000;
+
+export interface SessionIceDeadlineScheduler {
+  setTimeout(callback: () => void, delayMs: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+const systemDeadlineScheduler: SessionIceDeadlineScheduler = {
+  setTimeout: (callback, delayMs) => globalThis.setTimeout(callback, delayMs),
+  clearTimeout: handle => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
 export class StaleSessionIceConfigError extends Error {
   constructor() {
     super('Session ICE configuration belongs to a stale signaling attempt');
@@ -96,10 +108,18 @@ interface ActiveSessionIceRequest<Attempt> {
   readonly attempt: Attempt;
   readonly abortController: AbortController;
   readonly promise: Promise<RTCIceServer[] | null>;
+  readonly resolve: (servers: RTCIceServer[] | null) => void;
+  timeoutHandle: unknown;
+  settled: boolean;
 }
 
 export class SessionIceConfigController<Attempt> {
   private active: ActiveSessionIceRequest<Attempt> | null = null;
+  private readonly deadlineScheduler: SessionIceDeadlineScheduler;
+
+  constructor(deadlineScheduler: SessionIceDeadlineScheduler = systemDeadlineScheduler) {
+    this.deadlineScheduler = deadlineScheduler;
+  }
 
   start(
     attempt: Attempt,
@@ -108,14 +128,31 @@ export class SessionIceConfigController<Attempt> {
   ): void {
     this.clear();
     const abortController = new AbortController();
-    const promise = Promise.resolve()
-      .then(() => loader(credentials, abortController.signal))
-      .catch(() => null);
-    this.active = {
+    let resolveRequest!: (servers: RTCIceServer[] | null) => void;
+    const promise = new Promise<RTCIceServer[] | null>(resolve => {
+      resolveRequest = resolve;
+    });
+    const request: ActiveSessionIceRequest<Attempt> = {
       attempt,
       abortController,
       promise,
+      resolve: resolveRequest,
+      timeoutHandle: undefined,
+      settled: false,
     };
+    this.active = request;
+    request.timeoutHandle = this.deadlineScheduler.setTimeout(() => {
+      if (this.active !== request || request.settled) return;
+      request.abortController.abort();
+      this.settle(request, null);
+    }, SESSION_ICE_FETCH_TIMEOUT_MS);
+
+    void Promise.resolve()
+      .then(() => loader(credentials, abortController.signal))
+      .then(
+        servers => this.settle(request, servers),
+        () => this.settle(request, null),
+      );
   }
 
   isCurrent(attempt: Attempt): boolean {
@@ -139,5 +176,13 @@ export class SessionIceConfigController<Attempt> {
     const request = this.active;
     this.active = null;
     request.abortController.abort();
+    this.settle(request, null);
+  }
+
+  private settle(request: ActiveSessionIceRequest<Attempt>, servers: RTCIceServer[] | null): void {
+    if (request.settled) return;
+    request.settled = true;
+    this.deadlineScheduler.clearTimeout(request.timeoutHandle);
+    request.resolve(servers);
   }
 }

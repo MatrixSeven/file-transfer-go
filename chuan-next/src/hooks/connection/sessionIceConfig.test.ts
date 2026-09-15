@@ -5,8 +5,10 @@ import {
   SessionIceConfigController,
   StaleSessionIceConfigError,
   fetchSessionIceServers,
+  type SessionIceDeadlineScheduler,
   type SessionIceCredentials,
 } from './sessionIceConfig.ts';
+import { AttemptScopedSingleFlight } from './attemptScopedSingleFlight.ts';
 
 const credentials: SessionIceCredentials = {
   code: 'ROOM42',
@@ -21,6 +23,38 @@ function deferred<T>() {
     resolve = done;
   });
   return { promise, resolve };
+}
+
+class ManualDeadlineScheduler implements SessionIceDeadlineScheduler {
+  private now = 0;
+  private nextHandle = 1;
+  private readonly tasks = new Map<number, { deadline: number; callback: () => void }>();
+
+  setTimeout(callback: () => void, delayMs: number): unknown {
+    const handle = this.nextHandle;
+    this.nextHandle += 1;
+    this.tasks.set(handle, { deadline: this.now + delayMs, callback });
+    return handle;
+  }
+
+  clearTimeout(handle: unknown): void {
+    this.tasks.delete(Number(handle));
+  }
+
+  advanceBy(elapsedMs: number): void {
+    this.now += elapsedMs;
+    const due = [...this.tasks.entries()]
+      .filter(([, task]) => task.deadline <= this.now)
+      .sort((left, right) => left[1].deadline - right[1].deadline);
+    for (const [handle, task] of due) {
+      if (!this.tasks.delete(handle)) continue;
+      task.callback();
+    }
+  }
+
+  get pendingCount(): number {
+    return this.tasks.size;
+  }
 }
 
 test('session ICE fetch authenticates in a header without putting the token in the URL', async () => {
@@ -123,6 +157,108 @@ test('an active failed session ICE request resolves to a local fallback signal w
   assert.equal(configs.isCurrent(attempt), true);
   configs.clear();
   assert.equal(configs.isCurrent(attempt), false);
+});
+
+test('a five-second ICE deadline aborts a hung fetch and unblocks one peer-creation flight with fallback', async () => {
+  const scheduler = new ManualDeadlineScheduler();
+  const configs = new SessionIceConfigController<object>(scheduler);
+  const peerCreations = new AttemptScopedSingleFlight<object, RTCIceServer[] | null>();
+  const attempt = {};
+  let requestSignal: AbortSignal | undefined;
+  let creationCount = 0;
+
+  configs.start(attempt, credentials, async (_credentials, signal) => {
+    requestSignal = signal;
+    return new Promise<RTCIceServer[]>(() => {});
+  });
+  await Promise.resolve();
+
+  const firstCreation = peerCreations.run(attempt, async () => {
+    const servers = await configs.wait(attempt);
+    creationCount += 1;
+    return servers;
+  });
+  const duplicateCreation = peerCreations.run(attempt, async () => {
+    creationCount += 1;
+    return [{ urls: 'turn:duplicate-creation.example.test' }];
+  });
+  let settled = false;
+  void firstCreation.then(() => { settled = true; });
+
+  assert.equal(scheduler.pendingCount, 1);
+  scheduler.advanceBy(4_999);
+  await Promise.resolve();
+  assert.equal(settled, false);
+  assert.equal(requestSignal?.aborted, false);
+
+  scheduler.advanceBy(1);
+  assert.equal(await firstCreation, null);
+  assert.equal(await duplicateCreation, null);
+  assert.equal(creationCount, 1);
+  assert.equal(requestSignal?.aborted, true);
+  assert.equal(scheduler.pendingCount, 0);
+  assert.equal(configs.isCurrent(attempt), true);
+});
+
+test('replacement cancels the old deadline and a late response cannot publish over the new attempt', async () => {
+  const scheduler = new ManualDeadlineScheduler();
+  const configs = new SessionIceConfigController<object>(scheduler);
+  const oldAttempt = {};
+  const replacementAttempt = {};
+  const oldResult = deferred<RTCIceServer[]>();
+  const replacementResult = deferred<RTCIceServer[]>();
+  let oldSignal: AbortSignal | undefined;
+
+  configs.start(oldAttempt, credentials, async (_credentials, signal) => {
+    oldSignal = signal;
+    return oldResult.promise;
+  });
+  const oldWait = configs.wait(oldAttempt);
+  await Promise.resolve();
+  assert.equal(scheduler.pendingCount, 1);
+
+  configs.start(replacementAttempt, {
+    ...credentials,
+    relayToken: 'replacement-secret-token',
+  }, async () => replacementResult.promise);
+
+  assert.equal(oldSignal?.aborted, true);
+  assert.equal(scheduler.pendingCount, 1);
+  await assert.rejects(oldWait, StaleSessionIceConfigError);
+
+  oldResult.resolve([{ urls: 'turn:late-old.example.test', credential: 'old-secret' }]);
+  await Promise.resolve();
+  assert.equal(configs.isCurrent(replacementAttempt), true);
+  assert.equal(scheduler.pendingCount, 1);
+
+  replacementResult.resolve([{ urls: 'stun:replacement.example.test' }]);
+  assert.deepEqual(
+    await configs.wait(replacementAttempt),
+    [{ urls: 'stun:replacement.example.test' }],
+  );
+  assert.equal(scheduler.pendingCount, 0);
+});
+
+test('cleanup aborts a hung ICE fetch, removes its deadline, and settles stale waiters', async () => {
+  const scheduler = new ManualDeadlineScheduler();
+  const configs = new SessionIceConfigController<object>(scheduler);
+  const attempt = {};
+  let requestSignal: AbortSignal | undefined;
+
+  configs.start(attempt, credentials, async (_credentials, signal) => {
+    requestSignal = signal;
+    return new Promise<RTCIceServer[]>(() => {});
+  });
+  const wait = configs.wait(attempt);
+  await Promise.resolve();
+  assert.equal(scheduler.pendingCount, 1);
+
+  configs.clear(attempt);
+
+  assert.equal(requestSignal?.aborted, true);
+  assert.equal(scheduler.pendingCount, 0);
+  assert.equal(configs.isCurrent(attempt), false);
+  await assert.rejects(wait, StaleSessionIceConfigError);
 });
 
 test('session ICE merge purges legacy remote credentials and persists only user-owned servers', async () => {
