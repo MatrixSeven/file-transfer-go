@@ -1,0 +1,47 @@
+import { FILE_CHUNK_SIZE } from './protocolV2.ts';
+
+const MIB = 1024 * 1024;
+const FLOW_ACK_BYTES_NORMAL = 16 * MIB;
+const FLOW_ACK_BYTES_RESUME = 32 * MIB;
+const FLOW_WINDOW_BYTES_NORMAL = 64 * MIB;
+const FLOW_WINDOW_BYTES_RESUME = 128 * MIB;
+const MIN_CHECKPOINT_BYTES_NORMAL = 256 * MIB;
+const MIN_CHECKPOINT_BYTES_RESUME = 512 * MIB;
+const MAX_DURABLE_CHECKPOINTS = 64;
+
+export interface FileTransferTuning {
+  flowAckIntervalChunks: number;
+  flowWindowChunks: number;
+  checkpointIntervalChunks: number;
+}
+
+function chunksForBytes(bytes: number): number {
+  return Math.max(1, Math.ceil(bytes / FILE_CHUNK_SIZE));
+}
+
+export function calculateTransferTuning(
+  fileSize: number,
+  resume: boolean,
+): FileTransferTuning {
+  if (!Number.isSafeInteger(fileSize) || fileSize < 0) {
+    throw new RangeError('file size must be a non-negative safe integer');
+  }
+
+  const minimumCheckpointBytes = resume
+    ? MIN_CHECKPOINT_BYTES_RESUME
+    : MIN_CHECKPOINT_BYTES_NORMAL;
+  const boundedCheckpointBytes = Math.max(
+    minimumCheckpointBytes,
+    Math.ceil(fileSize / MAX_DURABLE_CHECKPOINTS),
+  );
+
+  return {
+    flowAckIntervalChunks: chunksForBytes(
+      resume ? FLOW_ACK_BYTES_RESUME : FLOW_ACK_BYTES_NORMAL,
+    ),
+    flowWindowChunks: chunksForBytes(
+      resume ? FLOW_WINDOW_BYTES_RESUME : FLOW_WINDOW_BYTES_NORMAL,
+    ),
+    checkpointIntervalChunks: chunksForBytes(boundedCheckpointBytes),
+  };
+}

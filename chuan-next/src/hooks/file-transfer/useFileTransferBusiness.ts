@@ -7,13 +7,14 @@ import {
   FileChunkDecodeError,
   PROTOCOL_VERSION,
   advanceIntegrityHash,
-  encodeFileChunkFrame,
+  encodeFileChunkFrameWithHash,
   parseFileChunkFrame,
   sha256Hex,
   validateFileId,
   validateFileMetadata,
   type FileMetadataV2,
 } from '@/lib/transfer/protocolV2';
+import { calculateTransferTuning } from '@/lib/transfer/transferTuning';
 import {
   ZERO_INTEGRITY_HASH,
   applyFlowAck,
@@ -183,15 +184,7 @@ const PROGRESS_LOG_INTERVAL = 200; // 每 200 个块打印一次日志，避免�
 const PROGRESS_EMIT_INTERVAL_MS = 200; // 进度事件最小上报间隔
 const PROGRESS_EMIT_MIN_DELTA = 0.2; // 进度至少变化 0.2% 才上报一次
 
-// === 接收方驱动的流量控制 ===
-// 防止发送方以网速推数据，而接收方磁盘写入跟不上导致内存爆炸
-const FLOW_CONTROL_WINDOW_NORMAL = 256;  // 普通传输最多领先约 15 MiB
-const FLOW_CONTROL_WINDOW_RESUME = 512;  // 恢复传输最多领先约 30 MiB
-const FLOW_ACK_INTERVAL_NORMAL = 64;     // 普通传输每约 3.75 MiB ACK 一次
-const FLOW_ACK_INTERVAL_RESUME = 128;    // 恢复传输每约 7.5 MiB ACK 一次
 const FLOW_ACK_WAIT_TIMEOUT_MS = 15000; // 最长等待 ACK 15 秒，超时视为链路异常
-const STREAM_COMMIT_INTERVAL = 256; // 每约 15 MiB 提交一次 checkpoint，平衡吞吐与恢复精度
-const STREAM_COMMIT_INTERVAL_RESUME = 512; // 恢复传输用更低频 checkpoint，降低 close/reopen 抖动
 const CONTROL_RETRY_DELAY_MS = 250; // 控制消息重试间隔
 const CONTROL_MAX_RETRY = 20; // 控制消息最多重试次数
 const CONTROL_BUFFER_DRAIN_THRESHOLD = 1024 * 1024; // 控制消息发送前等待缓冲区降到 1MB
@@ -1314,6 +1307,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             activeMemoryFileId: activeMemoryReceiveFile.current,
             generation: message.payload.generation,
           });
+          const tuning = calculateTransferTuning(metadata.size, metadata.resume);
           if (pending || (acceptedCompletionOnly && completionOnlyRequest)) {
             const admittedMetadata = metadata;
             const admittedCheckpoint = pending?.expected ?? completionOnlyRequest!.checkpoint;
@@ -1376,8 +1370,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
                     awaitingCompletion: completionOnlyRequest.checkpoint.awaitingCompletion,
                   }
                 : checkpointFromReceiveState(protocolState, false),
-            commitInterval: metadata.resume ? STREAM_COMMIT_INTERVAL_RESUME : STREAM_COMMIT_INTERVAL,
-            flowAckInterval: metadata.resume ? FLOW_ACK_INTERVAL_RESUME : FLOW_ACK_INTERVAL_NORMAL,
+            commitInterval: tuning.checkpointIntervalChunks,
+            flowAckInterval: tuning.flowAckIntervalChunks,
             writeChain: Promise.resolve(),
             writeError: null,
             completionPending: false,
@@ -2189,9 +2183,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         awaitingCompletion: requestedCheckpoint.awaitingCompletion,
       });
       const initialSendState = createSendTransferState(metadata, expectedEpoch, generation);
+      const tuning = calculateTransferTuning(file.size, resume);
       flowControl.current.set(fileId, {
         state: initialSendState,
-        window: resume ? FLOW_CONTROL_WINDOW_RESUME : FLOW_CONTROL_WINDOW_NORMAL,
+        window: tuning.flowWindowChunks,
         waiters: new Set(),
         error: null,
       });
@@ -2252,19 +2247,28 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         const bytes = await file.slice(start, Math.min(start + CHUNK_SIZE, file.size)).arrayBuffer();
         assertGenerationActive();
         assertTransferEpoch(flow.state, connectionRef.current.transportEpoch);
-        const chunkHash = await sha256Hex(bytes);
-        const encodedFrame = await encodeFileChunkFrame({
+        const encoded = await encodeFileChunkFrameWithHash({
           fileId,
           chunkIndex,
           totalChunks,
           byteLength: bytes.byteLength,
-          chunkHash,
         }, bytes);
+        const { frame: encodedFrame, chunkHash } = encoded;
         const nextIntegrityHash = await advanceIntegrityHash(flow.state.integrityHash, chunkHash);
         const nextSentChunks = chunkIndex + 1;
         const nextSentBytes = flow.state.sentBytes + bytes.byteLength;
-        const nextCheckpoints = new Map(flow.state.checkpoints);
-        nextCheckpoints.set(nextSentChunks, { bytes: nextSentBytes, integrityHash: nextIntegrityHash });
+        let nextCheckpoints = flow.state.checkpoints;
+        if (
+          nextSentChunks % tuning.flowAckIntervalChunks === 0
+          || nextSentChunks === totalChunks
+        ) {
+          const checkpointUpdate = new Map(nextCheckpoints);
+          checkpointUpdate.set(nextSentChunks, {
+            bytes: nextSentBytes,
+            integrityHash: nextIntegrityHash,
+          });
+          nextCheckpoints = checkpointUpdate;
+        }
 
         if (flow.error) throw flow.error;
         assertTransferEpoch(flow.state, connectionRef.current.transportEpoch);
