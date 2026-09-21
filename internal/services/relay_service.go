@@ -292,9 +292,10 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 	}
 
 	if err := client.writeJSON(map[string]interface{}{
-		"type":           "relay-ready",
-		"role":           role,
-		"peer_connected": peerConnected,
+		"type":              "relay-ready",
+		"role":              role,
+		"peer_connected":    peerConnected,
+		"max_message_bytes": relayMaxMessageBytes,
 	}); err != nil {
 		log.Printf("[Relay] 通知客户端就绪失败: Room=%s, Role=%s, err=%v", code, role, err)
 		return
@@ -302,8 +303,9 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 
 	if peer != nil {
 		if err := peer.writeJSON(map[string]interface{}{
-			"type":      "relay-peer-joined",
-			"peer_role": role,
+			"type":              "relay-peer-joined",
+			"peer_role":         role,
+			"max_message_bytes": relayMaxMessageBytes,
 		}); err != nil {
 			log.Printf("[Relay] 通知对方加入失败: Room=%s, Role=%s, err=%v", code, role, err)
 		}

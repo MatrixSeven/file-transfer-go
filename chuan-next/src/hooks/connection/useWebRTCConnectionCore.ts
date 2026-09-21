@@ -576,7 +576,10 @@ export function useWebRTCConnectionCore(
                   relayConnectTimeoutRef.current = null;
                 }
                 console.log('[ConnectionCore] 🎉 双方已通过中继连接，切换传输通道');
-                if (!dataChannelManager.switchToRelay(relayWs)) {
+                if (!dataChannelManager.switchToRelay(
+                  relayWs,
+                  typeof msg.max_message_bytes === 'number' ? msg.max_message_bytes : undefined,
+                )) {
                   console.error('[ConnectionCore] 中继通道接管失败，终止当前中继尝试');
                   shutdownRelaySocket(relayWs, 'failure');
                   isRelayFallbackInProgress.current = false;
@@ -616,7 +619,10 @@ export function useWebRTCConnectionCore(
                 relayConnectTimeoutRef.current = null;
               }
               console.log('[ConnectionCore] 🎉 对方已加入中继房间，切换传输通道');
-              if (!dataChannelManager.switchToRelay(relayWs)) {
+              if (!dataChannelManager.switchToRelay(
+                relayWs,
+                typeof msg.max_message_bytes === 'number' ? msg.max_message_bytes : undefined,
+              )) {
                 console.error('[ConnectionCore] 中继通道接管失败，终止当前中继尝试');
                 shutdownRelaySocket(relayWs, 'failure');
                 isRelayFallbackInProgress.current = false;

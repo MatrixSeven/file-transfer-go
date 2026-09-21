@@ -31,7 +31,7 @@ export interface WebRTCDataChannelManager {
   /** 创建 P2P 数据通道 */
   createDataChannel: (pc: RTCPeerConnection, role: 'sender' | 'receiver', isReconnect?: boolean) => void;
   /** 切换到 WS 中继模式（仅设置发送引用）*/
-  switchToRelay: (relayWs: WebSocket) => boolean;
+  switchToRelay: (relayWs: WebSocket, maxMessageBytes?: number) => boolean;
   /** 关闭中继连接 */
   closeRelay: (relayWs?: WebSocket) => void;
   /** 清理当前 DataChannel（移除事件处理器 + 关闭 + 解除引用）*/
@@ -59,6 +59,8 @@ export interface WebRTCDataChannelManager {
 
   /** 获取通道状态（综合 P2P + Relay）*/
   getChannelState: () => RTCDataChannelState;
+  /** 获取当前权威传输协商出的整条消息上限。 */
+  getMaxMessageSize: () => number | null;
   /** 获取当前发送缓冲区大小 */
   getBufferedAmount: () => number;
   /** 等待缓冲区排空到指定阈值以下 */
@@ -86,6 +88,7 @@ export function useWebRTCDataChannelManager(
 ): WebRTCDataChannelManager {
   const dcRef = useRef<RTCDataChannel | null>(null);
   const relayWsRef = useRef<WebSocket | null>(null);
+  const relayMaxMessageBytesRef = useRef<number | null>(null);
   const relayLockedRef = useRef<boolean>(false);
   const activePeerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const transportEpochControllerRef = useRef<TransportEpochController | null>(null);
@@ -442,7 +445,7 @@ export function useWebRTCDataChannelManager(
 
   // ── Relay 管理 ──
 
-  const switchToRelay = useCallback((relayWs: WebSocket) => {
+  const switchToRelay = useCallback((relayWs: WebSocket, maxMessageBytes?: number) => {
     if (relayWs.readyState !== WebSocket.OPEN) {
       console.warn('[DataChannel] 中继尚未打开或已经关闭，拒绝接管传输');
       return false;
@@ -453,6 +456,11 @@ export function useWebRTCDataChannelManager(
     console.log('[DataChannel] 🔄 切换到 WS 中继模式');
     relayLockedRef.current = true;
     relayWsRef.current = relayWs;
+    relayMaxMessageBytesRef.current = typeof maxMessageBytes === 'number'
+      && Number.isSafeInteger(maxMessageBytes)
+      && maxMessageBytes > 0
+      ? maxMessageBytes
+      : null;
     transportEpochController.activate(relayWs);
     return true;
   }, [transportEpochController]);
@@ -462,6 +470,7 @@ export function useWebRTCDataChannelManager(
     if (activeRelay && (!expectedRelay || expectedRelay === activeRelay)) {
       console.log('[DataChannel] 关闭中继连接');
       relayWsRef.current = null;
+      relayMaxMessageBytesRef.current = null;
       relayLockedRef.current = false;
       transportEpochController.close(activeRelay);
       if (activeRelay.readyState < WebSocket.CLOSING) {
@@ -602,6 +611,29 @@ export function useWebRTCDataChannelManager(
     return 0;
   }, []);
 
+  const getMaxMessageSize = useCallback((): number | null => {
+    if (relayLockedRef.current) {
+      return relayWsRef.current?.readyState === WebSocket.OPEN
+        ? relayMaxMessageBytesRef.current
+        : null;
+    }
+    if (dcRef.current?.readyState === 'open') {
+      const negotiated = activePeerConnectionRef.current?.sctp?.maxMessageSize;
+      if (negotiated === 0 || negotiated === Number.POSITIVE_INFINITY) {
+        return Number.POSITIVE_INFINITY;
+      }
+      if (typeof negotiated === 'number' && Number.isFinite(negotiated) && negotiated > 0) {
+        return negotiated;
+      }
+      // RFC 8841 defaults an absent max-message-size attribute to 64 KiB.
+      return 64 * 1024;
+    }
+    if (relayWsRef.current?.readyState === WebSocket.OPEN) {
+      return relayMaxMessageBytesRef.current;
+    }
+    return null;
+  }, []);
+
   const waitForBufferDrain = useCallback((
     threshold: number = 1 * 1024 * 1024,
     expectedEpoch?: number,
@@ -648,6 +680,7 @@ export function useWebRTCDataChannelManager(
     registerMessageHandler,
     registerDataHandler,
     getChannelState,
+    getMaxMessageSize,
     getBufferedAmount,
     waitForBufferDrain,
     setFallbackCallback,
@@ -659,6 +692,7 @@ export function useWebRTCDataChannelManager(
     dispose,
     getBufferedAmount,
     getChannelState,
+    getMaxMessageSize,
     handleRelayMessage,
     registerDataHandler,
     registerMessageHandler,

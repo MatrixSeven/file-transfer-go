@@ -67,6 +67,8 @@ export interface WebRTCConnection {
   registerMessageHandler(channel: string, handler: MessageHandler): Unsubscribe;
   registerDataHandler(channel: string, handler: DataHandler): Unsubscribe;
   getChannelState(): RTCDataChannelState;
+  /** 当前双方/中继协商出的单条二进制消息上限；Infinity 表示 SCTP 不限。 */
+  getMaxMessageSize(): number | null;
   getBufferedAmount(): number;
   waitForBufferDrain(threshold?: number, expectedEpoch?: number): Promise<void>;
 

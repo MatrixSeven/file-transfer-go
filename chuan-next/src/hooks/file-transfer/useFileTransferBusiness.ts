@@ -3,17 +3,21 @@ import type { WebRTCConnection, WebRTCMessage } from '../connection/types';
 import type { FileInfo, FolderSyncPayload } from '@/types';
 import { reportAudit } from '@/lib/audit-report';
 import {
-  FILE_CHUNK_SIZE,
   FileChunkDecodeError,
   PROTOCOL_VERSION,
   advanceIntegrityHash,
   encodeFileChunkFrameWithHash,
   parseFileChunkFrame,
   sha256Hex,
+  isSupportedFileChunkSize,
   validateFileId,
   validateFileMetadata,
   type FileMetadataV2,
 } from '@/lib/transfer/protocolV2';
+import {
+  calculateLocalFileChunkLimit,
+  negotiateFileChunkSize,
+} from '@/lib/transfer/fileChunkNegotiation';
 import { calculateTransferTuning } from '@/lib/transfer/transferTuning';
 import {
   ZERO_INTEGRITY_HASH,
@@ -31,6 +35,7 @@ import {
 } from '@/lib/transfer/fileTransferState';
 import {
   createEmptyCheckpoint,
+  rebaseEmptyCheckpointForMetadata,
   validateCheckpointAgainstMetadata,
   type PersistedResumeIdentity,
   type ResumeCheckpointV2,
@@ -176,7 +181,6 @@ interface CompletedOutgoingResponder {
 }
 
 const CHANNEL_NAME = 'file-transfer';
-const CHUNK_SIZE = FILE_CHUNK_SIZE;
 const SPEED_WINDOW_MS = 2000; // 速度计算滑动窗口 2 秒
 const SPEED_REPORT_INTERVAL_MS = 1000; // 速度上报最小间隔 1 秒
 const BUFFER_HIGH_WATER = 8 * 1024 * 1024; // 8MB — 发送背压阈值，减少频繁等待
@@ -200,7 +204,7 @@ function checkpointFromReceiveState(
 ): ResumeCheckpointV2 {
   return {
     protocolVersion: PROTOCOL_VERSION,
-    chunkSize: FILE_CHUNK_SIZE,
+    chunkSize: state.metadata.chunkSize,
     totalChunks: state.metadata.totalChunks,
     committedChunks: state.committedChunks,
     committedBytes: state.committedBytes,
@@ -335,6 +339,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     TrackedResumeRequest<PersistedResumeIdentity>
   >>(new Map());
   const requestedFileRecoveryFailures = useRef<Map<string, string>>(new Map());
+  const requestedLocalChunkLimits = useRef<Map<string, number>>(new Map());
+  const requestedPeerChunkLimits = useRef<Map<string, number>>(new Map());
 
   // 发送方追踪已发送的文件（用于断点续传）
   const sentFilesRef = useRef<Map<string, {
@@ -544,6 +550,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     requestedResumeCheckpoints.current.clear();
     acceptedCompletionResumes.current.clear();
     requestedFileRecoveryFailures.current.clear();
+    requestedLocalChunkLimits.current.clear();
+    requestedPeerChunkLimits.current.clear();
   }, [abortOutgoingGenerations, abortPendingWriters, connection.isConnected, rejectOutgoingTransfer, releaseCompletedOutgoingSource]);
 
   const clearControlRetry = useCallback((key: string, clearPending: boolean) => {
@@ -811,6 +819,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     requestedResumeCheckpoints.current.clear();
     acceptedCompletionResumes.current.clear();
     requestedFileRecoveryFailures.current.clear();
+    requestedLocalChunkLimits.current.clear();
+    requestedPeerChunkLimits.current.clear();
     void abortPendingWriters(new Error('传输通道已切换')).catch(error => {
       console.warn('[文件传输] 通道切换时清理待写入器失败:', error);
     });
@@ -956,7 +966,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   ): Promise<void> => {
     console.warn('[断点续传] 恢复元数据不匹配，按零断点重启:', fileId, reason);
     await unregisterPendingWriter(fileId, pending.ownerGeneration);
-    const checkpoint = createEmptyCheckpoint(pending.expected.fileSize);
+    const checkpoint = createEmptyCheckpoint(
+      pending.expected.fileSize,
+      pending.expected.chunkSize,
+    );
     const restartGeneration = `reset_${Date.now()}_${++pendingWriterSequence.current}`;
     const expected: PersistedResumeIdentity = {
       ...pending.expected,
@@ -1192,6 +1205,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           : undefined;
         try {
           metadata = validateFileMetadata(message.payload);
+          const requestedChunkLimit = requestedLocalChunkLimits.current.get(metadata.id);
+          if (!metadata.resume && requestedChunkLimit !== undefined && metadata.chunkSize > requestedChunkLimit) {
+            throw new Error('发送方选择的文件分片超过接收方声明的上限');
+          }
           const completed = completedReceipts.current.get(metadata.id);
           if (completed) {
             const isCompletionOnlyRetry = metadata.resume
@@ -1297,6 +1314,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           if (metadata.resume && !pending && !acceptedCompletionOnly) {
             throw new Error('恢复元数据缺少本地持久化断点');
           }
+          if (pending && !metadata.resume) {
+            pending.expected = rebaseEmptyCheckpointForMetadata(pending.expected, metadata);
+          }
           if (pending) validateCheckpointAgainstMetadata(pending.expected, metadata);
           if (acceptedCompletionOnly && completionOnlyRequest) {
             validateCheckpointAgainstMetadata(completionOnlyRequest.checkpoint, metadata);
@@ -1307,7 +1327,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             activeMemoryFileId: activeMemoryReceiveFile.current,
             generation: message.payload.generation,
           });
-          const tuning = calculateTransferTuning(metadata.size, metadata.resume);
+          const tuning = calculateTransferTuning(metadata.size, metadata.resume, metadata.chunkSize);
           if (pending || (acceptedCompletionOnly && completionOnlyRequest)) {
             const admittedMetadata = metadata;
             const admittedCheckpoint = pending?.expected ?? completionOnlyRequest!.checkpoint;
@@ -1377,6 +1397,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             completionPending: false,
             completionOnly: acceptedCompletionOnly,
           });
+          requestedLocalChunkLimits.current.delete(metadata.id);
           const admittedRecoveryGeneration = requestedFileRecoveryFailures.current.get(metadata.id);
           if (admittedRecoveryGeneration) {
             requestedFileRecoveryFailures.current.delete(metadata.id);
@@ -1428,6 +1449,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             await disposeReceiveFile(fileId, generation, error).catch(() => undefined);
           }
           if (fileId) sendReceiveFailure(fileId, `文件元数据无效: ${reason}`, undefined, undefined, generation);
+          if (fileId) requestedLocalChunkLimits.current.delete(fileId);
           if (fileId && pending) {
             if (metadata?.resume) {
               try {
@@ -1705,11 +1727,27 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         }
         break;
 
-      case 'file-request':
-        const { fileId: requestedFileId, fileName } = message.payload;
+      case 'file-request': {
+        const requestedFileId = typeof message.payload?.fileId === 'string'
+          ? message.payload.fileId
+          : '';
+        const fileName = typeof message.payload?.fileName === 'string'
+          ? message.payload.fileName
+          : '';
+        try {
+          validateFileId(requestedFileId);
+        } catch {
+          break;
+        }
+        if (isSupportedFileChunkSize(message.payload?.maxChunkSize)) {
+          requestedPeerChunkLimits.current.set(requestedFileId, message.payload.maxChunkSize);
+        } else {
+          requestedPeerChunkLimits.current.delete(requestedFileId);
+        }
         console.log('收到文件请求:', fileName, requestedFileId);
         fileRequestedCallbacks.current.forEach(cb => cb(requestedFileId, fileName));
         break;
+      }
 
       case 'file-flow-ack': {
         const ackFileId = typeof message.payload?.fileId === 'string' ? message.payload.fileId : '';
@@ -1879,7 +1917,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         const activeWriter = fileInfo.streamWriter;
         await activeWriter.write({
           type: 'write',
-          position: chunkIndex * CHUNK_SIZE,
+          position: chunkIndex * fileInfo.metadata.chunkSize,
           data: payloadBuffer,
         });
         assertCurrentOwner();
@@ -2084,11 +2122,15 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     return connectionRef.current.connect(roomCode, role);
   }, []);
 
-  const calculateIntegrityAtChunk = useCallback(async (file: File, endChunk: number) => {
+  const calculateIntegrityAtChunk = useCallback(async (
+    file: File,
+    endChunk: number,
+    chunkSize: number,
+  ) => {
     let integrityHash = ZERO_INTEGRITY_HASH;
     for (let chunkIndex = 0; chunkIndex < endChunk; chunkIndex++) {
-      const start = chunkIndex * CHUNK_SIZE;
-      const bytes = await file.slice(start, Math.min(start + CHUNK_SIZE, file.size)).arrayBuffer();
+      const start = chunkIndex * chunkSize;
+      const bytes = await file.slice(start, Math.min(start + chunkSize, file.size)).arrayBuffer();
       integrityHash = await advanceIntegrityHash(integrityHash, await sha256Hex(bytes));
     }
     return integrityHash;
@@ -2105,7 +2147,12 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       updateState({ error: '连接未就绪' });
       return false;
     }
-    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+    const chunkSize = requestedCheckpoint.chunkSize;
+    if (!isSupportedFileChunkSize(chunkSize)) {
+      updateState({ error: '文件分片协商结果无效' });
+      return false;
+    }
+    const totalChunks = Math.ceil(file.size / chunkSize);
     const startChunk = requestedCheckpoint.committedChunks;
     if (!Number.isInteger(startChunk) || startChunk < 0 || startChunk > totalChunks) {
       updateState({ error: '恢复位置非法' });
@@ -2157,13 +2204,12 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     transferStatus.current.set(fileId, status);
 
     try {
-      const startIntegrityHash = await calculateIntegrityAtChunk(file, startChunk);
+      const startIntegrityHash = await calculateIntegrityAtChunk(file, startChunk, chunkSize);
       assertGenerationActive();
       if (
         requestedCheckpoint.protocolVersion !== PROTOCOL_VERSION
-        || requestedCheckpoint.chunkSize !== CHUNK_SIZE
         || requestedCheckpoint.totalChunks !== totalChunks
-        || requestedCheckpoint.committedBytes !== Math.min(file.size, startChunk * CHUNK_SIZE)
+        || requestedCheckpoint.committedBytes !== Math.min(file.size, startChunk * chunkSize)
         || requestedCheckpoint.integrityHash !== startIntegrityHash
       ) {
         throw new Error('恢复请求的字节或完整性断点与发送文件不一致');
@@ -2174,7 +2220,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         name: file.name,
         size: file.size,
         type: file.type,
-        chunkSize: CHUNK_SIZE,
+        chunkSize,
         totalChunks,
         resume,
         startChunk,
@@ -2183,7 +2229,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         awaitingCompletion: requestedCheckpoint.awaitingCompletion,
       });
       const initialSendState = createSendTransferState(metadata, expectedEpoch, generation);
-      const tuning = calculateTransferTuning(file.size, resume);
+      const tuning = calculateTransferTuning(file.size, resume, chunkSize);
       flowControl.current.set(fileId, {
         state: initialSendState,
         window: tuning.flowWindowChunks,
@@ -2243,8 +2289,8 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           assertTransferEpoch(flow.state, connectionRef.current.transportEpoch);
         }
 
-        const start = chunkIndex * CHUNK_SIZE;
-        const bytes = await file.slice(start, Math.min(start + CHUNK_SIZE, file.size)).arrayBuffer();
+        const start = chunkIndex * chunkSize;
+        const bytes = await file.slice(start, Math.min(start + chunkSize, file.size)).arrayBuffer();
         assertGenerationActive();
         assertTransferEpoch(flow.state, connectionRef.current.transportEpoch);
         const encoded = await encodeFileChunkFrameWithHash({
@@ -2419,7 +2465,19 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       updateState({ error: '该文件已有正在运行的发送任务' });
       return false;
     }
-    return sendFileGeneration(file, actualFileId, createEmptyCheckpoint(file.size), false);
+    const peerMaxChunkSize = requestedPeerChunkLimits.current.get(actualFileId);
+    requestedPeerChunkLimits.current.delete(actualFileId);
+    const chunkSize = negotiateFileChunkSize(
+      connectionRef.current.getMaxMessageSize(),
+      peerMaxChunkSize,
+    );
+    console.log(`[文件传输] 动态分片协商完成: ${chunkSize / 1024} KiB`);
+    return sendFileGeneration(
+      file,
+      actualFileId,
+      createEmptyCheckpoint(file.size, chunkSize),
+      false,
+    );
   }, [sendFileGeneration, updateState]);
 
   // 发送文件列表
@@ -2480,11 +2538,17 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
 
     console.log('请求文件:', fileName, fileId);
 
+    const maxChunkSize = calculateLocalFileChunkLimit(conn.getMaxMessageSize());
+    requestedLocalChunkLimits.current.set(fileId, maxChunkSize);
+
     const sent = conn.sendMessage({
       type: 'file-request',
-      payload: { fileId, fileName }
+      payload: { fileId, fileName, maxChunkSize }
     }, CHANNEL_NAME);
-    if (!sent) throw new Error('文件请求发送失败，请检查连接后重试');
+    if (!sent) {
+      requestedLocalChunkLimits.current.delete(fileId);
+      throw new Error('文件请求发送失败，请检查连接后重试');
+    }
     const recoveryFailureGeneration = captureRecoveryFailureGeneration(
       fileFailuresRef.current,
       fileId,
@@ -2600,10 +2664,20 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       return false;
     }
 
-    const totalChunks = Math.ceil(sentFile.file.size / CHUNK_SIZE);
-    const expectedBytes = Math.min(sentFile.file.size, request.committedChunks * CHUNK_SIZE);
+    const chunkSize = request.chunkSize;
+    const chunkSizeValid = isSupportedFileChunkSize(chunkSize);
+    const currentTransportChunkLimit = calculateLocalFileChunkLimit(
+      connectionRef.current.getMaxMessageSize(),
+    );
+    const totalChunks = chunkSizeValid
+      ? Math.ceil(sentFile.file.size / chunkSize)
+      : 0;
+    const expectedBytes = chunkSizeValid
+      ? Math.min(sentFile.file.size, request.committedChunks * chunkSize)
+      : 0;
     const identityMatches = request.protocolVersion === PROTOCOL_VERSION
-      && request.chunkSize === CHUNK_SIZE
+      && chunkSizeValid
+      && chunkSize <= currentTransportChunkLimit
       && request.totalChunks === totalChunks
       && request.fileName === sentFile.file.name
       && request.fileSize === sentFile.file.size
@@ -2614,7 +2688,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       && request.committedBytes === expectedBytes
       && (!request.awaitingCompletion || request.committedChunks === totalChunks);
     const expectedIntegrity = identityMatches
-      ? await calculateIntegrityAtChunk(sentFile.file, request.committedChunks)
+      ? await calculateIntegrityAtChunk(sentFile.file, request.committedChunks, chunkSize)
       : '';
     if (!identityMatches || request.integrityHash !== expectedIntegrity) {
       console.error('[断点续传] 恢复检查点非法:', request);

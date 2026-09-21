@@ -5,7 +5,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { transferStorage } from '@/services/transfer/TransferStorage';
 import { createEmptyCheckpoint, type PersistedResumeIdentity, type ResumeCheckpointV2 } from '@/lib/transfer/resumeCheckpoint';
-import { FILE_CHUNK_SIZE, advanceIntegrityHash, sha256Hex } from '@/lib/transfer/protocolV2';
+import { advanceIntegrityHash, sha256Hex } from '@/lib/transfer/protocolV2';
 import { resolveSafeResumeCheckpoint } from '@/lib/transfer/resumeRecovery';
 import {
   prepareExactResumeRetry,
@@ -57,11 +57,15 @@ const RESUME_REQUEST_RETRY_TIMES = 8;
 const RESUME_REQUEST_RETRY_DELAY_MS = 150;
 const HANDLE_PERMISSION_RETRY_DELAY_MS = 120;
 
-async function calculateFileIntegrity(file: Blob, committedChunks: number): Promise<string> {
+async function calculateFileIntegrity(
+  file: Blob,
+  committedChunks: number,
+  chunkSize: number,
+): Promise<string> {
   let integrityHash = '0'.repeat(64);
   for (let chunk = 0; chunk < committedChunks; chunk += 1) {
-    const start = chunk * FILE_CHUNK_SIZE;
-    const bytes = await file.slice(start, Math.min(start + FILE_CHUNK_SIZE, file.size)).arrayBuffer();
+    const start = chunk * chunkSize;
+    const bytes = await file.slice(start, Math.min(start + chunkSize, file.size)).arrayBuffer();
     integrityHash = await advanceIntegrityHash(integrityHash, await sha256Hex(bytes));
   }
   return integrityHash;
@@ -404,7 +408,11 @@ export function useResumeTransfer({
       // 任何磁盘读取、大小或完整性校验失败都必须先持久化为零断点，绝不沿用非零记录。
       const { checkpoint: safeCheckpoint, reset } = await resolveSafeResumeCheckpoint(record, {
         readCommittedFile: () => record.fileHandle.getFile(),
-        calculateIntegrity: calculateFileIntegrity,
+        calculateIntegrity: (file, committedChunks) => calculateFileIntegrity(
+          file,
+          committedChunks,
+          record.chunkSize,
+        ),
         persistReset: checkpoint => transferStorage.updateCheckpoint(
           record.id,
           checkpoint,

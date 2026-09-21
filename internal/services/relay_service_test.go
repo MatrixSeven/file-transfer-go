@@ -214,12 +214,45 @@ func TestRelayWebSocketForwardsValidDeclaredFileFrame(t *testing.T) {
 	}
 }
 
+func TestRelayWebSocketForwardsNegotiated240KiBFileFrame(t *testing.T) {
+	prepareRelayWebSocketTestDatabase(t, "1")
+	_, serverURL := startRelayWebSocketTestServer(t, "DYNAMIC", "sender-token", "receiver-token")
+	sender, receiver := dialRelayPair(t, serverURL, "DYNAMIC", "sender-token", "receiver-token")
+
+	const chunkSize = int64(240 * 1024)
+	metadataValue := validRelayMetadata("file_dynamic", chunkSize, 1)
+	metadataValue["chunkSize"] = chunkSize
+	metadata := relayMetadataMessage(t, metadataValue)
+	if err := sender.WriteMessage(websocket.TextMessage, metadata); err != nil {
+		t.Fatalf("send dynamic metadata: %v", err)
+	}
+	if messageType, forwarded, err := receiver.ReadMessage(); err != nil {
+		t.Fatalf("read dynamic metadata: %v", err)
+	} else if messageType != websocket.TextMessage || !bytes.Equal(forwarded, metadata) {
+		t.Fatalf("forwarded dynamic metadata type/data = %d/%s", messageType, forwarded)
+	}
+
+	frame := buildRelayFrameFixture(t, "file_dynamic", 0, 1, make([]byte, chunkSize))
+	if len(frame) >= relayMaxMessageBytes {
+		t.Fatalf("dynamic frame size = %d, must remain below relay ceiling %d", len(frame), relayMaxMessageBytes)
+	}
+	if err := sender.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+		t.Fatalf("send dynamic frame: %v", err)
+	}
+	if messageType, forwarded, err := receiver.ReadMessage(); err != nil {
+		t.Fatalf("read dynamic frame: %v", err)
+	} else if messageType != websocket.BinaryMessage || !bytes.Equal(forwarded, frame) {
+		t.Fatalf("forwarded dynamic frame type/length = %d/%d", messageType, len(forwarded))
+	}
+}
+
 type relayTestMessage struct {
-	Type          string `json:"type"`
-	Code          string `json:"code"`
-	Error         string `json:"error"`
-	Message       string `json:"message"`
-	PeerConnected bool   `json:"peer_connected"`
+	Type            string `json:"type"`
+	Code            string `json:"code"`
+	Error           string `json:"error"`
+	Message         string `json:"message"`
+	PeerConnected   bool   `json:"peer_connected"`
+	MaxMessageBytes int    `json:"max_message_bytes"`
 }
 
 func prepareRelayWebSocketTestDatabase(t *testing.T, maxFileSize string) {
@@ -329,6 +362,9 @@ func assertRelayMessageType(t *testing.T, conn *websocket.Conn, want string) rel
 	}
 	if message.Type != want {
 		t.Fatalf("relay message type = %q, want %q (%#v)", message.Type, want, message)
+	}
+	if (want == "relay-ready" || want == "relay-peer-joined") && message.MaxMessageBytes != relayMaxMessageBytes {
+		t.Fatalf("relay %s max message bytes = %d, want %d", want, message.MaxMessageBytes, relayMaxMessageBytes)
 	}
 	return message
 }

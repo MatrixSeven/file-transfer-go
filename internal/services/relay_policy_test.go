@@ -99,7 +99,9 @@ func TestParseRelayFileChunkFrameRejectsMalformedFrames(t *testing.T) {
 		{name: "unsafe file id", mutate: func(_ []byte) []byte { return buildRelayFrameFixture(t, "../file", 0, 1, []byte("hello")) }},
 		{name: "out of range chunk", mutate: func(_ []byte) []byte { return buildRelayFrameFixture(t, "file_123", 1, 1, []byte("hello")) }},
 		{name: "hash mismatch", mutate: func(frame []byte) []byte { frame[len(frame)-1] ^= 0xff; return frame }},
-		{name: "payload above 60 KiB", mutate: func(_ []byte) []byte { return buildRelayFrameFixture(t, "file_123", 0, 1, make([]byte, 60*1024+1)) }},
+		{name: "payload above negotiated maximum", mutate: func(_ []byte) []byte {
+			return buildRelayFrameFixture(t, "file_123", 0, 1, make([]byte, relayMaxFileChunkSize+1))
+		}},
 	}
 
 	for _, tt := range tests {
@@ -122,6 +124,21 @@ func TestRelayFilePolicyRejectsInvalidOrOversizedMetadata(t *testing.T) {
 		{name: "negative size", metadata: validRelayMetadata("file_123", -1, 0)},
 		{name: "size above configured maximum", maxBytes: 5, metadata: validRelayMetadata("file_123", 6, 1)},
 		{name: "chunk count inconsistent with size", metadata: validRelayMetadata("file_123", 60*1024+1, 1)},
+		{name: "chunk size below negotiated floor", metadata: func() map[string]interface{} {
+			value := validRelayMetadata("file_123", 59*1024, 1)
+			value["chunkSize"] = 59 * 1024
+			return value
+		}()},
+		{name: "chunk size is not KiB aligned", metadata: func() map[string]interface{} {
+			value := validRelayMetadata("file_123", 120*1024+1, 1)
+			value["chunkSize"] = 120*1024 + 1
+			return value
+		}()},
+		{name: "chunk size above negotiated ceiling", metadata: func() map[string]interface{} {
+			value := validRelayMetadata("file_123", 241*1024, 1)
+			value["chunkSize"] = 241 * 1024
+			return value
+		}()},
 		{name: "non canonical protocol", metadata: func() map[string]interface{} {
 			value := validRelayMetadata("file_123", 5, 1)
 			value["protocolVersion"] = 1
@@ -286,6 +303,25 @@ func TestRelayFilePolicyRequiresOneDeclarationAndContiguousExactBytes(t *testing
 	}
 	if policy.active != nil {
 		t.Fatalf("completed file left active accounting: %#v", policy.active)
+	}
+}
+
+func TestRelayFilePolicyAcceptsNegotiated240KiBChunks(t *testing.T) {
+	const chunkSize = int64(240 * 1024)
+	policy := relayFilePolicy{}
+	metadata := validRelayMetadata("file_dynamic", chunkSize+2, 2)
+	metadata["chunkSize"] = chunkSize
+	if err := policy.acceptText(relayMetadataMessage(t, metadata)); err != nil {
+		t.Fatalf("accept dynamic metadata: %v", err)
+	}
+	if err := policy.acceptBinary(buildRelayFrameFixture(t, "file_dynamic", 0, 2, make([]byte, chunkSize))); err != nil {
+		t.Fatalf("accept dynamic full chunk: %v", err)
+	}
+	if err := policy.acceptBinary(buildRelayFrameFixture(t, "file_dynamic", 1, 2, []byte("ok"))); err != nil {
+		t.Fatalf("accept dynamic final chunk: %v", err)
+	}
+	if policy.active != nil {
+		t.Fatalf("completed dynamic transfer left active accounting: %#v", policy.active)
 	}
 }
 

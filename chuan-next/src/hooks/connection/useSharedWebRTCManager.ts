@@ -113,6 +113,7 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
     registerMessageHandler: dataChannelManager.registerMessageHandler,
     registerDataHandler: dataChannelManager.registerDataHandler,
     getChannelState: dataChannelManager.getChannelState,
+    getMaxMessageSize: dataChannelManager.getMaxMessageSize,
     getBufferedAmount: dataChannelManager.getBufferedAmount,
     waitForBufferDrain: dataChannelManager.waitForBufferDrain,
 
