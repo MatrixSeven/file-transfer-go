@@ -3,8 +3,10 @@ package services
 import (
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -213,6 +215,120 @@ func TestValidateRelayAccessMatchesActiveSignalingIdentity(t *testing.T) {
 	}
 }
 
+func TestAuthorizeRelayReturnsHintOnlyForExactActiveCredentials(t *testing.T) {
+	const code = "AUTHORIZE"
+	sharedEgress := netip.MustParseAddr("9.9.9.9")
+	service := &WebRTCService{
+		rooms: map[string]*WebRTCRoom{
+			code: {
+				Code:            code,
+				ProtocolVersion: 2,
+				Sender: &WebRTCClient{
+					ID:              "sender",
+					Role:            "sender",
+					ProtocolVersion: 2,
+					RelayToken:      "sender-token",
+					Network:         networkObservation{observedClient: sharedEgress},
+				},
+				Receiver: &WebRTCClient{
+					ID:              "receiver",
+					Role:            "receiver",
+					ProtocolVersion: 2,
+					RelayToken:      "receiver-token",
+					Network:         networkObservation{observedClient: sharedEgress},
+				},
+			},
+		},
+		networkConfig: networkScopeConfig{DeclaredScope: relayNetworkScopeAuto},
+	}
+
+	want := serverNetworkHint{
+		SameEgress: true,
+		RelayScope: relayNetworkScopeUnknown,
+		Confidence: networkConfidenceLikely,
+	}
+	if got, ok := service.AuthorizeRelay(code, "sender", 2, "sender-token"); !ok || got != want {
+		t.Fatalf("AuthorizeRelay exact sender = (%#v, %v), want (%#v, true)", got, ok, want)
+	}
+	if got, ok := service.AuthorizeRelay(code, "receiver", 2, "receiver-token"); !ok || got != want {
+		t.Fatalf("AuthorizeRelay exact receiver = (%#v, %v), want (%#v, true)", got, ok, want)
+	}
+
+	invalid := []struct {
+		name     string
+		code     string
+		role     string
+		protocol int
+		token    string
+	}{
+		{name: "unknown room", code: "OTHER", role: "sender", protocol: 2, token: "sender-token"},
+		{name: "wrong role", code: code, role: "receiver", protocol: 2, token: "sender-token"},
+		{name: "invalid role", code: code, role: "other", protocol: 2, token: "sender-token"},
+		{name: "wrong protocol", code: code, role: "sender", protocol: 1, token: "sender-token"},
+		{name: "same length wrong token", code: code, role: "sender", protocol: 2, token: "wrong--token"},
+		{name: "empty token", code: code, role: "sender", protocol: 2, token: ""},
+	}
+	for _, tt := range invalid {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, ok := service.AuthorizeRelay(tt.code, tt.role, tt.protocol, tt.token); ok || got != (serverNetworkHint{}) {
+				t.Fatalf("AuthorizeRelay invalid credentials = (%#v, %v), want (zero, false)", got, ok)
+			}
+		})
+	}
+	service.roomsMux.Lock()
+	service.rooms[code].Sender.Role = "receiver"
+	service.roomsMux.Unlock()
+	if got, ok := service.AuthorizeRelay(code, "sender", 2, "sender-token"); ok || got != (serverNetworkHint{}) {
+		t.Fatalf("AuthorizeRelay misbound role = (%#v, %v), want (zero, false)", got, ok)
+	}
+	service.roomsMux.Lock()
+	service.rooms[code].Sender.Role = "sender"
+	service.roomsMux.Unlock()
+
+	service.roomsMux.Lock()
+	service.rooms[code].Sender = &WebRTCClient{
+		ID:              "replacement-sender",
+		Role:            "sender",
+		ProtocolVersion: 2,
+		RelayToken:      "replacement-token",
+		Network:         networkObservation{observedClient: netip.MustParseAddr("1.1.1.1")},
+	}
+	service.roomsMux.Unlock()
+
+	if got, ok := service.AuthorizeRelay(code, "sender", 2, "sender-token"); ok || got != (serverNetworkHint{}) {
+		t.Fatalf("AuthorizeRelay stale token = (%#v, %v), want (zero, false)", got, ok)
+	}
+	if got, ok := service.AuthorizeRelay(code, "sender", 2, "replacement-token"); !ok || got != (serverNetworkHint{RelayScope: relayNetworkScopeUnknown, Confidence: networkConfidenceUnknown}) {
+		t.Fatalf("AuthorizeRelay replacement token = (%#v, %v), want current two-role hint", got, ok)
+	}
+	if service.ValidateRelayAccess(code, "sender", 2, "sender-token") {
+		t.Fatal("ValidateRelayAccess accepted stale token")
+	}
+	if !service.ValidateRelayAccess(code, "sender", 2, "replacement-token") {
+		t.Fatal("ValidateRelayAccess rejected replacement token")
+	}
+
+	oneSided := &WebRTCService{
+		rooms: map[string]*WebRTCRoom{
+			"ONE-SIDED": {
+				Code:            "ONE-SIDED",
+				ProtocolVersion: 2,
+				Sender: &WebRTCClient{
+					Role:            "sender",
+					ProtocolVersion: 2,
+					RelayToken:      "one-sided-token",
+					Network:         networkObservation{observedClient: sharedEgress},
+				},
+			},
+		},
+		networkConfig: networkScopeConfig{DeclaredScope: relayNetworkScopeLAN},
+	}
+	oneSidedUnknown := serverNetworkHint{RelayScope: relayNetworkScopeUnknown, Confidence: networkConfidenceUnknown}
+	if got, ok := oneSided.AuthorizeRelay("ONE-SIDED", "sender", 2, "one-sided-token"); !ok || got != oneSidedUnknown {
+		t.Fatalf("AuthorizeRelay one-sided identity = (%#v, %v), want (%#v, true)", got, ok, oneSidedUnknown)
+	}
+}
+
 func TestHandleWebSocketRejectsProtocolMismatchWithStructuredError(t *testing.T) {
 	prepareWebSocketTestDatabase(t)
 	service, serverURL := startWebSocketTestServer(t, "MISMATCH")
@@ -284,18 +400,94 @@ func TestHandleWebSocketSendsSessionReadyBeforePeerNotification(t *testing.T) {
 	}
 }
 
+func TestSignalingPublishesAuthenticatedNetworkHintsWithoutAddresses(t *testing.T) {
+	prepareWebSocketTestDatabase(t)
+	service, serverURL := startWebSocketTestServer(t, "HINTS")
+	service.networkConfig = networkScopeConfig{
+		DeclaredScope: relayNetworkScopeAuto,
+		TrustedProxies: []netip.Prefix{
+			netip.MustParsePrefix("127.0.0.0/8"),
+		},
+	}
+	headers := http.Header{"X-Forwarded-For": {"9.9.9.9"}}
+
+	sender := dialWebSocketTestClientWithHeader(t, serverURL, "HINTS", "sender", "2", headers)
+	senderReady, senderReadyJSON := readSignalingTestMessage(t, sender)
+	assertSessionReadyMessage(t, senderReady)
+	assertSignalingJSONHasNoAddresses(t, senderReadyJSON)
+
+	rejected := dialWebSocketTestClientWithHeader(t, serverURL, "HINTS", "sender", "2", http.Header{
+		"X-Forwarded-For": {"1.1.1.1"},
+	})
+	rejection, rejectionJSON := readSignalingTestMessage(t, rejected)
+	if rejection.Type != "error" || rejection.Code != signalingErrorRoleOccupied {
+		t.Fatalf("occupied signaling role result = %#v, want role-occupied error", rejection)
+	}
+	if rejection.Payload.NetworkHint != (serverNetworkHint{}) {
+		t.Fatalf("rejected signaling connection received network hint: %#v", rejection.Payload.NetworkHint)
+	}
+	assertSignalingJSONHasNoAddresses(t, rejectionJSON)
+	if _, _, err := rejected.ReadMessage(); err == nil {
+		t.Fatal("rejected signaling connection remained open for a network hint")
+	}
+
+	receiver := dialWebSocketTestClientWithHeader(t, serverURL, "HINTS", "receiver", "2", headers)
+	receiverReady, receiverReadyJSON := readSignalingTestMessage(t, receiver)
+	assertSessionReadyMessage(t, receiverReady)
+	assertSignalingJSONHasNoAddresses(t, receiverReadyJSON)
+
+	peerJoined, peerJoinedJSON := readSignalingTestMessage(t, sender)
+	if peerJoined.Type != "peer-joined" {
+		t.Fatalf("sender message after receiver session-ready = %q, want peer-joined", peerJoined.Type)
+	}
+	assertSignalingJSONHasNoAddresses(t, peerJoinedJSON)
+
+	senderHint, senderHintJSON := readSignalingTestMessage(t, sender)
+	receiverHint, receiverHintJSON := readSignalingTestMessage(t, receiver)
+	want := serverNetworkHint{
+		SameEgress: true,
+		RelayScope: relayNetworkScopeUnknown,
+		Confidence: networkConfidenceLikely,
+	}
+	if senderHint.Type != "network-hint" || senderHint.Payload.hint() != want {
+		t.Fatalf("sender network hint = %#v, want %#v", senderHint, want)
+	}
+	if receiverHint.Type != "network-hint" || receiverHint.Payload.hint() != want {
+		t.Fatalf("receiver network hint = %#v, want %#v", receiverHint, want)
+	}
+	if senderHint.Payload.hint() != receiverHint.Payload.hint() {
+		t.Fatalf("paired signaling hints differ: sender=%#v receiver=%#v", senderHint.Payload.hint(), receiverHint.Payload.hint())
+	}
+	assertSignalingJSONHasNoAddresses(t, senderHintJSON)
+	assertSignalingJSONHasNoAddresses(t, receiverHintJSON)
+}
+
 type signalingTestMessage struct {
-	Type            string `json:"type"`
-	Code            string `json:"code"`
-	Error           string `json:"error"`
-	Message         string `json:"message"`
-	RelayToken      string `json:"relayToken"`
-	ProtocolVersion int    `json:"protocolVersion"`
-	Payload         struct {
-		ProtocolVersion int    `json:"protocolVersion"`
-		RelayToken      string `json:"relayToken"`
-		Role            string `json:"role"`
-	} `json:"payload"`
+	Type            string               `json:"type"`
+	Code            string               `json:"code"`
+	Error           string               `json:"error"`
+	Message         string               `json:"message"`
+	RelayToken      string               `json:"relayToken"`
+	ProtocolVersion int                  `json:"protocolVersion"`
+	Payload         signalingTestPayload `json:"payload"`
+}
+
+type signalingTestPayload struct {
+	ProtocolVersion int               `json:"protocolVersion"`
+	RelayToken      string            `json:"relayToken"`
+	Role            string            `json:"role"`
+	NetworkHint     serverNetworkHint `json:"networkHint"`
+	SameEgress      bool              `json:"sameEgress"`
+	RelayScope      relayNetworkScope `json:"relayScope"`
+	Confidence      networkConfidence `json:"confidence"`
+}
+
+func (payload signalingTestPayload) hint() serverNetworkHint {
+	return serverNetworkHint{
+		SameEgress: payload.SameEgress,
+		RelayScope: payload.RelayScope,
+		Confidence: payload.Confidence,
+	}
 }
 
 var websocketTestDatabaseMux sync.Mutex
@@ -365,9 +557,13 @@ func startWebSocketTestServer(t *testing.T, code string) (*WebRTCService, string
 }
 
 func dialWebSocketTestClient(t *testing.T, serverURL, code, role, protocol string) *websocket.Conn {
+	return dialWebSocketTestClientWithHeader(t, serverURL, code, role, protocol, nil)
+}
+
+func dialWebSocketTestClientWithHeader(t *testing.T, serverURL, code, role, protocol string, headers http.Header) *websocket.Conn {
 	t.Helper()
 	url := serverURL + "?code=" + code + "&role=" + role + "&protocol=" + protocol
-	conn, response, err := websocket.DefaultDialer.Dial(url, nil)
+	conn, response, err := websocket.DefaultDialer.Dial(url, headers)
 	if err != nil {
 		if response != nil {
 			t.Fatalf("dial WebSocket: status=%s err=%v", response.Status, err)
@@ -380,6 +576,31 @@ func dialWebSocketTestClient(t *testing.T, serverURL, code, role, protocol strin
 	}
 	t.Cleanup(func() { conn.Close() })
 	return conn
+}
+
+func readSignalingTestMessage(t *testing.T, conn *websocket.Conn) (signalingTestMessage, []byte) {
+	t.Helper()
+	messageType, data, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read signaling message: %v", err)
+	}
+	if messageType != websocket.TextMessage {
+		t.Fatalf("signaling message type = %d, want text", messageType)
+	}
+	var message signalingTestMessage
+	if err := json.Unmarshal(data, &message); err != nil {
+		t.Fatalf("decode signaling message: %v", err)
+	}
+	return message, data
+}
+
+func assertSignalingJSONHasNoAddresses(t *testing.T, data []byte) {
+	t.Helper()
+	for _, address := range []string{"9.9.9.9", "1.1.1.1", "127.0.0.1"} {
+		if strings.Contains(string(data), address) {
+			t.Fatalf("signaling JSON exposed source address %q: %s", address, data)
+		}
+	}
 }
 
 func assertSessionReadyMessage(t *testing.T, message signalingTestMessage) {
@@ -402,6 +623,10 @@ func assertSessionReadyMessage(t *testing.T, message signalingTestMessage) {
 	}
 	if len(decoded) != 32 {
 		t.Fatalf("session-ready decoded relay token length = %d, want 32", len(decoded))
+	}
+	wantHint := serverNetworkHint{RelayScope: relayNetworkScopeUnknown, Confidence: networkConfidenceUnknown}
+	if message.Payload.NetworkHint != wantHint {
+		t.Fatalf("session-ready one-sided network hint = %#v, want %#v", message.Payload.NetworkHint, wantHint)
 	}
 }
 

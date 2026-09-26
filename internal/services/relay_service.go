@@ -40,6 +40,7 @@ type RelayClient struct {
 	ProtocolVersion int
 	Token           string
 	Connection      *websocket.Conn
+	networkHint     serverNetworkHint
 	filePolicy      relayFilePolicy
 	mu              sync.Mutex
 	closeOnce       sync.Once
@@ -243,11 +244,18 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 		rs.rejectRelayClient(client, relayErrorInvalidCredentials, "中继连接凭据无效，请刷新页面后重试")
 		return
 	}
-	if rs.webrtcService == nil || !rs.webrtcService.ValidateRelayAccess(code, role, relayProtocolVersion, token) {
+	if rs.webrtcService == nil {
 		log.Printf("[Relay] 中继身份验证失败: code=%s, role=%s", code, role)
 		rs.rejectRelayClient(client, relayErrorInvalidCredentials, "中继连接凭据无效或已过期，请刷新页面后重试")
 		return
 	}
+	networkHint, authorized := rs.webrtcService.AuthorizeRelay(code, role, relayProtocolVersion, token)
+	if !authorized {
+		log.Printf("[Relay] 中继身份验证失败: code=%s, role=%s", code, role)
+		rs.rejectRelayClient(client, relayErrorInvalidCredentials, "中继连接凭据无效或已过期，请刷新页面后重试")
+		return
+	}
+	client.networkHint = networkHint
 
 	maxFileBytes := int64(relayFallbackMaxFileSize)
 	if rs.maxFileBytesLoader != nil {
@@ -296,6 +304,7 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 		"role":              role,
 		"peer_connected":    peerConnected,
 		"max_message_bytes": relayMaxMessageBytes,
+		"network_hint":      client.networkHint,
 	}); err != nil {
 		log.Printf("[Relay] 通知客户端就绪失败: Room=%s, Role=%s, err=%v", code, role, err)
 		return
@@ -306,6 +315,7 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 			"type":              "relay-peer-joined",
 			"peer_role":         role,
 			"max_message_bytes": relayMaxMessageBytes,
+			"network_hint":      peer.networkHint,
 		}); err != nil {
 			log.Printf("[Relay] 通知对方加入失败: Room=%s, Role=%s, err=%v", code, role, err)
 		}

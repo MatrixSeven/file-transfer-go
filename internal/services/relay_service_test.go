@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -68,6 +69,9 @@ func TestRelayWebSocketRejectsInvalidCredentialsWithoutCreatingRoom(t *testing.T
 			if rejection.Type != "error" || rejection.Code == "" || rejection.Error == "" || rejection.Message == "" {
 				t.Fatalf("relay rejection is not structured: %#v", rejection)
 			}
+			if rejection.NetworkHint != (serverNetworkHint{}) {
+				t.Fatalf("invalid credentials received network hint: %#v", rejection.NetworkHint)
+			}
 
 			relay.roomsMux.RLock()
 			roomCount := len(relay.rooms)
@@ -97,6 +101,9 @@ func TestRelayWebSocketRejectsDifferentTokenReplacement(t *testing.T) {
 	if rejection.Type != "error" || rejection.Code != relayErrorRoleOccupied {
 		t.Fatalf("different-token replacement result = %#v", rejection)
 	}
+	if rejection.NetworkHint != (serverNetworkHint{}) {
+		t.Fatalf("rejected replacement received network hint: %#v", rejection.NetworkHint)
+	}
 
 	relay.roomsMux.RLock()
 	room := relay.rooms["REPLACE"]
@@ -109,6 +116,73 @@ func TestRelayWebSocketRejectsDifferentTokenReplacement(t *testing.T) {
 	room.mu.Unlock()
 	if active == nil || active.Token != "old-token" {
 		t.Fatalf("different-token replacement changed active sender: %#v", active)
+	}
+}
+
+func TestRelayReadyRejectsReplacedTokenWithoutNetworkHint(t *testing.T) {
+	prepareRelayWebSocketTestDatabase(t, "0")
+	relay, serverURL := startRelayWebSocketTestServer(t, "STALE", "old-sender-token", "receiver-token")
+	relay.webrtcService.roomsMux.Lock()
+	relay.webrtcService.rooms["STALE"].Sender.RelayToken = "new-sender-token"
+	relay.webrtcService.roomsMux.Unlock()
+
+	stale := dialRelayWebSocketTestClient(t, serverURL, "STALE", "sender", "2", "old-sender-token")
+	var rejection relayTestMessage
+	if err := stale.ReadJSON(&rejection); err != nil {
+		t.Fatalf("read stale-token rejection: %v", err)
+	}
+	if rejection.Type != "error" || rejection.Code != relayErrorInvalidCredentials {
+		t.Fatalf("stale-token result = %#v, want invalid credentials", rejection)
+	}
+	if rejection.NetworkHint != (serverNetworkHint{}) {
+		t.Fatalf("stale token received network hint: %#v", rejection.NetworkHint)
+	}
+
+	relay.roomsMux.RLock()
+	roomCount := len(relay.rooms)
+	relay.roomsMux.RUnlock()
+	if roomCount != 0 {
+		t.Fatalf("stale token created %d relay room(s)", roomCount)
+	}
+}
+
+func TestRelayReadyAndPeerJoinedRepeatBoundNetworkHint(t *testing.T) {
+	prepareRelayWebSocketTestDatabase(t, "0")
+	relay, serverURL := startRelayWebSocketTestServer(t, "BOUND", "sender-token", "receiver-token")
+	sharedEgress := netip.MustParseAddr("9.9.9.9")
+	relay.webrtcService.networkConfig = networkScopeConfig{DeclaredScope: relayNetworkScopeAuto}
+	relay.webrtcService.roomsMux.Lock()
+	relay.webrtcService.rooms["BOUND"].Sender.Network = networkObservation{observedClient: sharedEgress}
+	relay.webrtcService.rooms["BOUND"].Receiver.Network = networkObservation{observedClient: sharedEgress}
+	relay.webrtcService.roomsMux.Unlock()
+
+	sender := dialRelayWebSocketTestClient(t, serverURL, "BOUND", "sender", "2", "sender-token")
+	senderReady := assertRelayMessageType(t, sender, "relay-ready")
+	senderHint := serverNetworkHint{
+		SameEgress: true,
+		RelayScope: relayNetworkScopeUnknown,
+		Confidence: networkConfidenceLikely,
+	}
+	if senderReady.NetworkHint != senderHint {
+		t.Fatalf("sender relay-ready network hint = %#v, want %#v", senderReady.NetworkHint, senderHint)
+	}
+
+	// Change the signaling evidence after sender admission. The accepted sender
+	// socket must keep its authenticated hint rather than recomputing it later.
+	relay.webrtcService.roomsMux.Lock()
+	relay.webrtcService.rooms["BOUND"].Receiver.Network = networkObservation{observedClient: netip.MustParseAddr("1.1.1.1")}
+	relay.webrtcService.roomsMux.Unlock()
+
+	receiver := dialRelayWebSocketTestClient(t, serverURL, "BOUND", "receiver", "2", "receiver-token")
+	receiverReady := assertRelayMessageType(t, receiver, "relay-ready")
+	receiverHint := serverNetworkHint{RelayScope: relayNetworkScopeUnknown, Confidence: networkConfidenceUnknown}
+	if receiverReady.NetworkHint != receiverHint {
+		t.Fatalf("receiver relay-ready network hint = %#v, want %#v", receiverReady.NetworkHint, receiverHint)
+	}
+
+	senderJoined := assertRelayMessageType(t, sender, "relay-peer-joined")
+	if senderJoined.NetworkHint != senderHint {
+		t.Fatalf("sender relay-peer-joined network hint = %#v, want bound %#v", senderJoined.NetworkHint, senderHint)
 	}
 }
 
@@ -247,12 +321,13 @@ func TestRelayWebSocketForwardsNegotiated240KiBFileFrame(t *testing.T) {
 }
 
 type relayTestMessage struct {
-	Type            string `json:"type"`
-	Code            string `json:"code"`
-	Error           string `json:"error"`
-	Message         string `json:"message"`
-	PeerConnected   bool   `json:"peer_connected"`
-	MaxMessageBytes int    `json:"max_message_bytes"`
+	Type            string            `json:"type"`
+	Code            string            `json:"code"`
+	Error           string            `json:"error"`
+	Message         string            `json:"message"`
+	PeerConnected   bool              `json:"peer_connected"`
+	MaxMessageBytes int               `json:"max_message_bytes"`
+	NetworkHint     serverNetworkHint `json:"network_hint"`
 }
 
 func prepareRelayWebSocketTestDatabase(t *testing.T, maxFileSize string) {

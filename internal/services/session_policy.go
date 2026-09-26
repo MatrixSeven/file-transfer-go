@@ -99,8 +99,13 @@ func (ws *WebRTCService) registerClient(code string, client *WebRTCClient) (*Web
 }
 
 func (ws *WebRTCService) ValidateRelayAccess(code, role string, protocol int, token string) bool {
+	_, ok := ws.AuthorizeRelay(code, role, protocol, token)
+	return ok
+}
+
+func (ws *WebRTCService) AuthorizeRelay(code, role string, protocol int, token string) (serverNetworkHint, bool) {
 	if token == "" {
-		return false
+		return serverNetworkHint{}, false
 	}
 
 	ws.roomsMux.RLock()
@@ -108,7 +113,7 @@ func (ws *WebRTCService) ValidateRelayAccess(code, role string, protocol int, to
 
 	room := ws.rooms[code]
 	if room == nil || room.ProtocolVersion != protocol {
-		return false
+		return serverNetworkHint{}, false
 	}
 
 	var client *WebRTCClient
@@ -117,10 +122,37 @@ func (ws *WebRTCService) ValidateRelayAccess(code, role string, protocol int, to
 	} else if role == "receiver" {
 		client = room.Receiver
 	} else {
-		return false
+		return serverNetworkHint{}, false
 	}
-	if client == nil || client.ProtocolVersion != protocol || len(client.RelayToken) != len(token) {
-		return false
+	if client == nil || client.Role != role || client.ProtocolVersion != protocol || len(client.RelayToken) != len(token) {
+		return serverNetworkHint{}, false
 	}
-	return subtle.ConstantTimeCompare([]byte(client.RelayToken), []byte(token)) == 1
+	if subtle.ConstantTimeCompare([]byte(client.RelayToken), []byte(token)) != 1 {
+		return serverNetworkHint{}, false
+	}
+
+	hint := serverNetworkHint{
+		RelayScope: relayNetworkScopeUnknown,
+		Confidence: networkConfidenceUnknown,
+	}
+	if room.Sender != nil && room.Receiver != nil {
+		hint = buildServerNetworkHint(ws.networkConfig, room.Sender.Network, room.Receiver.Network)
+	}
+	return hint, true
+}
+
+func (ws *WebRTCService) networkHintForRegisteredPair(code string, client, peer *WebRTCClient) (serverNetworkHint, bool) {
+	ws.roomsMux.RLock()
+	defer ws.roomsMux.RUnlock()
+
+	room := ws.rooms[code]
+	if room == nil || room.Sender == nil || room.Receiver == nil {
+		return serverNetworkHint{}, false
+	}
+	registeredPair := (room.Sender == client && room.Receiver == peer) ||
+		(room.Sender == peer && room.Receiver == client)
+	if !registeredPair {
+		return serverNetworkHint{}, false
+	}
+	return buildServerNetworkHint(ws.networkConfig, room.Sender.Network, room.Receiver.Network), true
 }
