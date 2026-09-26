@@ -107,6 +107,13 @@ func observeRequestNetwork(r *http.Request, cfg networkScopeConfig) networkObser
 }
 
 func buildServerNetworkHint(cfg networkScopeConfig, left, right networkObservation) serverNetworkHint {
+	if (left.forwarded && !left.forwardedTrusted) || (right.forwarded && !right.forwardedTrusted) {
+		return serverNetworkHint{
+			RelayScope: relayNetworkScopeUnknown,
+			Confidence: networkConfidenceUnknown,
+		}
+	}
+
 	sameEgress := observationsSharePublicEgress(left, right)
 
 	switch cfg.DeclaredScope {

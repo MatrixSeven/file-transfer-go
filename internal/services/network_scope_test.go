@@ -215,6 +215,22 @@ func TestBuildServerNetworkHint(t *testing.T) {
 			want: serverNetworkHint{RelayScope: relayNetworkScopeWAN, Confidence: networkConfidenceConfirmed},
 		},
 		{
+			name: "explicit lan rejects untrusted forwarding from left role",
+			cfg:  networkScopeConfig{DeclaredScope: relayNetworkScopeLAN},
+			left: networkObservation{
+				forwarded: true,
+			},
+			want: serverNetworkHint{RelayScope: relayNetworkScopeUnknown, Confidence: networkConfidenceUnknown},
+		},
+		{
+			name: "explicit wan rejects untrusted forwarding from right role",
+			cfg:  networkScopeConfig{DeclaredScope: relayNetworkScopeWAN},
+			right: networkObservation{
+				forwarded: true,
+			},
+			want: serverNetworkHint{RelayScope: relayNetworkScopeUnknown, Confidence: networkConfidenceUnknown},
+		},
+		{
 			name:  "auto direct private literal host is local",
 			cfg:   networkScopeConfig{DeclaredScope: relayNetworkScopeAuto},
 			left:  privateDirectObservation("192.168.1.10", "192.168.1.2"),
