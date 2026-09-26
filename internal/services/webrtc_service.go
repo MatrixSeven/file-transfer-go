@@ -5,6 +5,7 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -15,9 +16,10 @@ import (
 )
 
 type WebRTCService struct {
-	rooms    map[string]*WebRTCRoom
-	roomsMux sync.RWMutex
-	upgrader websocket.Upgrader
+	rooms         map[string]*WebRTCRoom
+	roomsMux      sync.RWMutex
+	upgrader      websocket.Upgrader
+	networkConfig networkScopeConfig
 }
 
 type WebRTCRoom struct {
@@ -54,9 +56,18 @@ func (client *WebRTCClient) writeJSON(value interface{}) error {
 }
 
 func NewWebRTCService() *WebRTCService {
+	networkConfig, err := parseNetworkScopeConfig(
+		os.Getenv("RELAY_NETWORK_SCOPE"),
+		os.Getenv("TRUSTED_PROXY_CIDRS"),
+	)
+	if err != nil {
+		log.Print("WebRTC network scope configuration is invalid; using auto with no trusted proxies")
+	}
+
 	service := &WebRTCService{
-		rooms:    make(map[string]*WebRTCRoom),
-		roomsMux: sync.RWMutex{},
+		rooms:         make(map[string]*WebRTCRoom),
+		roomsMux:      sync.RWMutex{},
+		networkConfig: networkConfig,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				return true // 允许所有来源，生产环境应当限制
