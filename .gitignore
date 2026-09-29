@@ -112,3 +112,6 @@ backup/
 file-transfer-server
 ./data
 data
+
+# Local isolated implementation worktrees
+.worktrees/
