@@ -38,6 +38,7 @@ type WebRTCClient struct {
 	RelayToken      string
 	Connection      *websocket.Conn
 	Room            string
+	Network         networkObservation
 	writeMux        sync.Mutex
 }
 
@@ -109,6 +110,7 @@ func getClientIP(r *http.Request) string {
 
 func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	log.Printf("收到WebRTC WebSocket连接请求: %s", r.URL.String())
+	network := observeRequestNetwork(r, ws.networkConfig)
 
 	conn, err := ws.upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -155,6 +157,7 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 		RelayToken:      relayToken,
 		Connection:      conn,
 		Room:            code,
+		Network:         network,
 	}
 
 	log.Printf("WebRTC客户端已创建: ID=%s, Role=%s, Room=%s", clientID, role, code)
@@ -170,6 +173,10 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 		"payload": map[string]interface{}{
 			"protocolVersion": protocolVersion,
 			"relayToken":      relayToken,
+			"networkHint": serverNetworkHint{
+				RelayScope: relayNetworkScopeUnknown,
+				Confidence: networkConfidenceUnknown,
+			},
 		},
 	}); err != nil {
 		log.Printf("发送WebRTC会话凭据失败: room=%s, role=%s, err=%v", code, role, err)
@@ -186,6 +193,18 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 		}
 		if err := peer.writeJSON(peerJoinedMsg); err != nil {
 			log.Printf("通知WebRTC对方加入失败: room=%s, role=%s, err=%v", code, peer.Role, err)
+		}
+		if networkHint, ok := ws.networkHintForRegisteredPair(code, client, peer); ok {
+			networkHintMessage := map[string]interface{}{
+				"type":    "network-hint",
+				"payload": networkHint,
+			}
+			if err := peer.writeJSON(networkHintMessage); err != nil {
+				log.Printf("发送WebRTC网络提示失败: room=%s, role=%s, err=%v", code, peer.Role, err)
+			}
+			if err := client.writeJSON(networkHintMessage); err != nil {
+				log.Printf("发送WebRTC网络提示失败: room=%s, role=%s, err=%v", code, client.Role, err)
+			}
 		}
 	}
 	log.Printf("WebRTC %s连接到房间: %s (客户端ID: %s)", role, code, clientID)
