@@ -1,10 +1,12 @@
 import type { TransportMode } from '../ui/webRTCStore';
+import type { ServerNetworkHint } from './networkRoute';
 
 export const WEBRTC_PROTOCOL_VERSION = 2 as const;
 
 export interface WebRTCSessionReadyPayload {
   protocolVersion: typeof WEBRTC_PROTOCOL_VERSION;
   relayToken: string;
+  networkHint?: ServerNetworkHint;
 }
 
 // ────────────────────────────────────────────
