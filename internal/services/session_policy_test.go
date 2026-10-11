@@ -400,6 +400,141 @@ func TestHandleWebSocketSendsSessionReadyBeforePeerNotification(t *testing.T) {
 	}
 }
 
+func TestSignalingSessionReadyWinsConcurrentForwarding(t *testing.T) {
+	service := newPolicyTestService("READY-RACE")
+	sender := &WebRTCClient{
+		ID:              "sender-ready",
+		Role:            "sender",
+		Room:            "READY-RACE",
+		ProtocolVersion: 2,
+		RelayToken:      "sender-token",
+	}
+	if _, registrationErr := service.registerClient("READY-RACE", sender); registrationErr != nil {
+		t.Fatalf("register sender: %v", registrationErr)
+	}
+
+	serverConn, clientConn := newSignalingWebSocketPair(t)
+	receiver := &WebRTCClient{
+		ID:              "receiver-pending",
+		Role:            "receiver",
+		Room:            "READY-RACE",
+		ProtocolVersion: 2,
+		RelayToken:      "receiver-token",
+		Connection:      serverConn,
+	}
+	registered := make(chan struct{})
+	allowReady := make(chan struct{})
+	readyWritten := make(chan error, 1)
+	go func() {
+		_, registrationErr := service.registerClient("READY-RACE", receiver)
+		if registrationErr != nil {
+			readyWritten <- registrationErr
+			return
+		}
+		close(registered)
+		<-allowReady
+		readyWritten <- receiver.writeJSON(map[string]interface{}{
+			"type": "session-ready",
+		})
+	}()
+
+	<-registered
+	service.forwardMessage("READY-RACE", sender.ID, &WebRTCMessage{Type: "offer"})
+	close(allowReady)
+	if err := <-readyWritten; err != nil {
+		t.Fatalf("write session-ready: %v", err)
+	}
+
+	first, _ := readSignalingTestMessage(t, clientConn)
+	if first.Type != "session-ready" {
+		t.Fatalf("first message during registration race = %q, want session-ready", first.Type)
+	}
+}
+
+func TestSignalingPairHintPublicationSerializesConcurrentRemoval(t *testing.T) {
+	service := newPolicyTestService("PAIR-RACE")
+	sender := &WebRTCClient{
+		ID:              "sender-current",
+		Role:            "sender",
+		Room:            "PAIR-RACE",
+		ProtocolVersion: 2,
+		RelayToken:      "sender-token",
+		ready:           true,
+	}
+	receiver := &WebRTCClient{
+		ID:              "receiver-current",
+		Role:            "receiver",
+		Room:            "PAIR-RACE",
+		ProtocolVersion: 2,
+		RelayToken:      "receiver-token",
+		ready:           true,
+	}
+	service.roomsMux.Lock()
+	service.rooms["PAIR-RACE"].Sender = sender
+	service.rooms["PAIR-RACE"].Receiver = receiver
+	service.rooms["PAIR-RACE"].ProtocolVersion = 2
+	service.roomsMux.Unlock()
+
+	publicationStarted := make(chan struct{})
+	releasePublication := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(releasePublication) }) })
+	publishedMessages := make(chan string, 2)
+	publicationDone := make(chan bool, 1)
+	go func() {
+		publicationDone <- service.withCurrentReadyPair("PAIR-RACE", receiver, func(peer *WebRTCClient, hint serverNetworkHint) {
+			close(publicationStarted)
+			<-releasePublication
+			publishedMessages <- "peer-network-hint:" + peer.ID
+			publishedMessages <- "client-network-hint:" + receiver.ID
+		})
+	}()
+
+	<-publicationStarted
+	removalDone := make(chan struct{})
+	go func() {
+		service.removeClientFromRoom("PAIR-RACE", receiver.ID)
+		close(removalDone)
+	}()
+	select {
+	case <-removalDone:
+		t.Fatal("pair membership changed before both network hints were published")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unrelatedReadDone := make(chan struct{})
+	go func() {
+		service.roomsMux.RLock()
+		_ = service.rooms["unrelated-room"]
+		service.roomsMux.RUnlock()
+		close(unrelatedReadDone)
+	}()
+	select {
+	case <-unrelatedReadDone:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("same-room removal held the global rooms lock while pair publication was blocked")
+	}
+
+	releaseOnce.Do(func() { close(releasePublication) })
+	if published := <-publicationDone; !published {
+		t.Fatal("current ready pair was not published")
+	}
+	if first, second := <-publishedMessages, <-publishedMessages; first != "peer-network-hint:sender-current" || second != "client-network-hint:receiver-current" {
+		t.Fatalf("published messages = (%q, %q), want exact current pair", first, second)
+	}
+	select {
+	case <-removalDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("concurrent removal did not resume after pair publication")
+	}
+
+	service.roomsMux.RLock()
+	activeReceiver := service.rooms["PAIR-RACE"].Receiver
+	service.roomsMux.RUnlock()
+	if activeReceiver != nil {
+		t.Fatalf("receiver remained registered after serialized removal: %#v", activeReceiver)
+	}
+}
+
 func TestSignalingPublishesAuthenticatedNetworkHintsWithoutAddresses(t *testing.T) {
 	prepareWebSocketTestDatabase(t)
 	service, serverURL := startWebSocketTestServer(t, "HINTS")
@@ -576,6 +711,44 @@ func dialWebSocketTestClientWithHeader(t *testing.T, serverURL, code, role, prot
 	}
 	t.Cleanup(func() { conn.Close() })
 	return conn
+}
+
+func newSignalingWebSocketPair(t *testing.T) (*websocket.Conn, *websocket.Conn) {
+	t.Helper()
+	serverConnection := make(chan *websocket.Conn, 1)
+	releaseHandler := make(chan struct{})
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverConnection <- conn
+		<-releaseHandler
+	}))
+	clientConn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		server.Close()
+		if response != nil {
+			t.Fatalf("dial signaling pair: status=%s err=%v", response.Status, err)
+		}
+		t.Fatalf("dial signaling pair: %v", err)
+	}
+	serverConn := <-serverConnection
+	if err := clientConn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		clientConn.Close()
+		serverConn.Close()
+		close(releaseHandler)
+		server.Close()
+		t.Fatalf("set signaling pair read deadline: %v", err)
+	}
+	t.Cleanup(func() {
+		clientConn.Close()
+		serverConn.Close()
+		close(releaseHandler)
+		server.Close()
+	})
+	return serverConn, clientConn
 }
 
 func readSignalingTestMessage(t *testing.T, conn *websocket.Conn) (signalingTestMessage, []byte) {

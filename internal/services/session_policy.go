@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"log"
 	"time"
 )
 
@@ -52,11 +53,15 @@ func generateRelayToken() (string, error) {
 }
 
 func (ws *WebRTCService) registerClient(code string, client *WebRTCClient) (*WebRTCClient, *signalingError) {
+	room := ws.roomByCode(code)
+	if room == nil {
+		return nil, &signalingError{Code: signalingErrorRoomNotFound, Message: "房间不存在或已过期"}
+	}
+	room.signalingMux.Lock()
+	defer room.signalingMux.Unlock()
 	ws.roomsMux.Lock()
 	defer ws.roomsMux.Unlock()
-
-	room := ws.rooms[code]
-	if room == nil {
+	if ws.rooms[code] != room {
 		return nil, &signalingError{Code: signalingErrorRoomNotFound, Message: "房间不存在或已过期"}
 	}
 	if !room.ExpiresAt.IsZero() && time.Now().After(room.ExpiresAt) && room.Sender == nil {
@@ -90,6 +95,7 @@ func (ws *WebRTCService) registerClient(code string, client *WebRTCClient) (*Web
 	if room.ProtocolVersion == 0 {
 		room.ProtocolVersion = client.ProtocolVersion
 	}
+	client.ready = false
 	if client.Role == "sender" {
 		room.Sender = client
 	} else {
@@ -141,18 +147,144 @@ func (ws *WebRTCService) AuthorizeRelay(code, role string, protocol int, token s
 	return hint, true
 }
 
-func (ws *WebRTCService) networkHintForRegisteredPair(code string, client, peer *WebRTCClient) (serverNetworkHint, bool) {
+func (ws *WebRTCService) withCurrentReadyPair(code string, client *WebRTCClient, publish func(*WebRTCClient, serverNetworkHint)) bool {
+	room := ws.roomByCode(code)
+	if room == nil {
+		return false
+	}
+	room.signalingMux.Lock()
+	ws.roomsMux.RLock()
+	if ws.rooms[code] != room {
+		ws.roomsMux.RUnlock()
+		room.signalingMux.Unlock()
+		return false
+	}
+
+	var peer *WebRTCClient
+	if client.Role == "sender" && room.Sender == client {
+		peer = room.Receiver
+	} else if client.Role == "receiver" && room.Receiver == client {
+		peer = room.Sender
+	}
+	if peer == nil || !peer.ready {
+		ws.roomsMux.RUnlock()
+		room.signalingMux.Unlock()
+		return false
+	}
+	hint := buildServerNetworkHint(ws.networkConfig, room.Sender.Network, room.Receiver.Network)
+	ws.roomsMux.RUnlock()
+
+	publish(peer, hint)
+	client.ready = true
+	room.signalingMux.Unlock()
+	return true
+}
+
+func (ws *WebRTCService) completeClientRegistration(code string, client *WebRTCClient) bool {
+	room := ws.roomByCode(code)
+	if room == nil {
+		return false
+	}
+	room.signalingMux.Lock()
+	ws.roomsMux.Lock()
+	if ws.rooms[code] != room {
+		ws.roomsMux.Unlock()
+		room.signalingMux.Unlock()
+		return false
+	}
+
+	var peer *WebRTCClient
+	if client.Role == "sender" && room.Sender == client {
+		peer = room.Receiver
+	} else if client.Role == "receiver" && room.Receiver == client {
+		peer = room.Sender
+	} else {
+		room.signalingMux.Unlock()
+		ws.roomsMux.Unlock()
+		return false
+	}
+	if client.ready {
+		room.signalingMux.Unlock()
+		ws.roomsMux.Unlock()
+		return true
+	}
+	if peer == nil || !peer.ready {
+		client.ready = true
+		room.signalingMux.Unlock()
+		ws.roomsMux.Unlock()
+		return true
+	}
+	room.signalingMux.Unlock()
+	ws.roomsMux.Unlock()
+
+	published := ws.withCurrentReadyPair(code, client, func(peer *WebRTCClient, networkHint serverNetworkHint) {
+		peerJoinedMsg := &WebRTCMessage{
+			Type: "peer-joined",
+			From: client.ID,
+			Payload: map[string]interface{}{
+				"role": client.Role,
+			},
+		}
+		if err := peer.writeJSON(peerJoinedMsg); err != nil {
+			log.Printf("通知WebRTC对方加入失败: room=%s, role=%s, err=%v", code, peer.Role, err)
+		}
+		networkHintMessage := map[string]interface{}{
+			"type":    "network-hint",
+			"payload": networkHint,
+		}
+		if err := peer.writeJSON(networkHintMessage); err != nil {
+			log.Printf("发送WebRTC网络提示失败: room=%s, role=%s, err=%v", code, peer.Role, err)
+		}
+		if err := client.writeJSON(networkHintMessage); err != nil {
+			log.Printf("发送WebRTC网络提示失败: room=%s, role=%s, err=%v", code, client.Role, err)
+		}
+	})
+	if published {
+		return true
+	}
+
+	room = ws.roomByCode(code)
+	if room == nil {
+		return false
+	}
+	room.signalingMux.Lock()
+	defer room.signalingMux.Unlock()
 	ws.roomsMux.RLock()
 	defer ws.roomsMux.RUnlock()
+	if ws.rooms[code] != room {
+		return false
+	}
+	if (client.Role == "sender" && room.Sender == client) ||
+		(client.Role == "receiver" && room.Receiver == client) {
+		client.ready = true
+		return true
+	}
+	return false
+}
 
+func (ws *WebRTCService) markClientNotReady(code, clientID string) {
+	room := ws.roomByCode(code)
+	if room == nil {
+		return
+	}
+	room.signalingMux.Lock()
+	defer room.signalingMux.Unlock()
+	ws.roomsMux.Lock()
+	defer ws.roomsMux.Unlock()
+	if ws.rooms[code] != room {
+		return
+	}
+	if room.Sender != nil && room.Sender.ID == clientID {
+		room.Sender.ready = false
+	}
+	if room.Receiver != nil && room.Receiver.ID == clientID {
+		room.Receiver.ready = false
+	}
+}
+
+func (ws *WebRTCService) roomByCode(code string) *WebRTCRoom {
+	ws.roomsMux.RLock()
 	room := ws.rooms[code]
-	if room == nil || room.Sender == nil || room.Receiver == nil {
-		return serverNetworkHint{}, false
-	}
-	registeredPair := (room.Sender == client && room.Receiver == peer) ||
-		(room.Sender == peer && room.Receiver == client)
-	if !registeredPair {
-		return serverNetworkHint{}, false
-	}
-	return buildServerNetworkHint(ws.networkConfig, room.Sender.Network, room.Receiver.Network), true
+	ws.roomsMux.RUnlock()
+	return room
 }
