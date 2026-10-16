@@ -201,6 +201,13 @@ test('returns unknown for disagreement between selected transport pairs', () => 
   assert.deepEqual(classifySelectedCandidatePair(reports, 4, 700), unknownRouteSnapshot(4, 700));
 });
 
+test('returns unknown when any transport report lacks a selected pair ID', () => {
+  const reports = selectedPairReports({ local: 'host', remote: 'host', protocol: 'udp' });
+  reports.push({ id: 'transport-redacted', type: 'transport' });
+
+  assert.deepEqual(classifySelectedCandidatePair(reports, 4, 700), unknownRouteSnapshot(4, 700));
+});
+
 test('returns unknown when fallback finds multiple nominated succeeded pairs', () => {
   const reports = selectedPairReports({
     local: 'host', remote: 'host', protocol: 'udp', extraPairs: 1,
@@ -226,6 +233,12 @@ test('returns unknown for missing, redacted, or failed selected-pair reports', (
 test('returns unknown when selected pair IDs do not resolve to candidate reports', () => {
   const reports = selectedPairReports({ local: 'host', remote: 'host', protocol: 'udp' });
   reports[2].type = 'candidate-pair';
+
+  assert.deepEqual(classifySelectedCandidatePair(reports, 5, 800), unknownRouteSnapshot(5, 800));
+});
+
+test('returns unknown for an unsupported explicit candidate protocol', () => {
+  const reports = selectedPairReports({ local: 'host', remote: 'relay', protocol: 'quic' });
 
   assert.deepEqual(classifySelectedCandidatePair(reports, 5, 800), unknownRouteSnapshot(5, 800));
 });

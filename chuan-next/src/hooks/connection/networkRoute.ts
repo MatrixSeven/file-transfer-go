@@ -74,6 +74,7 @@ export function classifySelectedCandidatePair(
   const reportsById = new Map<string, Record<string, unknown>>();
   const candidatePairs: Record<string, unknown>[] = [];
   const selectedPairIds = new Set<string>();
+  let hasMalformedTransport = false;
 
   for (const report of reports) {
     if (!isRecord(report)) continue;
@@ -85,11 +86,15 @@ export function classifySelectedCandidatePair(
 
     if (readString(report, 'type') === 'transport') {
       const selectedPairId = readString(report, 'selectedCandidatePairId');
-      if (selectedPairId !== undefined) selectedPairIds.add(selectedPairId);
+      if (selectedPairId === undefined) {
+        hasMalformedTransport = true;
+      } else {
+        selectedPairIds.add(selectedPairId);
+      }
     }
   }
 
-  if (selectedPairIds.size > 1) return unknownRouteSnapshot(epoch, now);
+  if (hasMalformedTransport || selectedPairIds.size > 1) return unknownRouteSnapshot(epoch, now);
 
   const selectedPair = selectedPairIds.size === 1
     ? reportsById.get(selectedPairIds.values().next().value!)
@@ -111,7 +116,9 @@ export function classifySelectedCandidatePair(
   }
 
   const candidateProtocol = resolveProtocol(localCandidate, remoteCandidate);
-  if (candidateProtocol === 'inconsistent') return unknownRouteSnapshot(epoch, now);
+  if (candidateProtocol === 'inconsistent' || candidateProtocol === 'invalid') {
+    return unknownRouteSnapshot(epoch, now);
+  }
 
   const classification = classifyCandidateTypes(
     localCandidateType,
@@ -183,18 +190,25 @@ function isCandidateType(value: unknown): value is CandidateType {
 function resolveProtocol(
   localCandidate: Record<string, unknown> | undefined,
   remoteCandidate: Record<string, unknown> | undefined,
-): CandidateProtocol | undefined | 'inconsistent' {
+): CandidateProtocol | undefined | 'inconsistent' | 'invalid' {
   const localProtocol = readProtocol(localCandidate);
   const remoteProtocol = readProtocol(remoteCandidate);
+  if (localProtocol === 'invalid' || remoteProtocol === 'invalid') return 'invalid';
   if (localProtocol !== undefined && remoteProtocol !== undefined && localProtocol !== remoteProtocol) {
     return 'inconsistent';
   }
   return localProtocol ?? remoteProtocol;
 }
 
-function readProtocol(report: Record<string, unknown> | undefined): CandidateProtocol | undefined {
-  const protocol = readString(report, 'protocol');
-  return protocol === 'udp' || protocol === 'tcp' ? protocol : undefined;
+function readProtocol(
+  report: Record<string, unknown> | undefined,
+): CandidateProtocol | undefined | 'invalid' {
+  if (report === undefined || !Object.prototype.hasOwnProperty.call(report, 'protocol')) {
+    return undefined;
+  }
+
+  const protocol = report.protocol;
+  return protocol === 'udp' || protocol === 'tcp' ? protocol : 'invalid';
 }
 
 function readCurrentRttMs(report: Record<string, unknown>): number | undefined {
