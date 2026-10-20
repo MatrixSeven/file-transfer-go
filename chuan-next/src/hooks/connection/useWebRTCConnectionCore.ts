@@ -1,5 +1,5 @@
 
-import { useRef, useCallback, useMemo } from 'react';
+import { useRef, useCallback, useEffect, useMemo } from 'react';
 import { getWsUrl } from '@/lib/config';
 import { reportAudit } from '@/lib/audit-report';
 import { getIceServersConfig } from '../settings/useIceServersConfig';
@@ -38,6 +38,8 @@ import {
   type RelayShutdownCause,
 } from '../../lib/transfer/transportEpoch';
 import { parseBoundedControlMessage } from '../../lib/transfer/controlMessage';
+import { createRouteObserver, type RouteObserver } from './routeObserver';
+import type { RouteSnapshot } from './networkRoute';
 
 type ConnectionPhase =
   | 'idle'
@@ -148,6 +150,12 @@ export function useWebRTCConnectionCore(
     peerConnectionCreationsRef.current = new AttemptScopedSingleFlight();
   }
   const peerConnectionCreations = peerConnectionCreationsRef.current;
+  const routeObserverRef = useRef<RouteObserver | null>(null);
+  if (!routeObserverRef.current) {
+    routeObserverRef.current = createRouteObserver();
+  }
+  const routeObserver = routeObserverRef.current;
+  const latestObservedRouteRef = useRef<RouteSnapshot | null>(null);
 
   // 当前连接的房间信息
   const currentRoom = useRef<{ code: string; role: 'sender' | 'receiver' } | null>(null);
@@ -180,6 +188,71 @@ export function useWebRTCConnectionCore(
   const fallbackGraceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const relayConnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const pendingFallbackReasonRef = useRef<FallbackReason | null>(null);
+
+  const routeState = stateManager.getState();
+  const routeScope = signalingAttempts.capturePeerScope();
+  const routeAttempt = routeScope?.attempt ?? null;
+  const routePeer = routeScope?.peer ?? null;
+  const routeSocket = routeScope?.socket ?? null;
+  const routeEpoch = dataChannelManager.transportEpoch;
+  const routeReady = Boolean(
+    routeScope
+    && routePeer
+    && routeSocket
+    && routePeer === pcRef.current
+    && routeSocket === wsRef.current
+    && routePeer.connectionState === 'connected'
+    && routeState.isPeerConnected
+    && routeState.transportMode === 'p2p'
+    && dataChannelManager.getChannelState() === 'open'
+  );
+
+  useEffect(() => {
+    if (!routeReady || !routeAttempt || !routePeer || !routeSocket) {
+      routeObserver.stop();
+      return;
+    }
+
+    const capturedAttempt = routeAttempt;
+    const capturedPeer = routePeer;
+    const capturedSocket = routeSocket;
+    const capturedEpoch = routeEpoch;
+    routeObserver.start({
+      peer: capturedPeer,
+      transportEpoch: capturedEpoch,
+      isCurrent: () => {
+        const currentState = stateManager.getState();
+        return signalingAttempts.isCurrent(
+          capturedAttempt,
+          capturedSocket,
+          capturedPeer,
+        )
+        && wsRef.current === capturedSocket
+        && pcRef.current === capturedPeer
+        && dataChannelManager.transportEpoch === capturedEpoch
+        && capturedPeer.connectionState === 'connected'
+        && currentState.isPeerConnected
+        && currentState.transportMode === 'p2p'
+        && dataChannelManager.getChannelState() === 'open'
+      },
+      isTransferActive: dataChannelManager.isTransferActive,
+      publish: snapshot => {
+        latestObservedRouteRef.current = snapshot;
+      },
+    });
+
+    return () => routeObserver.stop();
+  }, [
+    dataChannelManager,
+    routeAttempt,
+    routeEpoch,
+    routeObserver,
+    routePeer,
+    routeReady,
+    routeSocket,
+    signalingAttempts,
+    stateManager,
+  ]);
 
   const setConnectionPhase = useCallback((phase: ConnectionPhase) => {
     phaseRef.current = phase;
@@ -362,6 +435,7 @@ export function useWebRTCConnectionCore(
   // 清理连接
   const cleanup = useCallback((shouldNotifyDisconnect: boolean = false) => {
     console.log('[ConnectionCore] 清理连接, 是否发送断开通知:', shouldNotifyDisconnect);
+    routeObserver.stop();
     signalingAttempts.invalidate();
     sessionIceConfigs.clear();
     peerConnectionCreations.clear();
@@ -455,7 +529,7 @@ export function useWebRTCConnectionCore(
       transferActive: false,
     });
     // cleanup 已使尝试失效并解除旧 socket/peer 事件；标志由调用方同步收尾。
-  }, [dataChannelManager, peerConnectionCreations, sessionIceConfigs, shutdownRelaySocket, signalingAttempts, stateManager, trackManager]);
+  }, [dataChannelManager, peerConnectionCreations, routeObserver, sessionIceConfigs, shutdownRelaySocket, signalingAttempts, stateManager, trackManager]);
 
   // ===== 连接到中继服务器（实际的 WS 连接逻辑） =====
   const connectToRelay = useCallback(() => {
@@ -576,6 +650,7 @@ export function useWebRTCConnectionCore(
                   relayConnectTimeoutRef.current = null;
                 }
                 console.log('[ConnectionCore] 🎉 双方已通过中继连接，切换传输通道');
+                routeObserver.stop();
                 if (!dataChannelManager.switchToRelay(
                   relayWs,
                   typeof msg.max_message_bytes === 'number' ? msg.max_message_bytes : undefined,
@@ -619,6 +694,7 @@ export function useWebRTCConnectionCore(
                 relayConnectTimeoutRef.current = null;
               }
               console.log('[ConnectionCore] 🎉 对方已加入中继房间，切换传输通道');
+              routeObserver.stop();
               if (!dataChannelManager.switchToRelay(
                 relayWs,
                 typeof msg.max_message_bytes === 'number' ? msg.max_message_bytes : undefined,
@@ -735,6 +811,7 @@ export function useWebRTCConnectionCore(
     clearPendingRelayFallback,
     dataChannelManager,
     reportConnectionAudit,
+    routeObserver,
     setConnectionPhase,
     shutdownRelaySocket,
     stateManager,
@@ -886,6 +963,7 @@ export function useWebRTCConnectionCore(
     // 必须先移除 DC 事件处理器，否则 pc.close() 会触发旧 DC 的 onerror/onclose
     if (pcRef.current) {
       console.log('[ConnectionCore] 🔧 清理并关闭已存在的PeerConnection');
+      routeObserver.stop();
       dataChannelManager.setFallbackCallback(null);
       dataChannelManager.cleanupChannel();
       const previousPc = pcRef.current;
@@ -1002,6 +1080,7 @@ export function useWebRTCConnectionCore(
 
       // relay 已接管时，忽略旧 P2P 连接状态（除 connected 仅做日志），防止 isPeerConnected 被回写为 false
       if (isRelayActive()) {
+        routeObserver.stop();
         if (pc.connectionState === 'connected') {
           console.log('[ConnectionCore] ⓘ️ relay 模式下检测到 P2P connected，保持 relay 模式不切换');
         } else {
@@ -1012,6 +1091,7 @@ export function useWebRTCConnectionCore(
 
       switch (pc.connectionState) {
         case 'connecting':
+          routeObserver.stop();
           console.log('[ConnectionCore] 🔄 WebRTC正在连接中...');
           setConnectionPhase('ice-checking');
           stateManager.updateState({ isPeerConnected: false });
@@ -1081,6 +1161,7 @@ export function useWebRTCConnectionCore(
           }
           break;
         case 'failed':
+          routeObserver.stop();
           console.error('[ConnectionCore] ❌ WebRTC连接失败');
           if (!isUserDisconnecting.current) {
             console.log('[ConnectionCore] 启动中继降级');
@@ -1089,12 +1170,14 @@ export function useWebRTCConnectionCore(
           }
           break;
         case 'disconnected':
+          routeObserver.stop();
           console.log('[ConnectionCore] 🔌 WebRTC连接已断开');
           if (!isUserDisconnecting.current) {
             stateManager.updateState({ isPeerConnected: false });
           }
           break;
         case 'closed':
+          routeObserver.stop();
           console.log('[ConnectionCore] 🚫 WebRTC连接已关闭');
           if (!isUserDisconnecting.current) {
             stateManager.updateState({ isPeerConnected: false });
@@ -1122,6 +1205,7 @@ export function useWebRTCConnectionCore(
     clearPendingRelayFallback,
     reportConnectionAudit,
     requestRelayFallback,
+    routeObserver,
     sessionIceConfigs,
     setConnectionPhase,
     signalingAttempts,
@@ -1561,6 +1645,7 @@ export function useWebRTCConnectionCore(
 
             case 'disconnection':
               console.log('[ConnectionCore] 🔌 对方主动断开连接');
+              routeObserver.stop();
               // 标记为主动断开，避免后续WS关闭和PC状态变化显示异常错误
               isUserDisconnecting.current = true;
 
@@ -1691,6 +1776,7 @@ export function useWebRTCConnectionCore(
     flushPendingRemoteCandidates,
     queueRemoteIceCandidate,
     requestRelayFallback,
+    routeObserver,
     sessionIceConfigs,
     setConnectionPhase,
     shutdownRelaySocket,
