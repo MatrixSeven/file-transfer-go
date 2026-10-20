@@ -290,6 +290,41 @@ test('restarting the same binding object still drops the prior start result', as
   assert.equal(published.length, 1);
 });
 
+test('a restart queued between flight completion and teardown starts the new binding sample', async () => {
+  const timers = new FakeTimers();
+  const first = deferred<RTCStatsReport>();
+  const oldPublished: RouteSnapshot[] = [];
+  const newPublished: RouteSnapshot[] = [];
+  let calls = 0;
+  const old = fakePeer(() => {
+    calls += 1;
+    return first.promise;
+  });
+  const replacement = fakePeer(async () => {
+    calls += 1;
+    return stats();
+  });
+  const observer = createRouteObserver({
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+
+  observer.start(binding({ peer: old.peer, epoch: 30, published: oldPublished }));
+  first.resolve(stats());
+  queueMicrotask(() => {
+    observer.start(binding({ peer: replacement.peer, epoch: 31, published: newPublished }));
+  });
+  await settleAsync();
+
+  assert.equal(calls, 2);
+  assert.equal(oldPublished.length, 1);
+  assert.equal(newPublished.length, 1);
+  assert.equal(newPublished[0].transportEpoch, 31);
+  assert.deepEqual(timers.pendingDelays, [10_000]);
+  observer.stop();
+  assert.deepEqual(timers.pendingDelays, []);
+});
+
 test('a current getStats rejection publishes unknown and sampleNow never rejects', async () => {
   const published: RouteSnapshot[] = [];
   let calls = 0;
