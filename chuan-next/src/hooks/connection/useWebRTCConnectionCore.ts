@@ -40,8 +40,10 @@ import {
 import { parseBoundedControlMessage } from '../../lib/transfer/controlMessage';
 import { createRouteObserver, type RouteObserver } from './routeObserver';
 import {
+  RoutePublicationAuthority,
   createRouteShadowLogEntry,
   connectionRouteTransition,
+  hasAuthoritativeRelayRoute,
   type ConnectionRouteEvent,
   type ConnectionRouteResetCause,
 } from './connectionRouteState';
@@ -81,6 +83,8 @@ type ActiveSignalingAttempt = SignalingAttempt<
   RTCPeerConnection,
   RTCIceCandidateInit
 >;
+
+type AuthorizedConnectionRouteEvent = Exclude<ConnectionRouteEvent, { type: 'reset' }>;
 
 /**
  * WebRTC 核心连接管理器
@@ -160,6 +164,11 @@ export function useWebRTCConnectionCore(
     routeObserverRef.current = createRouteObserver();
   }
   const routeObserver = routeObserverRef.current;
+  const routePublicationAuthorityRef = useRef<RoutePublicationAuthority<ActiveSignalingAttempt> | null>(null);
+  if (!routePublicationAuthorityRef.current) {
+    routePublicationAuthorityRef.current = new RoutePublicationAuthority();
+  }
+  const routePublicationAuthority = routePublicationAuthorityRef.current;
   const lastRouteShadowLogKeyRef = useRef<string | null>(null);
 
   // 当前连接的房间信息
@@ -202,7 +211,17 @@ export function useWebRTCConnectionCore(
     && relayWs.readyState === WebSocket.OPEN
   ), []);
 
-  const publishConnectionRoute = useCallback((event: ConnectionRouteEvent) => {
+  const isRelayRouteAuthoritative = useCallback(() => {
+    const relayWs = relayWsRef.current;
+    return hasAuthoritativeRelayRoute({
+      transportMode: stateManager.getState().transportMode,
+      relayIsCurrent: relayWs !== null && isCurrentSocketEvent(relayWsRef.current, relayWs),
+      relayIsAuthenticated: relayWs !== null && authenticatedRelayWsRef.current === relayWs,
+      relayIsOpen: relayWs !== null && relayWs.readyState === WebSocket.OPEN,
+    });
+  }, [stateManager]);
+
+  const applyConnectionRouteEvent = useCallback((event: ConnectionRouteEvent) => {
     const currentState = stateManager.getState();
     const nextState = connectionRouteTransition(currentState, event);
     if (nextState === currentState) return;
@@ -221,13 +240,29 @@ export function useWebRTCConnectionCore(
     console.info('[RouteShadow]', logEntry.details);
   }, [stateManager]);
 
+  const publishAuthorizedConnectionRoute = useCallback((
+    attempt: ActiveSignalingAttempt | null,
+    event: AuthorizedConnectionRouteEvent,
+  ) => {
+    applyConnectionRouteEvent({
+      ...event,
+      admitted: event.admitted && routePublicationAuthority.admits(attempt),
+    } as AuthorizedConnectionRouteEvent);
+  }, [applyConnectionRouteEvent, routePublicationAuthority]);
+
+  const revokeRoutePublication = useCallback((attempt?: ActiveSignalingAttempt) => {
+    const revoked = routePublicationAuthority.revoke(attempt);
+    if (revoked) routeObserver.stop();
+    return revoked;
+  }, [routeObserver, routePublicationAuthority]);
+
   const resetConnectionRoute = useCallback((cause: ConnectionRouteResetCause) => {
-    publishConnectionRoute({
+    applyConnectionRouteEvent({
       type: 'reset',
       cause,
       transportEpoch: dataChannelManager.transportEpoch,
     });
-  }, [dataChannelManager, publishConnectionRoute]);
+  }, [applyConnectionRouteEvent, dataChannelManager]);
 
   const routeState = stateManager.getState();
   const routeScope = signalingAttempts.capturePeerScope();
@@ -239,6 +274,7 @@ export function useWebRTCConnectionCore(
     routeScope
     && routePeer
     && routeSocket
+    && routePublicationAuthority.admits(routeAttempt)
     && routePeer === pcRef.current
     && routeSocket === wsRef.current
     && routePeer.connectionState === 'connected'
@@ -267,6 +303,7 @@ export function useWebRTCConnectionCore(
           capturedSocket,
           capturedPeer,
         )
+        && routePublicationAuthority.admits(capturedAttempt)
         && wsRef.current === capturedSocket
         && pcRef.current === capturedPeer
         && dataChannelManager.transportEpoch === capturedEpoch
@@ -290,7 +327,7 @@ export function useWebRTCConnectionCore(
         && currentState.isPeerConnected
         && currentState.transportMode === 'p2p'
         && dataChannelManager.getChannelState() === 'open';
-        publishConnectionRoute({
+        publishAuthorizedConnectionRoute(capturedAttempt, {
           type: 'route-snapshot',
           admitted,
           snapshot,
@@ -311,7 +348,8 @@ export function useWebRTCConnectionCore(
     signalingAttempts,
     stateManager,
     isRelayCandidateReady,
-    publishConnectionRoute,
+    publishAuthorizedConnectionRoute,
+    routePublicationAuthority,
   ]);
 
   const setConnectionPhase = useCallback((phase: ConnectionPhase) => {
@@ -463,6 +501,7 @@ export function useWebRTCConnectionCore(
     cause: RelayShutdownCause = 'preserve',
   ): RelayShutdownResult => {
     const activeRelay = relayWsRef.current;
+    const activeRouteAttempt = signalingAttempts.capture();
     const stateBeforeShutdown = stateManager.getState();
     const shutdown = shutdownCurrentTransport(
       relayWsRef,
@@ -488,7 +527,7 @@ export function useWebRTCConnectionCore(
     }
 
     if (wasAuthenticated && stateBeforeShutdown.transportMode !== 'relay') {
-      publishConnectionRoute({
+      publishAuthorizedConnectionRoute(activeRouteAttempt, {
         type: 'network-hint',
         source: 'relay',
         admitted: true,
@@ -500,17 +539,26 @@ export function useWebRTCConnectionCore(
     const publicationPatch = relayShutdownPublicationPatch(stateBeforeShutdown, cause);
     if (publicationPatch) {
       stateManager.updateState(publicationPatch);
+      if (activeRouteAttempt) revokeRoutePublication(activeRouteAttempt);
       resetConnectionRoute('teardown');
     }
     return {
       shutdown: true,
       wasPublished: stateBeforeShutdown.transportMode === 'relay',
     };
-  }, [dataChannelManager, publishConnectionRoute, resetConnectionRoute, stateManager]);
+  }, [
+    dataChannelManager,
+    publishAuthorizedConnectionRoute,
+    resetConnectionRoute,
+    revokeRoutePublication,
+    signalingAttempts,
+    stateManager,
+  ]);
 
   // 清理连接
   const cleanup = useCallback((shouldNotifyDisconnect: boolean = false) => {
     console.log('[ConnectionCore] 清理连接, 是否发送断开通知:', shouldNotifyDisconnect);
+    revokeRoutePublication();
     routeObserver.stop();
     signalingAttempts.invalidate();
     sessionIceConfigs.clear();
@@ -606,7 +654,7 @@ export function useWebRTCConnectionCore(
       transferActive: false,
     });
     // cleanup 已使尝试失效并解除旧 socket/peer 事件；标志由调用方同步收尾。
-  }, [dataChannelManager, peerConnectionCreations, resetConnectionRoute, routeObserver, sessionIceConfigs, shutdownRelaySocket, signalingAttempts, stateManager, trackManager]);
+  }, [dataChannelManager, peerConnectionCreations, resetConnectionRoute, revokeRoutePublication, routeObserver, sessionIceConfigs, shutdownRelaySocket, signalingAttempts, stateManager, trackManager]);
 
   // ===== 连接到中继服务器（实际的 WS 连接逻辑） =====
   const connectToRelay = useCallback(() => {
@@ -615,6 +663,7 @@ export function useWebRTCConnectionCore(
       console.warn('[ConnectionCore] 没有房间信息，无法连接中继');
       return;
     }
+    const relayRouteAttempt = signalingAttempts.capture();
 
     if (isRelayFallbackInProgress.current) {
       console.log('[ConnectionCore] ⏭️ 中继连接已在进行中，跳过');
@@ -722,7 +771,7 @@ export function useWebRTCConnectionCore(
             // 中继服务的控制消息
             if (msg.type === 'relay-ready') {
               authenticatedRelayWsRef.current = relayWs;
-              publishConnectionRoute({
+              publishAuthorizedConnectionRoute(relayRouteAttempt, {
                 type: 'network-hint',
                 source: 'relay',
                 admitted: isRelayCandidateReady(relayWs),
@@ -757,7 +806,7 @@ export function useWebRTCConnectionCore(
                 }
                 isRelayFallbackInProgress.current = false;
                 setConnectionPhase('relay-ready');
-                publishConnectionRoute({
+                publishAuthorizedConnectionRoute(relayRouteAttempt, {
                   type: 'relay-authority',
                   admitted: isRelayCandidateReady(relayWs),
                   value: msg.network_hint,
@@ -783,7 +832,7 @@ export function useWebRTCConnectionCore(
             
             if (msg.type === 'relay-peer-joined') {
               if (!isRelayCandidateReady(relayWs)) return;
-              publishConnectionRoute({
+              publishAuthorizedConnectionRoute(relayRouteAttempt, {
                 type: 'network-hint',
                 source: 'relay',
                 admitted: true,
@@ -816,7 +865,7 @@ export function useWebRTCConnectionCore(
               }
               isRelayFallbackInProgress.current = false;
               setConnectionPhase('relay-ready');
-              publishConnectionRoute({
+              publishAuthorizedConnectionRoute(relayRouteAttempt, {
                 type: 'relay-authority',
                 admitted: isRelayCandidateReady(relayWs),
                 value: msg.network_hint,
@@ -920,12 +969,13 @@ export function useWebRTCConnectionCore(
     clearPendingRelayFallback,
     dataChannelManager,
     isRelayCandidateReady,
-    publishConnectionRoute,
+    publishAuthorizedConnectionRoute,
     reportConnectionAudit,
     resetConnectionRoute,
     routeObserver,
     setConnectionPhase,
     shutdownRelaySocket,
+    signalingAttempts,
     stateManager,
   ]);
 
@@ -1193,6 +1243,9 @@ export function useWebRTCConnectionCore(
       // relay 已接管时，忽略旧 P2P 连接状态（除 connected 仅做日志），防止 isPeerConnected 被回写为 false
       if (isRelayActive()) {
         routeObserver.stop();
+        if (pc.connectionState !== 'connected' && !isRelayRouteAuthoritative()) {
+          resetConnectionRoute('disconnect');
+        }
         if (pc.connectionState === 'connected') {
           console.log('[ConnectionCore] ⓘ️ relay 模式下检测到 P2P connected，保持 relay 模式不切换');
         } else {
@@ -1316,6 +1369,7 @@ export function useWebRTCConnectionCore(
     dataChannelManager,
     stateManager,
     isRelayActive,
+    isRelayRouteAuthoritative,
     peerConnectionCreations,
     clearPendingRelayFallback,
     reportConnectionAudit,
@@ -1350,6 +1404,7 @@ export function useWebRTCConnectionCore(
     // 清理之前的连接
     cleanup();
     const attempt = signalingAttempts.begin();
+    routePublicationAuthority.enable(attempt);
     resetConnectionRoute(isRoomReplacement ? 'room-replacement' : 'new-attempt');
     currentRoom.current = { code: roomCode, role };
     stateManager.setCurrentRoom({ code: roomCode, role });
@@ -1434,6 +1489,7 @@ export function useWebRTCConnectionCore(
               ) {
                 relayTokenRef.current = null;
                 sessionIceConfigs.clear(attempt);
+                revokeRoutePublication(attempt);
                 resetConnectionRoute('protocol-error');
                 stateManager.updateState({
                   error: '会话凭据无效，请刷新页面后重试',
@@ -1445,7 +1501,7 @@ export function useWebRTCConnectionCore(
               }
               protocolVersionRef.current = payload.protocolVersion;
               relayTokenRef.current = payload.relayToken;
-              publishConnectionRoute({
+              publishAuthorizedConnectionRoute(attempt, {
                 type: 'network-hint',
                 source: 'session',
                 admitted: isCurrentAttempt(),
@@ -1463,7 +1519,7 @@ export function useWebRTCConnectionCore(
             }
 
             case 'network-hint':
-              publishConnectionRoute({
+              publishAuthorizedConnectionRoute(attempt, {
                 type: 'network-hint',
                 source: 'peer',
                 admitted: isCurrentAttempt(),
@@ -1709,6 +1765,7 @@ export function useWebRTCConnectionCore(
               if (signalingLifecycleRef.current.protocolMismatch) {
                 relayTokenRef.current = null;
                 sessionIceConfigs.clear(attempt);
+                revokeRoutePublication(attempt);
                 resetConnectionRoute('protocol-error');
               }
               stateManager.updateState({
@@ -1721,6 +1778,7 @@ export function useWebRTCConnectionCore(
             case 'protocol-version-mismatch':
               relayTokenRef.current = null;
               sessionIceConfigs.clear(attempt);
+              revokeRoutePublication(attempt);
               resetConnectionRoute('protocol-error');
               signalingLifecycleRef.current = transitionSignalingLifecycle(
                 signalingLifecycleRef.current,
@@ -1863,6 +1921,7 @@ export function useWebRTCConnectionCore(
       ws.onclose = (event) => {
         if (!isCurrentAttempt()) return;
         sessionIceConfigs.clear(attempt);
+        revokeRoutePublication(attempt);
         signalingAttempts.invalidate(attempt);
         wsRef.current = null;
         trackManager.setWebSocket(null);
@@ -1916,11 +1975,13 @@ export function useWebRTCConnectionCore(
     connectToRelay,
     flushPendingRemoteCandidates,
     isRelayCandidateReady,
-    publishConnectionRoute,
+    publishAuthorizedConnectionRoute,
     queueRemoteIceCandidate,
     requestRelayFallback,
     resetConnectionRoute,
+    revokeRoutePublication,
     routeObserver,
+    routePublicationAuthority,
     sessionIceConfigs,
     setConnectionPhase,
     shutdownRelaySocket,
