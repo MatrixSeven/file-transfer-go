@@ -63,6 +63,8 @@ export interface WebRTCDataChannelManager {
   getMaxMessageSize: () => number | null;
   /** 获取当前发送缓冲区大小 */
   getBufferedAmount: () => number;
+  /** 读取业务层当前传输活动状态 */
+  isTransferActive: () => boolean;
   /** 等待缓冲区排空到指定阈值以下 */
   waitForBufferDrain: (threshold?: number, expectedEpoch?: number) => Promise<void>;
 
@@ -611,6 +613,10 @@ export function useWebRTCDataChannelManager(
     return 0;
   }, []);
 
+  const isTransferActive = useCallback((): boolean => {
+    return stateManager.getState().transferActive;
+  }, [stateManager]);
+
   const getMaxMessageSize = useCallback((): number | null => {
     if (relayLockedRef.current) {
       return relayWsRef.current?.readyState === WebSocket.OPEN
@@ -682,6 +688,7 @@ export function useWebRTCDataChannelManager(
     getChannelState,
     getMaxMessageSize,
     getBufferedAmount,
+    isTransferActive,
     waitForBufferDrain,
     setFallbackCallback,
     setTransferActivity,
@@ -694,6 +701,7 @@ export function useWebRTCDataChannelManager(
     getChannelState,
     getMaxMessageSize,
     handleRelayMessage,
+    isTransferActive,
     registerDataHandler,
     registerMessageHandler,
     sendData,
