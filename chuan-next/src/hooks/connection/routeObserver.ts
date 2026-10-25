@@ -106,6 +106,22 @@ export function createRouteObserver(deps: {
     }
   };
 
+  const launchSampleFlight = (): Promise<void> => {
+    let ownedFlight: Promise<void>;
+    ownedFlight = runSampleFlight().finally(() => {
+      if (sampleFlight !== ownedFlight) return;
+      sampleFlight = null;
+
+      const activeBinding = currentBinding;
+      if (sampleQueued && activeBinding && isExactCurrent(activeBinding)) {
+        return launchSampleFlight();
+      }
+      sampleQueued = false;
+    });
+    sampleFlight = ownedFlight;
+    return ownedFlight;
+  };
+
   function requestSample(): Promise<void> {
     const activeBinding = currentBinding;
     if (!activeBinding || !isExactCurrent(activeBinding)) return Promise.resolve();
@@ -113,9 +129,7 @@ export function createRouteObserver(deps: {
     clearScheduledSample();
     sampleQueued = true;
     if (sampleFlight === null) {
-      sampleFlight = runSampleFlight().finally(() => {
-        sampleFlight = null;
-      });
+      return launchSampleFlight();
     }
     return sampleFlight;
   }
