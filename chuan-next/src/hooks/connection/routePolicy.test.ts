@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { recommendRoute, type RouteCandidate } from './routePolicy.ts';
+import {
+  createRouteShadowLogEntry,
+  recommendPublishedRoute,
+} from './connectionRouteState.ts';
+import type { RouteSnapshot } from './networkRoute.ts';
 
 function candidate(
   kind: RouteCandidate['kind'],
@@ -121,4 +126,58 @@ test('does not let degraded or unknown alternatives displace a healthy active ro
     reason: 'keep-best-healthy',
     wouldSwitch: false,
   });
+});
+
+test('an authenticated LAN hint is not a ready relay candidate without its open socket', () => {
+  const snapshot: RouteSnapshot = {
+    kind: 'p2p-direct',
+    confidence: 'confirmed',
+    transportEpoch: 9,
+    observedAt: 1_000,
+  };
+  const hint = {
+    sameEgress: true,
+    relayScope: 'lan',
+    confidence: 'confirmed',
+  } as const;
+
+  assert.deepEqual(recommendPublishedRoute(snapshot, hint, false), {
+    active: 'p2p-direct',
+    recommended: 'p2p-direct',
+    reason: 'keep-best-healthy',
+    wouldSwitch: false,
+  });
+  assert.deepEqual(recommendPublishedRoute(snapshot, hint, true), {
+    active: 'p2p-direct',
+    recommended: 'relay-lan',
+    reason: 'prefer-local-relay',
+    wouldSwitch: true,
+  });
+});
+
+test('shadow logs contain only decision fields and suppress a duplicate identity', () => {
+  const snapshot: RouteSnapshot = {
+    kind: 'p2p-turn',
+    confidence: 'confirmed',
+    transportEpoch: 4,
+    currentRttMs: 19,
+    observedAt: 2_000,
+  };
+  const recommendation = recommendRoute(candidate('p2p-turn'), [candidate('relay-lan')]);
+
+  const first = createRouteShadowLogEntry(null, snapshot, recommendation);
+  assert.deepEqual(first, {
+    key: '4|p2p-turn|relay-lan|prefer-local-relay',
+    details: {
+      transportEpoch: 4,
+      active: 'p2p-turn',
+      recommended: 'relay-lan',
+      reason: 'prefer-local-relay',
+      wouldSwitch: true,
+    },
+  });
+  assert.equal(
+    createRouteShadowLogEntry(first!.key, snapshot, recommendation),
+    null,
+  );
 });

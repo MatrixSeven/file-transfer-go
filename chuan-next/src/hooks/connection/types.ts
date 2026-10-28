@@ -1,5 +1,6 @@
 import type { TransportMode } from '../ui/webRTCStore';
-import type { ServerNetworkHint } from './networkRoute';
+import type { RouteSnapshot, ServerNetworkHint } from './networkRoute';
+import type { RouteRecommendation } from './routePolicy';
 
 export const WEBRTC_PROTOCOL_VERSION = 2 as const;
 
@@ -55,6 +56,9 @@ export interface WebRTCConnection {
   readonly transportMode: TransportMode;
   readonly transferActive: boolean;
   readonly currentRoom: { code: string; role: 'sender' | 'receiver' } | null;
+  readonly routeSnapshot: RouteSnapshot;
+  readonly serverNetworkHint: ServerNetworkHint;
+  readonly routeRecommendation: RouteRecommendation | null;
 
   // ── 连接管理 ──
   connect(roomCode: string, role: 'sender' | 'receiver'): Promise<void>;

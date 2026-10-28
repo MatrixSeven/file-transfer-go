@@ -8,6 +8,7 @@ import {
   relayRouteSnapshot,
   unknownRouteSnapshot,
 } from './networkRoute.ts';
+import { INITIAL_CONNECTION_ROUTE_STATE } from './connectionRouteState.ts';
 
 function selectedPairReports(options: {
   local: string;
@@ -115,6 +116,32 @@ test('unknown server hint is frozen and invalid input returns its exact value', 
   assert.equal(Object.isFrozen(UNKNOWN_SERVER_NETWORK_HINT), true);
   assert.equal(parseServerNetworkHint(null), UNKNOWN_SERVER_NETWORK_HINT);
   assert.equal(parseServerNetworkHint([]), UNKNOWN_SERVER_NETWORK_HINT);
+});
+
+test('initial published route values are frozen, deterministic, and address-free', () => {
+  assert.equal(Object.isFrozen(INITIAL_CONNECTION_ROUTE_STATE), true);
+  assert.equal(Object.isFrozen(INITIAL_CONNECTION_ROUTE_STATE.routeSnapshot), true);
+  assert.equal(Object.isFrozen(INITIAL_CONNECTION_ROUTE_STATE.serverNetworkHint), true);
+  assert.deepEqual(INITIAL_CONNECTION_ROUTE_STATE, {
+    routeSnapshot: {
+      kind: 'unknown',
+      confidence: 'unknown',
+      transportEpoch: 0,
+      observedAt: 0,
+    },
+    serverNetworkHint: {
+      sameEgress: false,
+      relayScope: 'unknown',
+      confidence: 'unknown',
+    },
+    routeRecommendation: null,
+  });
+  assert.deepEqual(Object.keys(INITIAL_CONNECTION_ROUTE_STATE.routeSnapshot).sort(), [
+    'confidence',
+    'kind',
+    'observedAt',
+    'transportEpoch',
+  ]);
 });
 
 test('host candidates using UDP classify as likely LAN P2P', () => {
