@@ -29,6 +29,33 @@ export interface RouteShadowLogEntry {
   };
 }
 
+export interface RelayRouteAuthorityEvidence {
+  readonly transportMode: 'p2p' | 'relay';
+  readonly relayIsCurrent: boolean;
+  readonly relayIsAuthenticated: boolean;
+  readonly relayIsOpen: boolean;
+}
+
+export class RoutePublicationAuthority<Attempt extends object> {
+  private current: Attempt | null = null;
+
+  enable(attempt: Attempt): void {
+    this.current = attempt;
+  }
+
+  admits(attempt: Attempt | null): boolean {
+    return attempt !== null && this.current === attempt;
+  }
+
+  revoke(attempt?: Attempt): boolean {
+    if (this.current === null || (attempt !== undefined && this.current !== attempt)) {
+      return false;
+    }
+    this.current = null;
+    return true;
+  }
+}
+
 export type ConnectionRouteResetCause =
   | 'new-attempt'
   | 'disconnect'
@@ -121,6 +148,18 @@ export function recommendPublishedRoute(
   const active = routeCandidate(snapshot.kind, true);
   const relay = relayRouteSnapshot(hint, snapshot.transportEpoch, snapshot.observedAt);
   return recommendRoute(active, [routeCandidate(relay.kind, relayReady)]);
+}
+
+export function hasAuthoritativeRelayRoute({
+  transportMode,
+  relayIsCurrent,
+  relayIsAuthenticated,
+  relayIsOpen,
+}: RelayRouteAuthorityEvidence): boolean {
+  return transportMode === 'relay'
+    && relayIsCurrent
+    && relayIsAuthenticated
+    && relayIsOpen;
 }
 
 export function createRouteShadowLogEntry(

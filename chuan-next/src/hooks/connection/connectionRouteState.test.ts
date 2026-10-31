@@ -3,7 +3,9 @@ import test from 'node:test';
 
 import {
   INITIAL_CONNECTION_ROUTE_STATE,
+  RoutePublicationAuthority,
   connectionRouteTransition,
+  hasAuthoritativeRelayRoute,
 } from './connectionRouteState.ts';
 import { UNKNOWN_SERVER_NETWORK_HINT, type RouteSnapshot } from './networkRoute.ts';
 
@@ -202,4 +204,61 @@ test('ignores relay authority from a stale socket', () => {
   });
 
   assert.equal(next, state);
+});
+
+test('protocol revocation durably rejects later observer and current-socket hint publications', () => {
+  const authority = new RoutePublicationAuthority<object>();
+  const attempt = {};
+  authority.enable(attempt);
+  const published = publishedState();
+
+  assert.equal(authority.revoke(attempt), true);
+  const reset = connectionRouteTransition(published, {
+    type: 'reset',
+    cause: 'protocol-error',
+    transportEpoch: 8,
+  });
+  const afterObserver = connectionRouteTransition(reset, {
+    type: 'route-snapshot',
+    admitted: authority.admits(attempt),
+    snapshot: { ...DIRECT_ROUTE, transportEpoch: 8, observedAt: 4_000 },
+    relayReady: false,
+  });
+  const afterHint = connectionRouteTransition(afterObserver, {
+    type: 'network-hint',
+    source: 'peer',
+    admitted: authority.admits(attempt),
+    value: LAN_HINT,
+    relayReady: false,
+  });
+
+  assert.equal(afterObserver, reset);
+  assert.equal(afterHint, reset);
+  assert.equal(authority.admits(attempt), false);
+
+  const replacementAttempt = {};
+  authority.enable(replacementAttempt);
+  assert.equal(authority.admits(attempt), false);
+  assert.equal(authority.admits(replacementAttempt), true);
+});
+
+test('an open relay candidate preserves a lost P2P route only after relay authority publication', () => {
+  assert.equal(hasAuthoritativeRelayRoute({
+    transportMode: 'p2p',
+    relayIsCurrent: true,
+    relayIsAuthenticated: true,
+    relayIsOpen: true,
+  }), false);
+  assert.equal(hasAuthoritativeRelayRoute({
+    transportMode: 'relay',
+    relayIsCurrent: true,
+    relayIsAuthenticated: true,
+    relayIsOpen: true,
+  }), true);
+  assert.equal(hasAuthoritativeRelayRoute({
+    transportMode: 'relay',
+    relayIsCurrent: false,
+    relayIsAuthenticated: true,
+    relayIsOpen: true,
+  }), false);
 });
