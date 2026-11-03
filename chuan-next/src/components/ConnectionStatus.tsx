@@ -1,6 +1,9 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
 import { useWebRTCStore } from '@/hooks/index';
+import { presentRoute } from '@/hooks/connection/routePresentation';
+import type { RouteSnapshot } from '@/hooks/connection/networkRoute';
+import type { TransportMode } from '@/hooks/ui/webRTCStore';
 
 interface ConnectionStatusProps {
   currentRoom?: { code: string; role: 'sender' | 'receiver' } | null;
@@ -15,7 +18,8 @@ const getConnectionStatus = (
     isPeerConnected?: boolean;
     isConnecting?: boolean;
     error?: string | null;
-    transportMode?: string;
+    transportMode: TransportMode;
+    routeSnapshot: RouteSnapshot;
   },
   currentRoom: { code: string; role: 'sender' | 'receiver' } | null
 ) => {
@@ -66,17 +70,11 @@ const getConnectionStatus = (
   }
 
   if (isWebSocketConnected && isPeerConnected) {
-    if (transportMode === 'relay') {
-      return {
-        type: 'connected-relay' as const,
-        message: '服务器中继连接',
-        detail: 'P2P不可用，已自动切换到服务器中继传输',
-      };
-    }
+    const route = presentRoute(connection.routeSnapshot, transportMode);
     return {
-      type: 'connected' as const,
-      message: 'P2P连接成功',
-      detail: '可以开始传输',
+      type: route.statusType,
+      message: route.label,
+      detail: route.detail,
     };
   }
 
@@ -93,6 +91,8 @@ const getStatusColor = (type: string) => {
       return 'text-green-600';
     case 'connected-relay':
       return 'text-blue-600';
+    case 'connected-unknown':
+      return 'text-slate-600';
     case 'connecting':
     case 'room-ready':
       return 'text-yellow-600';
@@ -113,6 +113,8 @@ const StatusIcon = ({ type, className = 'w-3 h-3' }: { type: string; className?:
       return <div className={cn(iconClass, 'bg-green-500 rounded-full')} />;
     case 'connected-relay':
       return <div className={cn(iconClass, 'bg-blue-500 rounded-full')} />;
+    case 'connected-unknown':
+      return <div className={cn(iconClass, 'bg-slate-400 rounded-full')} />;
     case 'connecting':
     case 'room-ready':
       return <div className={cn(iconClass, 'bg-yellow-500 rounded-full animate-pulse')} />;
@@ -130,8 +132,9 @@ const getConnectionStatusText = (connection: {
   isPeerConnected?: boolean;
   isConnecting?: boolean;
   error?: string | null;
-  transportMode?: string;
-}) => {
+  transportMode: TransportMode;
+  routeSnapshot: RouteSnapshot;
+}, currentRoom: { code: string; role: 'sender' | 'receiver' } | null) => {
   const isWebSocketConnected = connection?.isWebSocketConnected || false;
   const isPeerConnected = connection?.isPeerConnected || false;
   const isConnecting = connection?.isConnecting || false;
@@ -154,11 +157,8 @@ const getConnectionStatusText = (connection: {
     return `${wsStatus} ${rtcStatus} - 连接中`;
   }
 
-  if (isPeerConnected) {
-    if (transportMode === 'relay') {
-      return `${wsStatus} ${rtcStatus} - 服务器中继`;
-    }
-    return `${wsStatus} ${rtcStatus} - P2P连接成功`;
+  if (currentRoom && isWebSocketConnected && isPeerConnected) {
+    return `${wsStatus} ${rtcStatus} - ${presentRoute(connection.routeSnapshot, transportMode).label}`;
   }
 
   return `${wsStatus} ${rtcStatus}`;
@@ -174,14 +174,18 @@ export function ConnectionStatus(props: ConnectionStatusProps) {
     isConnecting: webrtcState.isConnecting,
     error: webrtcState.error,
     transportMode: webrtcState.transportMode,
+    routeSnapshot: webrtcState.routeSnapshot,
   };
 
   if (inline) {
-    return <span className={cn('text-sm text-slate-600', className)}>{getConnectionStatusText(connection)}</span>;
+    return <span className={cn('text-sm text-slate-600', className)}>{getConnectionStatusText(connection, currentRoom ?? null)}</span>;
   }
 
   const status = getConnectionStatus(connection, currentRoom ?? null);
-  const isRelay = webrtcState.transportMode === 'relay';
+  const route = connection.isWebSocketConnected && connection.isPeerConnected && currentRoom
+    ? presentRoute(connection.routeSnapshot, connection.transportMode)
+    : null;
+  const isRelay = route?.statusType === 'connected-relay' || (!route && webrtcState.transportMode === 'relay');
 
   if (compact) {
     return (
@@ -198,10 +202,10 @@ export function ConnectionStatus(props: ConnectionStatusProps) {
           <span className="text-slate-300 font-medium">|</span>
           <div className="flex items-center gap-1.5">
             <StatusIcon
-              type={connection.isPeerConnected ? (isRelay ? 'connected-relay' : 'connected') : 'disconnected'}
+              type={connection.isPeerConnected && route ? route.statusType : 'disconnected'}
               className="w-2.5 h-2.5"
             />
-            <span className="text-sm text-slate-600 font-medium">{isRelay ? '中继' : 'RTC'}</span>
+            <span className="text-sm text-slate-600 font-medium">{route?.compactLabel ?? (isRelay ? '中继' : 'RTC')}</span>
           </div>
         </div>
       </div>
@@ -235,19 +239,23 @@ export function ConnectionStatus(props: ConnectionStatusProps) {
           <span className="text-slate-300">|</span>
 
           <div className="flex items-center gap-1 sm:gap-2">
-            <span className="text-slate-500 font-medium text-[11px] sm:text-xs">{isRelay ? '中继' : 'RTC'}</span>
+            <span className="text-slate-500 font-medium text-[11px] sm:text-xs">{route?.compactLabel ?? (isRelay ? '中继' : 'RTC')}</span>
             <StatusIcon
-              type={connection.isPeerConnected ? (isRelay ? 'connected-relay' : 'connected') : 'disconnected'}
+              type={connection.isPeerConnected && route ? route.statusType : 'disconnected'}
               className="w-2 h-2 sm:w-2.5 sm:h-2.5"
             />
             <span className={cn(
               'hidden sm:inline',
               connection.isPeerConnected
-                ? (isRelay ? 'text-blue-600' : 'text-green-600')
+                ? (route?.statusType === 'connected-relay'
+                  ? 'text-blue-600'
+                  : route?.statusType === 'connected'
+                    ? 'text-green-600'
+                    : 'text-slate-600')
                 : 'text-slate-500'
             )}>
               {connection.isPeerConnected
-                ? (isRelay ? '中继已连接' : '已连接')
+                ? (route?.label ?? (isRelay ? '中继已连接' : '已连接'))
                 : '未连接'}
             </span>
           </div>
