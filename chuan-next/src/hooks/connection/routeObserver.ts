@@ -107,8 +107,7 @@ export function createRouteObserver(deps: {
   };
 
   const launchSampleFlight = (): Promise<void> => {
-    let ownedFlight: Promise<void>;
-    ownedFlight = runSampleFlight().finally(() => {
+    const ownedFlight = runSampleFlight().finally(() => {
       if (sampleFlight !== ownedFlight) return;
       sampleFlight = null;
 
