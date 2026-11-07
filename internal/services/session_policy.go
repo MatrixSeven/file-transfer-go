@@ -218,20 +218,18 @@ func (ws *WebRTCService) completeClientRegistration(code string, client *WebRTCC
 	ws.roomsMux.Unlock()
 
 	published := ws.withCurrentReadyPair(code, client, func(peer *WebRTCClient, networkHint serverNetworkHint) {
-		peerJoinedMsg := &WebRTCMessage{
-			Type: "peer-joined",
-			From: client.ID,
-			Payload: map[string]interface{}{
+		peerJoinedMsg := serverControlMessage("peer-joined", map[string]interface{}{
+			"from": client.ID,
+			"payload": map[string]interface{}{
 				"role": client.Role,
 			},
-		}
+		})
 		if err := peer.writeJSON(peerJoinedMsg); err != nil {
 			log.Printf("通知WebRTC对方加入失败: room=%s, role=%s, err=%v", code, peer.Role, err)
 		}
-		networkHintMessage := map[string]interface{}{
-			"type":    "network-hint",
+		networkHintMessage := serverControlMessage("network-hint", map[string]interface{}{
 			"payload": networkHint,
-		}
+		})
 		if err := peer.writeJSON(networkHintMessage); err != nil {
 			log.Printf("发送WebRTC网络提示失败: room=%s, role=%s, err=%v", code, peer.Role, err)
 		}

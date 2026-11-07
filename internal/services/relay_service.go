@@ -276,10 +276,9 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if peer != nil {
-			if err := peer.writeJSON(map[string]interface{}{
-				"type":      "relay-peer-left",
+			if err := peer.writeJSON(serverControlMessage("relay-peer-left", map[string]interface{}{
 				"peer_role": role,
-			}); err != nil {
+			})); err != nil {
 				log.Printf("[Relay] 通知对方离开失败: Room=%s, Role=%s, err=%v", code, role, err)
 			}
 		}
@@ -299,24 +298,22 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 		go database.InsertAuditLog(code, clientIP, role, "relay", "", 0, "", "connect")
 	}
 
-	if err := client.writeJSON(map[string]interface{}{
-		"type":              "relay-ready",
+	if err := client.writeJSON(serverControlMessage("relay-ready", map[string]interface{}{
 		"role":              role,
 		"peer_connected":    peerConnected,
 		"max_message_bytes": relayMaxMessageBytes,
 		"network_hint":      client.networkHint,
-	}); err != nil {
+	})); err != nil {
 		log.Printf("[Relay] 通知客户端就绪失败: Room=%s, Role=%s, err=%v", code, role, err)
 		return
 	}
 
 	if peer != nil {
-		if err := peer.writeJSON(map[string]interface{}{
-			"type":              "relay-peer-joined",
+		if err := peer.writeJSON(serverControlMessage("relay-peer-joined", map[string]interface{}{
 			"peer_role":         role,
 			"max_message_bytes": relayMaxMessageBytes,
 			"network_hint":      peer.networkHint,
-		}); err != nil {
+		})); err != nil {
 			log.Printf("[Relay] 通知对方加入失败: Room=%s, Role=%s, err=%v", code, role, err)
 		}
 	}
@@ -336,6 +333,10 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 				log.Printf("[Relay] 读取消息错误: Room=%s, Role=%s, err=%v", code, role, err)
 			}
 			break
+		}
+		if msgType == websocket.TextMessage && isReservedRelayPeerText(data) {
+			log.Printf("[Relay] 丢弃客户端伪造的服务端控制消息: Room=%s, Role=%s", code, role)
+			continue
 		}
 
 		dataLen := int64(len(data))
@@ -408,12 +409,11 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 }
 
 func (rs *RelayService) rejectRelayClient(client *RelayClient, code, message string) {
-	if err := client.writeJSON(map[string]interface{}{
-		"type":    "error",
+	if err := client.writeJSON(serverControlMessage("error", map[string]interface{}{
 		"code":    code,
 		"error":   message,
 		"message": message,
-	}); err != nil {
+	})); err != nil {
 		log.Printf("[Relay] 发送中继错误失败: code=%s, err=%v", code, err)
 	}
 	client.closeWith(websocket.ClosePolicyViolation, message)
