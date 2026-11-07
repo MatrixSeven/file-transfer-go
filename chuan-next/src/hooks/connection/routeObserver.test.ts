@@ -35,6 +35,10 @@ function stats(reports = selectedPairReports()): RTCStatsReport {
   return reports as unknown as RTCStatsReport;
 }
 
+function mapStats(reports = selectedPairReports()): RTCStatsReport {
+  return new Map(reports.map(report => [String(report.id), report])) as unknown as RTCStatsReport;
+}
+
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (reason?: unknown) => void;
@@ -155,6 +159,28 @@ test('start samples the connected route and schedules the idle cadence', async (
     observedAt: 1_234,
   }]);
   assert.deepEqual(timers.pendingDelays, [10_000]);
+});
+
+test('publishes a LAN route from the map-shaped RTCStatsReport returned by browsers', async () => {
+  const published: RouteSnapshot[] = [];
+  const { peer } = fakePeer(async () => mapStats());
+  const observer = createRouteObserver({ now: () => 1_234 });
+
+  observer.start(binding({ peer, published }));
+  await settleAsync();
+  observer.stop();
+
+  assert.equal(published.length, 1);
+  assert.deepEqual(published[0], {
+    kind: 'p2p-lan',
+    confidence: 'likely',
+    transportEpoch: 7,
+    candidateProtocol: 'udp',
+    localCandidateType: 'host',
+    remoteCandidateType: 'host',
+    currentRttMs: 25,
+    observedAt: 1_234,
+  });
 });
 
 test('reads transfer activity after each sample to choose 2s active and 10s idle cadence', async () => {
