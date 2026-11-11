@@ -47,6 +47,12 @@ Only services started by this verification were used, and both were stopped afte
 
 This smoke did not attach browser DevTools, WebRTC peers, TURN infrastructure, or a public relay. It therefore does not establish transfer integrity or runtime route labels.
 
+### Controller follow-up: production/browser attempt
+
+The controller rebuilt the same production frontend with `GO_BACKEND_URL=http://127.0.0.1:18081`, `NEXT_PUBLIC_BACKEND_URL=http://127.0.0.1:18081`, and `NEXT_PUBLIC_WS_URL=ws://127.0.0.1:18081`; `npm run build` exited `0` with the same non-fatal warnings recorded above. Only isolated backend port `18081` and production frontend port `13001` were started. Curl observed frontend `/` and `/official` and backend `/api/security-config` returning `200`. Both processes were stopped, `ss` found neither port listening, and the smoke-created ignored `data/chuan.db` was moved to trash.
+
+The in-app browser workflow was then attempted for `http://127.0.0.1:13001/`. Runtime selection returned `No browser is available`, and troubleshooting discovery (`agent.browsers.list()`) returned `[]`. No visual or two-browser WebRTC smoke ran.
+
 ## Unavailable/manual scenarios
 
 The following required scenarios were not run in this isolated command-line environment and remain manual/integration work with the stated setup:
@@ -58,7 +64,7 @@ The following required scenarios were not run in this isolated command-line envi
 | P2P failure to local relay and public-relay transfer | No controllable failure injection or paired relay clients | Two authenticated peers plus local/public relay deployments and injected P2P failure |
 | Spoofed forwarding headers through a real signaling/relay pair | HTTP-only spoofed-header request cannot produce a pair hint | Trusted/untrusted proxy topology with two signaling clients; the automated server tests cover the classification logic |
 | Reconnect during stats / stale-update runtime behavior | No live browser RTCPeerConnection lifecycle | Two-browser harness able to reconnect/replace peers while observing `getStats()` and route state |
-| Browser visual smoke | Per controller ownership | In-app browser against the isolated frontend/backend |
+| Browser visual smoke | Attempted, but runtime selection for `http://127.0.0.1:13001/` returned `No browser is available`; browser discovery returned `[]` | Connect an in-app browser instance, then use it against the isolated frontend/backend |
 
 No claim is made here for browser smoke, forced TURN, public relay, multi-host, true two-browser transfer, file hash/completion, negotiated-chunk stability, or observed zero automatic switches. The source/test evidence is limited to the automated gates and the focused inspections above.
 
