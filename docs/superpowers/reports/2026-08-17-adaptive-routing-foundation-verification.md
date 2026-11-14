@@ -15,16 +15,22 @@ The commands below were run sequentially. Every command exited `0`.
 | Go vet | `go vet ./...` | `0`; no diagnostics |
 | Frontend test | `cd chuan-next && npm test` | `0`; tests `347`, suites `45`, pass `347`, fail `0`, cancelled `0`, skipped `0`, todo `0` |
 | TypeScript | `cd chuan-next && npx tsc --noEmit` | `0`; no TypeScript diagnostics |
-| Frontend lint | `cd chuan-next && npm run lint` | `0`; no lint errors |
-| Production build | `cd chuan-next && npm run build` | `0`; compile, type/lint stage, static generation (17/17), and build trace collection completed |
+| Frontend lint | `cd chuan-next && npm run lint` | `0`; 81 warnings: 1 lockfile-selection warning and 80 lint diagnostics across 22 files |
+| Production build | `cd chuan-next && npm run build` | `0`; compile, type/lint stage, static generation (17/17), and build trace collection completed; warning accounting is recorded separately below |
 
-Non-fatal, pre-existing tool output was retained as warnings rather than failures: Node emitted `MODULE_TYPELESS_PACKAGE_JSON` during tests; the test suite intentionally exercises and logs `StreamFileWriter` error paths; lint/build reported the existing multiple-lockfile selection plus existing application/component/hook lint warnings; build also emitted Node's `DEP0205` deprecation warning. None produced a failing exit code, and the full frontend suite ended at 347/347 passing.
+The frontend test run emitted Node's `MODULE_TYPELESS_PACKAGE_JSON` warnings and intentional `StreamFileWriter` error-path logs; neither is a test failure, and the suite ended at 347/347 passing.
+
+### Exact lint/build warning accounting
+
+Fresh `cd chuan-next && npm run lint` exited `0` and emitted exactly 81 warnings: one Next.js multiple-lockfile selection warning (it selected `/home/seven/package-lock.json` and named `chuan-next/yarn.lock`), plus 80 ESLint diagnostics across 22 source files. Rule totals were `@typescript-eslint/no-explicit-any` 27, `react-hooks/exhaustive-deps` 25, `@typescript-eslint/no-unused-vars` 17, `@next/next/no-img-element` 6, and `jsx-a11y/alt-text` 5. The affected paths were `src/app/HomePage.tsx`, `src/app/official/page.tsx`, `src/components/DesktopViewer.tsx`, `src/components/Hero.tsx`, `src/components/VoiceChatPanel.tsx`, `src/components/WeChatGroup.tsx`, `src/components/WebRTCFileTransfer.tsx`, `src/components/WebRTCSettings.tsx`, `src/components/dashboard/FeatureManagement.tsx`, `src/components/webrtc/WebRTCChat.tsx`, `src/components/webrtc/WebRTCDesktopReceiver.tsx`, `src/components/webrtc/WebRTCDesktopSender.tsx`, `src/components/webrtc/WebRTCFileReceive.tsx`, `src/components/webrtc/WebRTCFileUpload.tsx`, `src/components/webrtc/WebRTCTextReceiver.tsx`, `src/components/webrtc/WebRTCTextSender.tsx`, `src/hooks/connection/types.ts`, `src/hooks/desktop-share/useAudioVisualizer.ts`, `src/hooks/desktop-share/useDesktopShareBusiness.ts`, `src/hooks/desktop-share/useVoiceChatBusiness.ts`, `src/hooks/text-transfer/useTextTransferBusiness.ts`, and `src/hooks/ui/useTabNavigation.ts`.
+
+The controller's environment-targeted production command was `cd chuan-next && GO_BACKEND_URL=http://127.0.0.1:18081 NEXT_PUBLIC_BACKEND_URL=http://127.0.0.1:18081 NEXT_PUBLIC_WS_URL=ws://127.0.0.1:18081 npm run build`. It exited `0`, compiled successfully, generated 17/17 static pages, and emitted exactly 81 warnings: the same one lockfile-selection warning and the same 80 lint diagnostics across the same 22 paths with the same rule totals above. Its captured output contained no `DEP0205` warning.
 
 ## Scope and privacy checks
 
 - Before verification, `git status --short` and `git diff --cached --name-only` were empty; `git diff --check` was clean.
 - The adaptive-routing range `fc222f9..f40c03b` has no changed files under `chuan-next/src/lib/transfer` or `chuan-next/src/services/transfer`. A zero-context diff search found zero changed `CHUNK`, `CHECKPOINT`, `HASH`, or `BUFFER` lines in those directories. This is evidence that this phase did not change transfer/checkpoint/hash/buffer constants.
-- Focused inspection of `networkRoute.ts`, `connectionRouteState.ts`, `routeObserver.ts`, and their logging call site found that route state consists only of route kind/confidence, epoch, candidate type/protocol, bounded numeric measurements, observation time, and the address-free server hint. `RouteShadow` publishes only `{ transportEpoch, active, recommended, reason, wouldSwitch }`.
+- Focused inspection of `networkRoute.ts`, `connectionRouteState.ts`, `routeObserver.ts`, and their logging call site found that route state contains the route snapshot, the address-free server hint, and `routeRecommendation` (`active`, `recommended`, `reason`, and `wouldSwitch`). The snapshot contains route kind/confidence, epoch, candidate type/protocol, observation time, and optional numeric fields. Candidate RTT is accepted only when finite and nonnegative; the other typed optional numeric fields (`applicationThroughputBps` and `receiverLagBytes`) are reduced-state fields not populated by this phase's classifier and have no additional runtime validation there. `RouteShadow` publishes only `{ transportEpoch, active, recommended, reason, wouldSwitch }`.
 - The focused route-state and route-shadow logging paths do not publish a raw address/IP/port/URL/room code/token/filename or a raw stats object. Candidate-pair reports are consumed inside the classifier; only the reduced snapshot is passed onward. This is a focused route-path check, not a claim that unrelated legacy application logs contain no such values.
 - The full frontend test run included route tests for malformed config, untrusted forwarding, authenticated hints, selected-pair classification, stale attempts/epochs, recommendation policy, and honest presentation; the Go test/race/vet gates covered the server implementation.
 
@@ -49,7 +55,7 @@ This smoke did not attach browser DevTools, WebRTC peers, TURN infrastructure, o
 
 ### Controller follow-up: production/browser attempt
 
-The controller rebuilt the same production frontend with `GO_BACKEND_URL=http://127.0.0.1:18081`, `NEXT_PUBLIC_BACKEND_URL=http://127.0.0.1:18081`, and `NEXT_PUBLIC_WS_URL=ws://127.0.0.1:18081`; `npm run build` exited `0` with the same non-fatal warnings recorded above. Only isolated backend port `18081` and production frontend port `13001` were started. Curl observed frontend `/` and `/official` and backend `/api/security-config` returning `200`. Both processes were stopped, `ss` found neither port listening, and the smoke-created ignored `data/chuan.db` was moved to trash.
+The controller rebuilt the same production frontend with `GO_BACKEND_URL=http://127.0.0.1:18081`, `NEXT_PUBLIC_BACKEND_URL=http://127.0.0.1:18081`, and `NEXT_PUBLIC_WS_URL=ws://127.0.0.1:18081`; the exact exit-0 build warning counts are recorded in the warning-accounting section above. Only isolated backend port `18081` and production frontend port `13001` were started. Curl observed frontend `/` and `/official` and backend `/api/security-config` returning `200`. Both processes were stopped, `ss` found neither port listening, and the smoke-created ignored `data/chuan.db` was moved to trash.
 
 The in-app browser workflow was then attempted for `http://127.0.0.1:13001/`. Runtime selection returned `No browser is available`, and troubleshooting discovery (`agent.browsers.list()`) returned `[]`. No visual or two-browser WebRTC smoke ran.
 
@@ -78,5 +84,5 @@ No claim is made here for browser smoke, forced TURN, public relay, multi-host, 
 ## Follow-up observations
 
 - Task 5 deferred two minors: prompt stopping on unexpected data-channel close, and React/core integration coverage for the observer lifecycle.
-- Task 7 presentation-test minor remains: presentation coverage is pure mapper-level; browser/component integration coverage is still deferred.
+- Task 7 presentation-test minors remain: there is no explicit pure regression for `p2p-lan` with `unknown` confidence, and no component-level test preserving the pre-ready/waiting branches.
 - Phase 2 remains authenticated standby relay plus coordinated idle/between-file switching with hysteresis. Phase 3 is safe/LAN-turbo buffer, ACK/window, drain, and checkpoint profiles; Phase 4 is active-file barrier/checkpoint/generation switch and failback; Phase 5 is optional 1 MiB local-relay jumbo messages and bounded hash precomputation after measurement.
