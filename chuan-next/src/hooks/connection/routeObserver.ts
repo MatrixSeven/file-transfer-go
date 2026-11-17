@@ -91,8 +91,12 @@ export function createRouteObserver(deps: {
       try {
         const reports = await binding.peer.getStats();
         if (!isExactCurrent(activeBinding)) continue;
+        const reportValues: Record<string, unknown>[] = [];
+        reports.forEach(report => {
+          reportValues.push(report as Record<string, unknown>);
+        });
         binding.publish(classifySelectedCandidatePair(
-          reports as unknown as Iterable<Record<string, unknown>>,
+          reportValues,
           binding.transportEpoch,
           now(),
         ));
