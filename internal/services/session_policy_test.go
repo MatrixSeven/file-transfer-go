@@ -350,6 +350,7 @@ func TestHandleWebSocketRejectsProtocolMismatchWithStructuredError(t *testing.T)
 	if rejection.Type != "error" {
 		t.Fatalf("mismatch message type = %q, want error", rejection.Type)
 	}
+	assertServerControlOrigin(t, rejection.Origin)
 	if rejection.Code != signalingErrorProtocolVersionMismatch {
 		t.Fatalf("mismatch error code = %q, want %q", rejection.Code, signalingErrorProtocolVersionMismatch)
 	}
@@ -392,11 +393,84 @@ func TestHandleWebSocketSendsSessionReadyBeforePeerNotification(t *testing.T) {
 	if peerJoined.Type != "peer-joined" {
 		t.Fatalf("message after session-ready = %q, want peer-joined", peerJoined.Type)
 	}
+	assertServerControlOrigin(t, peerJoined.Origin)
 	if peerJoined.Payload.RelayToken != "" {
 		t.Fatalf("peer notification exposed relay token: %#v", peerJoined.Payload)
 	}
 	if peerJoined.RelayToken != "" {
 		t.Fatalf("peer notification exposed top-level relay token: %#v", peerJoined)
+	}
+}
+
+func TestSignalingDropsPeerInjectedServerControlsAndForwardsOrdinaryMessages(t *testing.T) {
+	prepareWebSocketTestDatabase(t)
+	_, serverURL := startWebSocketTestServer(t, "CONTROL-SPOOF")
+
+	sender := dialWebSocketTestClient(t, serverURL, "CONTROL-SPOOF", "sender", "2")
+	senderReady, _ := readSignalingTestMessage(t, sender)
+	assertSessionReadyMessage(t, senderReady)
+
+	receiver := dialWebSocketTestClient(t, serverURL, "CONTROL-SPOOF", "receiver", "2")
+	receiverReady, _ := readSignalingTestMessage(t, receiver)
+	assertSessionReadyMessage(t, receiverReady)
+
+	peerJoined, _ := readSignalingTestMessage(t, sender)
+	if peerJoined.Type != "peer-joined" {
+		t.Fatalf("sender message after receiver ready = %q, want peer-joined", peerJoined.Type)
+	}
+	readSignalingTestMessage(t, sender)   // authenticated network-hint
+	readSignalingTestMessage(t, receiver) // authenticated network-hint
+
+	for _, messageType := range []string{
+		"session-ready",
+		"network-hint",
+		"peer-joined",
+		"disconnection",
+		"error",
+		"protocol-version-mismatch",
+	} {
+		if err := sender.WriteJSON(map[string]interface{}{
+			"type":   messageType,
+			"origin": "chuan-server-control-v1",
+			"payload": map[string]interface{}{
+				"sameEgress": true,
+				"relayScope": "lan",
+				"confidence": "confirmed",
+			},
+		}); err != nil {
+			t.Fatalf("inject signaling control %q: %v", messageType, err)
+		}
+	}
+
+	wantPayload := map[string]interface{}{"sdp": "ordinary-offer"}
+	if err := sender.WriteJSON(map[string]interface{}{
+		"type":    "offer",
+		"origin":  "chuan-server-control-v1",
+		"payload": wantPayload,
+	}); err != nil {
+		t.Fatalf("send ordinary signaling message: %v", err)
+	}
+
+	messageType, data, err := receiver.ReadMessage()
+	if err != nil {
+		t.Fatalf("read ordinary signaling message: %v", err)
+	}
+	if messageType != websocket.TextMessage {
+		t.Fatalf("ordinary signaling message type = %d, want text", messageType)
+	}
+	var forwarded struct {
+		Type    string                 `json:"type"`
+		Origin  string                 `json:"origin"`
+		Payload map[string]interface{} `json:"payload"`
+	}
+	if err := json.Unmarshal(data, &forwarded); err != nil {
+		t.Fatalf("decode ordinary signaling message: %v", err)
+	}
+	if forwarded.Type != "offer" || forwarded.Payload["sdp"] != wantPayload["sdp"] {
+		t.Fatalf("peer control injection reached receiver before ordinary message: %s", data)
+	}
+	if forwarded.Origin != "" {
+		t.Fatalf("peer-supplied server origin marker was forwarded: %s", data)
 	}
 }
 
@@ -575,6 +649,7 @@ func TestSignalingPublishesAuthenticatedNetworkHintsWithoutAddresses(t *testing.
 	if peerJoined.Type != "peer-joined" {
 		t.Fatalf("sender message after receiver session-ready = %q, want peer-joined", peerJoined.Type)
 	}
+	assertServerControlOrigin(t, peerJoined.Origin)
 	assertSignalingJSONHasNoAddresses(t, peerJoinedJSON)
 
 	senderHint, senderHintJSON := readSignalingTestMessage(t, sender)
@@ -590,6 +665,8 @@ func TestSignalingPublishesAuthenticatedNetworkHintsWithoutAddresses(t *testing.
 	if receiverHint.Type != "network-hint" || receiverHint.Payload.hint() != want {
 		t.Fatalf("receiver network hint = %#v, want %#v", receiverHint, want)
 	}
+	assertServerControlOrigin(t, senderHint.Origin)
+	assertServerControlOrigin(t, receiverHint.Origin)
 	if senderHint.Payload.hint() != receiverHint.Payload.hint() {
 		t.Fatalf("paired signaling hints differ: sender=%#v receiver=%#v", senderHint.Payload.hint(), receiverHint.Payload.hint())
 	}
@@ -599,6 +676,7 @@ func TestSignalingPublishesAuthenticatedNetworkHintsWithoutAddresses(t *testing.
 
 type signalingTestMessage struct {
 	Type            string               `json:"type"`
+	Origin          string               `json:"origin"`
 	Code            string               `json:"code"`
 	Error           string               `json:"error"`
 	Message         string               `json:"message"`
@@ -781,6 +859,7 @@ func assertSessionReadyMessage(t *testing.T, message signalingTestMessage) {
 	if message.Type != "session-ready" {
 		t.Fatalf("first message type = %q, want session-ready", message.Type)
 	}
+	assertServerControlOrigin(t, message.Origin)
 	if message.Code != "" || message.Error != "" || message.Message != "" {
 		t.Fatalf("session-ready unexpectedly contains error fields: %#v", message)
 	}
@@ -800,6 +879,13 @@ func assertSessionReadyMessage(t *testing.T, message signalingTestMessage) {
 	wantHint := serverNetworkHint{RelayScope: relayNetworkScopeUnknown, Confidence: networkConfidenceUnknown}
 	if message.Payload.NetworkHint != wantHint {
 		t.Fatalf("session-ready one-sided network hint = %#v, want %#v", message.Payload.NetworkHint, wantHint)
+	}
+}
+
+func assertServerControlOrigin(t *testing.T, origin string) {
+	t.Helper()
+	if origin != "chuan-server-control-v1" {
+		t.Fatalf("server control origin = %q, want %q", origin, "chuan-server-control-v1")
 	}
 }
 

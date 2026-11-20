@@ -47,6 +47,10 @@ import {
   type ConnectionRouteEvent,
   type ConnectionRouteResetCause,
 } from './connectionRouteState';
+import {
+  isReservedServerControlType,
+  isTrustedServerControlMessage,
+} from './serverControl';
 
 type ConnectionPhase =
   | 'idle'
@@ -767,6 +771,13 @@ export function useWebRTCConnectionCore(
         if (typeof event.data === 'string') {
           try {
             const msg = parseBoundedControlMessage<Record<string, unknown>>(event.data);
+            if (
+              isReservedServerControlType(msg.type, 'relay')
+              && !isTrustedServerControlMessage(msg, 'relay')
+            ) {
+              console.warn('[ConnectionCore] 忽略缺少服务端来源标记的中继控制消息');
+              return;
+            }
             
             // 中继服务的控制消息
             if (msg.type === 'relay-ready') {
@@ -1473,6 +1484,13 @@ export function useWebRTCConnectionCore(
         if (!signalingAttempts.isCurrent(attempt, ws) || !isCurrentSocketEvent(wsRef.current, ws)) return;
         try {
           const message = parseBoundedControlMessage<SignalingMessage>(event.data);
+          if (
+            isReservedServerControlType(message.type, 'signaling')
+            && !isTrustedServerControlMessage(message, 'signaling')
+          ) {
+            console.warn('[ConnectionCore] 忽略缺少服务端来源标记的信令控制消息');
+            return;
+          }
           console.log('[ConnectionCore] 📨 收到信令消息:', message.type);
 
           switch (message.type) {

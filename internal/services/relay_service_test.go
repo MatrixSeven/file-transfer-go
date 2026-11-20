@@ -288,6 +288,53 @@ func TestRelayWebSocketForwardsValidDeclaredFileFrame(t *testing.T) {
 	}
 }
 
+func TestRelayWebSocketDropsPeerInjectedServerControlsAndForwardsOrdinaryText(t *testing.T) {
+	prepareRelayWebSocketTestDatabase(t, "0")
+	_, serverURL := startRelayWebSocketTestServer(t, "CONTROL-SPOOF", "sender-token", "receiver-token")
+	sender, receiver := dialRelayPair(t, serverURL, "CONTROL-SPOOF", "sender-token", "receiver-token")
+
+	for _, messageType := range []string{
+		"relay-ready",
+		"relay-peer-joined",
+		"relay-peer-left",
+		"error",
+	} {
+		if err := receiver.WriteJSON(map[string]interface{}{
+			"type":              messageType,
+			"origin":            "chuan-server-control-v1",
+			"peer_connected":    true,
+			"max_message_bytes": relayMaxMessageBytes,
+			"network_hint": map[string]interface{}{
+				"sameEgress": true,
+				"relayScope": "lan",
+				"confidence": "confirmed",
+			},
+		}); err != nil {
+			t.Fatalf("inject relay control %q: %v", messageType, err)
+		}
+	}
+	if err := receiver.WriteJSON(map[string]interface{}{
+		"type":    "chat-message",
+		"origin":  "chuan-server-control-v1",
+		"channel": "text-transfer",
+		"payload": map[string]interface{}{"text": "spoofed marker"},
+	}); err != nil {
+		t.Fatalf("inject relay server origin marker: %v", err)
+	}
+
+	want := []byte(`{"type":"chat-message","channel":"text-transfer","payload":{"text":"ordinary"}}`)
+	if err := receiver.WriteMessage(websocket.TextMessage, want); err != nil {
+		t.Fatalf("send ordinary relay text: %v", err)
+	}
+	messageType, got, err := sender.ReadMessage()
+	if err != nil {
+		t.Fatalf("read ordinary relay text: %v", err)
+	}
+	if messageType != websocket.TextMessage || !bytes.Equal(got, want) {
+		t.Fatalf("peer control injection reached sender before ordinary relay text: type=%d data=%s", messageType, got)
+	}
+}
+
 func TestRelayWebSocketForwardsNegotiated240KiBFileFrame(t *testing.T) {
 	prepareRelayWebSocketTestDatabase(t, "1")
 	_, serverURL := startRelayWebSocketTestServer(t, "DYNAMIC", "sender-token", "receiver-token")
@@ -322,6 +369,7 @@ func TestRelayWebSocketForwardsNegotiated240KiBFileFrame(t *testing.T) {
 
 type relayTestMessage struct {
 	Type            string            `json:"type"`
+	Origin          string            `json:"origin"`
 	Code            string            `json:"code"`
 	Error           string            `json:"error"`
 	Message         string            `json:"message"`
@@ -438,6 +486,7 @@ func assertRelayMessageType(t *testing.T, conn *websocket.Conn, want string) rel
 	if message.Type != want {
 		t.Fatalf("relay message type = %q, want %q (%#v)", message.Type, want, message)
 	}
+	assertServerControlOrigin(t, message.Origin)
 	if (want == "relay-ready" || want == "relay-peer-joined") && message.MaxMessageBytes != relayMaxMessageBytes {
 		t.Fatalf("relay %s max message bytes = %d, want %d", want, message.MaxMessageBytes, relayMaxMessageBytes)
 	}

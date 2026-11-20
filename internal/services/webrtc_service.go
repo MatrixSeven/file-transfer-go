@@ -173,8 +173,7 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 		writeSignalingError(conn, registrationErr)
 		return
 	}
-	if err := client.writeJSON(map[string]interface{}{
-		"type": "session-ready",
+	if err := client.writeJSON(serverControlMessage("session-ready", map[string]interface{}{
 		"payload": map[string]interface{}{
 			"protocolVersion": protocolVersion,
 			"relayToken":      relayToken,
@@ -183,7 +182,7 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 				Confidence: networkConfidenceUnknown,
 			},
 		},
-	}); err != nil {
+	})); err != nil {
 		log.Printf("发送WebRTC会话凭据失败: room=%s, role=%s, err=%v", code, role, err)
 		ws.removeClientFromRoom(code, clientID)
 		return
@@ -234,6 +233,10 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 
 		msg.From = clientID
 		log.Printf("收到WebRTC信令: 类型=%s, 来自=%s, 房间=%s", msg.Type, clientID, code)
+		if isReservedSignalingControlType(msg.Type) {
+			log.Printf("丢弃客户端伪造的WebRTC服务端控制消息: room=%s, role=%s", code, role)
+			continue
+		}
 
 		// 转发信令消息给对方
 		ws.forwardMessage(code, clientID, &msg)
@@ -471,14 +474,13 @@ func (ws *WebRTCService) notifyRoomDisconnection(roomCode string, disconnectedCl
 	room.signalingMux.Unlock()
 
 	// 构建断开连接通知消息
-	disconnectionMsg := &WebRTCMessage{
-		Type: "disconnection",
-		From: disconnectedClientID,
-		Payload: map[string]interface{}{
+	disconnectionMsg := serverControlMessage("disconnection", map[string]interface{}{
+		"from": disconnectedClientID,
+		"payload": map[string]interface{}{
 			"role":    disconnectedRole,
 			"message": "对方已停止传输",
 		},
-	}
+	})
 
 	for _, target := range targets {
 		err := target.writeJSON(disconnectionMsg)
@@ -495,12 +497,11 @@ func writeSignalingError(conn *websocket.Conn, signalingErr *signalingError) {
 		log.Printf("设置WebRTC错误消息写入期限失败: code=%s, err=%v", signalingErr.Code, err)
 		return
 	}
-	if err := conn.WriteJSON(map[string]interface{}{
-		"type":    "error",
+	if err := conn.WriteJSON(serverControlMessage("error", map[string]interface{}{
 		"code":    signalingErr.Code,
 		"error":   signalingErr.Message,
 		"message": signalingErr.Message,
-	}); err != nil {
+	})); err != nil {
 		log.Printf("发送WebRTC错误消息失败: code=%s, err=%v", signalingErr.Code, err)
 	}
 }
