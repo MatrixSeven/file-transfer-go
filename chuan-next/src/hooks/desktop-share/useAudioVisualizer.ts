@@ -71,17 +71,17 @@ export function useAudioVisualizer(stream: MediaStream | null) {
         
         if (currentlySpeaking) {
           silenceFrameCount = 0;
-          setState(prev => ({
+          setState({
             volume: normalizedVolume,
             isSpeaking: true,
-          }));
+          });
         } else {
           silenceFrameCount++;
           if (silenceFrameCount >= SILENCE_FRAMES) {
-            setState(prev => ({
+            setState({
               volume: normalizedVolume,
               isSpeaking: false,
-            }));
+            });
           } else {
             // 保持说话状态，但更新音量
             setState(prev => ({

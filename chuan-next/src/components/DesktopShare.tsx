@@ -1,67 +1,18 @@
 "use client";
 
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useURLHandler } from '@/hooks/ui';
 import { Button } from '@/components/ui/button';
 import { Share, Monitor, AlertTriangle, ExternalLink } from 'lucide-react';
 import WebRTCDesktopReceiver from '@/components/webrtc/WebRTCDesktopReceiver';
 import WebRTCDesktopSender from '@/components/webrtc/WebRTCDesktopSender';
+import { useScreenShareSupport } from '@/hooks/desktop-share/useScreenShareSupport';
 
 
 interface DesktopShareProps {
   // 保留向后兼容性的props（已废弃，但保留接口）
   onJoinSharing?: (code: string) => Promise<void>;
-}
-
-// 检测是否支持屏幕分享
-function useScreenShareSupport() {
-  const [isSupported, setIsSupported] = useState(true);
-  const [reason, setReason] = useState<string>('');
-
-  useEffect(() => {
-    const checkScreenShareSupport = async () => {
-      try {
-        // 首先检查是否存在 getDisplayMedia API
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-          setIsSupported(false);
-          setReason('api-not-supported');
-          const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-          if (isMobile) {
-            setIsSupported(false);
-            setReason('mobile');
-            return;
-          }
-
-          // 检查安全上下文 - getDisplayMedia 需要安全上下文（HTTPS 或 localhost）
-          if (!window.isSecureContext) {
-            const isLocalhost = window.location.hostname === 'localhost' ||
-              window.location.hostname === '127.0.0.1' ||
-              window.location.hostname === '[::1]';
-
-            if (!isLocalhost) {
-              setIsSupported(false);
-              setReason('insecure-context');
-              return;
-            }
-            return
-          }
-          setIsSupported(true);
-          setReason('');
-
-        }
-      }
-      catch (error) {
-        console.error('Error checking screen share support:', error);
-        setIsSupported(false);
-        setReason('unknown-error');
-      }
-    };
-
-    checkScreenShareSupport();
-  }, []);
-
-  return { isSupported, reason };
 }
 
 export default function DesktopShare({
@@ -111,25 +62,10 @@ export default function DesktopShare({
           title: '需要安全上下文',
           message: '屏幕分享功能需要在安全上下文中使用（HTTPS协议或localhost），当前环境不支持。'
         };
-      case 'detection-failed':
-        return {
-          title: '检测屏幕分享支持失败',
-          message: '无法检测屏幕分享支持情况，这可能是由于浏览器限制或权限问题。'
-        };
       case 'unknown-error':
         return {
           title: '未知错误',
           message: '检测屏幕分享支持时发生未知错误，请尝试刷新页面或使用其他浏览器。'
-        };
-      case 'ip-http':
-        return {
-          title: '当前环境不支持屏幕分享',
-          message: '使用IP地址访问时，浏览器要求HTTPS协议才能进行屏幕分享。请配置HTTPS或使用localhost访问。'
-        };
-      case 'non-https':
-        return {
-          title: '需要HTTPS协议',
-          message: '屏幕分享功能需要在HTTPS环境下使用，请使用HTTPS协议访问或在本地环境测试。'
         };
       default:
         return null;

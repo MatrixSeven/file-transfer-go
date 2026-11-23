@@ -19,7 +19,7 @@ export function WebRTCConnectionProvider({ children }: WebRTCConnectionProviderP
   useEffect(() => ownership.acquire(), [ownership]);
 
   return (
-    <WebRTCConnectionContext.Provider value={owner.connection}>
+    <WebRTCConnectionContext.Provider value={owner.controller}>
       {children}
     </WebRTCConnectionContext.Provider>
   );

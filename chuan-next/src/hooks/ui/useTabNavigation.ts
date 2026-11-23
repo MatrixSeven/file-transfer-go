@@ -158,7 +158,7 @@ export const useTabNavigation = () => {
     }
     
     return true;
-  }, [activeTab, hasActiveConnection, disconnectWebRTC]);
+  }, [activeTab, hasActiveConnection, disconnectWebRTC, showConfirmDialog]);
 
   // 获取连接状态信息
   const getConnectionInfo = useCallback(() => {

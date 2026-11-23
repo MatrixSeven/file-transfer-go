@@ -3,14 +3,14 @@
 import React, { useState, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Download, FileText, Image, Video, Music, Archive } from 'lucide-react';
+import { Download, FileText, Image as ImageIcon, Video, Music, Archive } from 'lucide-react';
 import { useToast } from '@/components/ui/toast-simple';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
 import { checkRoomStatus } from '@/lib/room-utils';
 import type { FileInfo } from '@/types';
 
 const getFileIcon = (mimeType: string) => {
-  if (mimeType.startsWith('image/')) return <Image className="w-5 h-5 text-white" />;
+  if (mimeType.startsWith('image/')) return <ImageIcon className="w-5 h-5 text-white" />;
   if (mimeType.startsWith('video/')) return <Video className="w-5 h-5 text-white" />;
   if (mimeType.startsWith('audio/')) return <Music className="w-5 h-5 text-white" />;
   if (mimeType.includes('zip') || mimeType.includes('rar')) return <Archive className="w-5 h-5 text-white" />;
@@ -47,12 +47,11 @@ const formatETA = (seconds: number): string => {
 };
 
 interface WebRTCFileReceiveProps {
-  onJoinRoom: (code: string) => void;
+  onJoinRoom: (code: string) => Promise<void>;
   files: FileInfo[];
   onDownloadFile: (fileId: string) => void;
   isConnected: boolean;
   isConnecting: boolean;
-  isWebSocketConnected?: boolean;
   downloadedFiles?: Map<string, File>;
   error?: string | null;
   pickupCode?: string;
@@ -64,7 +63,6 @@ export function WebRTCFileReceive({
   onDownloadFile,
   isConnected,
   isConnecting,
-  isWebSocketConnected = false,
   downloadedFiles,
   error = null,
   pickupCode: propPickupCode
@@ -77,7 +75,7 @@ export function WebRTCFileReceive({
   const displayPickupCode = propPickupCode || pickupCode;
 
   // 验证取件码是否存在
-  const validatePickupCode = async (code: string): Promise<boolean> => {
+  const validatePickupCode = useCallback(async (code: string): Promise<boolean> => {
     try {
       setIsValidating(true);
       console.log('开始验证取件码:', code);
@@ -95,7 +93,7 @@ export function WebRTCFileReceive({
     } finally {
       setIsValidating(false);
     }
-  };
+  }, [showToast]);
 
   const handleSubmit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,10 +104,10 @@ export function WebRTCFileReceive({
       const isValid = await validatePickupCode(code);
       if (isValid) {
         // 验证成功后再进行WebRTC连接
-        onJoinRoom(code);
+        await onJoinRoom(code);
       }
     }
-  }, [pickupCode, onJoinRoom]);
+  }, [pickupCode, onJoinRoom, validatePickupCode]);
 
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value.replace(/[^123456789ABCDEFGHIJKLMNPQRSTUVWXYZabcdefghijklmnpqrstuvwxyz]/g, '').toUpperCase();

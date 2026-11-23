@@ -11,10 +11,11 @@ import VoiceChatPanel from '@/components/VoiceChatPanel';
 import { generateShortUrl } from '@/lib/short-code';
 import { useSecurityConfig, isPasswordRequired } from '@/hooks/settings/useSecurityConfig';
 import PasswordDialog from '@/components/ui/password-dialog';
+import type { WebRTCConnection } from '@/hooks/connection/types';
 
 interface WebRTCDesktopSenderProps {
   className?: string;
-  onConnectionChange?: (connection: any) => void;
+  onConnectionChange?: (connection: WebRTCConnection) => void;
 }
 
 export default function WebRTCDesktopSender({ className, onConnectionChange }: WebRTCDesktopSenderProps) {
@@ -26,23 +27,38 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
 
   // 使用桌面共享业务逻辑
   const desktopShare = useDesktopShareBusiness();
+  const {
+    canStartSharing,
+    connectionCode,
+    createRoom,
+    isConnecting,
+    isPeerConnected,
+    isSharing,
+    isWebSocketConnected,
+    resetSharing,
+    startSharing,
+    stopSharing,
+    switchDesktop,
+    transportMode,
+    webRTCConnection,
+  } = desktopShare;
 
   // 通知父组件连接状态变化
   useEffect(() => {
-    if (onConnectionChange && desktopShare.webRTCConnection) {
-      onConnectionChange(desktopShare.webRTCConnection);
+    if (onConnectionChange && webRTCConnection) {
+      onConnectionChange(webRTCConnection);
     }
-  }, [onConnectionChange, desktopShare.isWebSocketConnected, desktopShare.isPeerConnected, desktopShare.isConnecting]);
+  }, [onConnectionChange, webRTCConnection, isWebSocketConnected, isPeerConnected, isConnecting]);
 
   // 监听连接状态变化，当P2P连接断开时重置共享状态
   useEffect(() => {
     // 如果正在共享但P2P连接断开，自动重置共享状态
-    if (desktopShare.isSharing && !desktopShare.isPeerConnected && desktopShare.connectionCode) {
+    if (isSharing && !isPeerConnected && connectionCode) {
       console.log('[DesktopShareSender] 检测到P2P连接断开，自动重置共享状态');
       
       const resetState = async () => {
         try {
-          await desktopShare.resetSharing();
+          await resetSharing();
           console.log('[DesktopShareSender] 已自动重置共享状态');
         } catch (error) {
           console.error('[DesktopShareSender] 自动重置共享状态失败:', error);
@@ -51,7 +67,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
       
       resetState();
     }
-  }, [desktopShare.isSharing, desktopShare.isPeerConnected, desktopShare.connectionCode, desktopShare.resetSharing]);
+  }, [connectionCode, isPeerConnected, isSharing, resetSharing]);
 
   // 复制房间代码
   const copyCode = useCallback(async (code: string) => {
@@ -70,15 +86,16 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
       setIsLoading(true);
       console.log('[DesktopShareSender] 创建房间');
       
-      const roomCode = await desktopShare.createRoom(password);
+      const roomCode = await createRoom(password);
       console.log('[DesktopShareSender] 房间创建成功:', roomCode);
       setPasswordDialog({ open: false, loading: false, error: '' });
       
       showToast(`房间创建成功！代码: ${roomCode}`, 'success');
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('[DesktopShareSender] 创建房间失败:', error);
-      if (error.passwordRequired) {
-        setPasswordDialog({ open: true, loading: false, error: error.serverMessage || '' });
+      const passwordError = error as { passwordRequired?: boolean; serverMessage?: string };
+      if (passwordError.passwordRequired) {
+        setPasswordDialog({ open: true, loading: false, error: passwordError.serverMessage || '' });
         return;
       }
       const errorMessage = error instanceof Error ? error.message : '创建房间失败';
@@ -86,7 +103,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
     } finally {
       setIsLoading(false);
     }
-  }, [desktopShare, showToast]);
+  }, [createRoom, showToast]);
 
   // 创建房间 - 入口
   const handleCreateRoom = useCallback(async () => {
@@ -109,7 +126,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
       setIsLoading(true);
       console.log('[DesktopShareSender] 用户点击开始桌面共享');
       
-      await desktopShare.startSharing();
+      await startSharing();
       console.log('[DesktopShareSender] 桌面共享开始成功');
       
       showToast('桌面共享已开始', 'success');
@@ -120,7 +137,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
       
       // 分享失败时重置状态，让用户重新选择桌面
       try {
-        await desktopShare.resetSharing();
+        await resetSharing();
         console.log('[DesktopShareSender] 已重置共享状态，用户可以重新选择桌面');
       } catch (resetError) {
         console.error('[DesktopShareSender] 重置共享状态失败:', resetError);
@@ -128,15 +145,15 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
     } finally {
       setIsLoading(false);
     }
-  }, [desktopShare, showToast]);
+  }, [resetSharing, startSharing, showToast]);
 
   // P2P连接建立后自动弹出桌面选择（仅 P2P 模式）
   useEffect(() => {
     if (
-      desktopShare.isPeerConnected &&
-      desktopShare.canStartSharing &&
-      desktopShare.transportMode !== 'relay' &&
-      !desktopShare.isSharing &&
+      isPeerConnected &&
+      canStartSharing &&
+      transportMode !== 'relay' &&
+      !isSharing &&
       !isLoading &&
       !hasAutoStartedRef.current
     ) {
@@ -144,7 +161,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
       console.log('[DesktopShareSender] P2P连接已建立，自动弹出桌面选择');
       handleStartSharing();
     }
-  }, [desktopShare.isPeerConnected, desktopShare.canStartSharing, desktopShare.transportMode, desktopShare.isSharing, isLoading, handleStartSharing]);
+  }, [canStartSharing, handleStartSharing, isLoading, isPeerConnected, isSharing, transportMode]);
 
   // 切换桌面
   const handleSwitchDesktop = useCallback(async () => {
@@ -152,7 +169,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
       setIsLoading(true);
       console.log('[DesktopShareSender] 用户点击切换桌面');
       
-      await desktopShare.switchDesktop();
+      await switchDesktop();
       console.log('[DesktopShareSender] 桌面切换成功');
       
       showToast('桌面切换成功', 'success');
@@ -163,7 +180,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
       
       // 切换桌面失败时重置状态，让用户重新选择桌面
       try {
-        await desktopShare.resetSharing();
+        await resetSharing();
         console.log('[DesktopShareSender] 已重置共享状态，用户可以重新选择桌面');
       } catch (resetError) {
         console.error('[DesktopShareSender] 重置共享状态失败:', resetError);
@@ -171,7 +188,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
     } finally {
       setIsLoading(false);
     }
-  }, [desktopShare, showToast]);
+  }, [resetSharing, showToast, switchDesktop]);
 
   // 停止桌面共享
   const handleStopSharing = useCallback(async () => {
@@ -179,7 +196,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
       setIsLoading(true);
       console.log('[DesktopShareSender] 用户点击停止桌面共享');
       
-      await desktopShare.stopSharing();
+      await stopSharing();
       console.log('[DesktopShareSender] 桌面共享停止成功');
       
       showToast('桌面共享已停止', 'success');
@@ -190,7 +207,7 @@ export default function WebRTCDesktopSender({ className, onConnectionChange }: W
     } finally {
       setIsLoading(false);
     }
-  }, [desktopShare, showToast]);
+  }, [showToast, stopSharing]);
 
   return (
     <div className={`space-y-4 sm:space-y-6 ${className || ''}`}>

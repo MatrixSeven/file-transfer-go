@@ -1,6 +1,7 @@
 // 连接相关的 hooks
 export { useRoomConnection } from './useRoomConnection';
 export { useSharedWebRTCManager } from './useSharedWebRTCManager';
+export { useRelayFallbackPolicy } from './useRelayFallbackPolicy';
 export { WebRTCConnectionProvider } from './WebRTCConnectionProvider';
 export { useWebRTCSupport } from './useWebRTCSupport';
 

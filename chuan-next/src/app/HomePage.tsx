@@ -22,7 +22,7 @@ export default function HomePage() {
   useWebRTCConfigSync();
 
   // 获取远端功能开关和配置
-  const { features, config, loaded: featuresLoaded } = useSiteFeatures();
+  const { features, config } = useSiteFeatures();
   
   // 使用tab导航hook
   const { 
