@@ -1,30 +1,26 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-# 静态导出构建脚本
-# 该脚本会临时移动 API 路由到项目外部，然后进行静态导出
+set -euo pipefail
 
-echo "开始静态导出构建..."
+project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+api_dir="$project_dir/src/app/api"
+backup_dir="$(mktemp -d "${TMPDIR:-/tmp}/chuan-next-api.XXXXXX")"
 
-# 备份 API 路由到临时目录
-if [ -d "src/app/api" ]; then
-    echo "备份 API 路由..."
-    mkdir -p /tmp/next-api-backup
-    mv src/app/api /tmp/next-api-backup/
+restore_api_routes() {
+  if [ -d "$backup_dir/api" ] && [ ! -e "$api_dir" ]; then
+    mv "$backup_dir/api" "$api_dir"
+  fi
+  rmdir "$backup_dir" 2>/dev/null || true
+}
+
+trap restore_api_routes EXIT INT TERM
+
+# Next.js cannot include runtime API routes in an `output: export` build. The
+# deployed Go server owns these endpoints, so hide only this directory while
+# producing the static bundle and always restore it through the exit trap.
+if [ -d "$api_dir" ]; then
+  mv "$api_dir" "$backup_dir/api"
 fi
 
-# 清理之前的构建
-rm -rf .next out
-
-# 设置环境变量并构建
-echo "执行静态导出..."
-NEXT_EXPORT=true yarn build
-
-# 恢复 API 路由
-if [ -d "/tmp/next-api-backup/api" ]; then
-    echo "恢复 API 路由..."
-    mv /tmp/next-api-backup/api src/app/
-    rmdir /tmp/next-api-backup
-fi
-
-echo "静态导出构建完成！"
-echo "输出目录: out/"
+cd "$project_dir"
+NEXT_EXPORT=true next build

@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable @next/next/no-img-element -- The administrator preview uses the runtime-configured external QR URL. */
+
 import React, { useEffect, useState, useCallback } from "react";
 import {
   Upload,

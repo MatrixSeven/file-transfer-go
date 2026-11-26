@@ -12,6 +12,14 @@ interface VoiceChatState {
 }
 
 export function useVoiceChatBusiness(connection: WebRTCConnection) {
+  const {
+    addTrack,
+    createOfferNow,
+    currentRoom,
+    isPeerConnected,
+    registerTrackHandler,
+    removeTrack,
+  } = connection;
   const [state, setState] = useState<VoiceChatState>({
     isVoiceEnabled: false,
     isMuted: false,
@@ -86,8 +94,6 @@ export function useVoiceChatBusiness(connection: WebRTCConnection) {
   }, []); // 空依赖数组，函数引用始终不变
 
   useEffect(() => {
-    if (!connection) return;
-    
     const currentTrackRef = { current: null as MediaStreamTrack | null };
 
     const trackHandler = (event: RTCTrackEvent) => {
@@ -97,7 +103,7 @@ export function useVoiceChatBusiness(connection: WebRTCConnection) {
     };
 
     // 注册轨道处理器（多监听器模式，与桌面共享并存）
-    const unsubscribe = connection.registerTrackHandler('voice-chat', trackHandler);
+    const unsubscribe = registerTrackHandler('voice-chat', trackHandler);
     
     return () => {
       unsubscribe();
@@ -107,7 +113,7 @@ export function useVoiceChatBusiness(connection: WebRTCConnection) {
         currentTrackRef.current.onunmute = null;
       }
     };
-  }, [connection.registerTrackHandler, handleRemoteAudioTrack]);
+  }, [registerTrackHandler, handleRemoteAudioTrack]);
 
   // 获取本地音频流
   const getLocalAudioStream = useCallback(async (): Promise<MediaStream> => {
@@ -148,7 +154,7 @@ export function useVoiceChatBusiness(connection: WebRTCConnection) {
         
   // 启用语音通话
   const enableVoice = useCallback(async () => {
-    if (state.isVoiceEnabled || !connection) {
+    if (state.isVoiceEnabled) {
       return;
     }
 
@@ -156,7 +162,7 @@ export function useVoiceChatBusiness(connection: WebRTCConnection) {
       updateState({ error: null });
 
       // 检查P2P连接状态
-      if (!connection.isPeerConnected) {
+      if (!isPeerConnected) {
         throw new Error('P2P连接尚未建立，无法启用语音');
       }
 
@@ -174,10 +180,10 @@ export function useVoiceChatBusiness(connection: WebRTCConnection) {
       // 添加音频轨道到P2P连接
       const audioTrack = stream.getAudioTracks()[0];
       if (audioTrack) {
-        const role = connection.currentRoom?.role;
+        const role = currentRoom?.role;
         console.log('[VoiceChat] 📤 添加音频轨道到P2P连接, 当前角色:', role);
         
-        const sender = connection.addTrack(audioTrack, stream);
+        const sender = addTrack(audioTrack, stream);
         audioSenderRef.current = sender;
         
         if (sender) {
@@ -190,7 +196,7 @@ export function useVoiceChatBusiness(connection: WebRTCConnection) {
         
         // 重要：添加音频轨道后，本地必须主动创建 offer
         console.log('[VoiceChat] 📡 [' + role + '] 创建 offer 进行重新协商（添加音频轨道）');
-        const negotiated = await connection.createOfferNow();
+        const negotiated = await createOfferNow();
         console.log('[VoiceChat] 📡 [' + role + '] 重新协商结果:', negotiated);
       }
 
@@ -205,23 +211,23 @@ export function useVoiceChatBusiness(connection: WebRTCConnection) {
       updateState({ error: errorMsg });
       throw error;
     }
-  }, [connection, getLocalAudioStream, state.isVoiceEnabled, updateState]);
+  }, [addTrack, createOfferNow, currentRoom?.role, getLocalAudioStream, isPeerConnected, state.isVoiceEnabled, updateState]);
 
   // 禁用语音通话
   const disableVoice = useCallback(async () => {
     if (!state.isVoiceEnabled) return;
 
-    const role = connection.currentRoom?.role;
+    const role = currentRoom?.role;
 
     // 移除音频轨道
     if (audioSenderRef.current) {
-      connection.removeTrack(audioSenderRef.current);
+      removeTrack(audioSenderRef.current);
       audioSenderRef.current = null;
       
       // 重要：移除音频轨道后，本地必须主动创建 offer
       console.log('[VoiceChat] 📡 [' + role + '] 移除音频轨道后重新协商');
       try {
-        await connection.createOfferNow();
+        await createOfferNow();
       } catch (error) {
         console.error('[VoiceChat] 重新协商失败:', error);
       }
@@ -240,7 +246,7 @@ export function useVoiceChatBusiness(connection: WebRTCConnection) {
       localAudioStream: null,
       isMuted: false,
     });
-  }, [connection, state.isVoiceEnabled, updateState]);
+  }, [createOfferNow, currentRoom?.role, removeTrack, state.isVoiceEnabled, updateState]);
 
   // 切换静音状态
   const toggleMute = useCallback(() => {

@@ -1,7 +1,9 @@
 "use client";
 
+/* eslint-disable @next/next/no-img-element -- Chat images are transient blob/data URLs and bypass the Next image optimizer. */
+
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { useSharedWebRTCManager } from '@/hooks/connection';
+import { useRelayFallbackPolicy, useSharedWebRTCManager } from '@/hooks/connection';
 import { useChatBusiness, type ChatMessage } from '@/hooks/text-transfer';
 import { useURLHandler } from '@/hooks/ui';
 import { Button } from '@/components/ui/button';
@@ -9,14 +11,14 @@ import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast-simple';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
-  MessageSquare, Image, Send, Copy, Check, Upload,
+  MessageSquare, Image as ImageUploadIcon, Send, Copy, Check, Upload,
   X, ImageIcon, Download, Trash2
 } from 'lucide-react';
 import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
 import { generateShortUrl } from '@/lib/short-code';
 import { checkRoomStatus } from '@/lib/room-utils';
-import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
+import { useSiteFeatures } from '@/hooks/useSiteFeatures';
 import { useSecurityConfig, isPasswordRequired, createRoomWithPassword } from '@/hooks/settings/useSecurityConfig';
 import PasswordDialog from '@/components/ui/password-dialog';
 
@@ -172,104 +174,36 @@ export const WebRTCChat: React.FC = () => {
 
   // 连接 + 业务
   const connection = useSharedWebRTCManager();
-  const chat = useChatBusiness(connection);
+  const {
+    clearMessages,
+    messages,
+    peerTyping,
+    sendImage,
+    sendTextMessage,
+    sendTypingStatus,
+  } = useChatBusiness(connection);
+  const { connect, disconnect, isConnecting, isPeerConnected } = connection;
 
   // 站点功能配置
   const { features, config } = useSiteFeatures();
 
-  // 中继降级弹窗状态
-  const [relayDialog, setRelayDialog] = useState<{
-    type: 'confirm' | 'blocked';
-    open: boolean;
-    resolver?: (allowed: boolean) => void;
-  }>({ type: 'confirm', open: false });
-
-  // === 中继降级拦截器：根据站点配置决定 P2P 失败后的行为 ===
-  const configRef = useRef(config);
-  const featuresRef = useRef(features);
-  useEffect(() => { configRef.current = config; }, [config]);
-  useEffect(() => { featuresRef.current = features; }, [features]);
-
-  useEffect(() => {
-    const interceptor = async (): Promise<boolean> => {
-      const cfg = configRef.current;
-      const feats = featuresRef.current;
-      const relayEnabled = isFeatureEnabled(feats, 'relay_enabled', cfg);
-      const autoFallback = cfg.relay_auto_fallback !== 'false';
-
-      if (!relayEnabled) {
-        return new Promise<boolean>((resolve) => {
-          setRelayDialog({ type: 'blocked', open: true, resolver: resolve });
-        });
-      }
-
-      if (!autoFallback) {
-        return new Promise<boolean>((resolve) => {
-          setRelayDialog({ type: 'confirm', open: true, resolver: resolve });
-        });
-      }
-
-      return true;
-    };
-
-    connection.setRelayFallbackInterceptor(interceptor);
-    return () => {
-      connection.setRelayFallbackInterceptor(null);
-    };
-  }, [connection]);
-
-  // 注册 P2P 失败通知回调：根据本地配置决定弹窗行为
-  useEffect(() => {
-    connection.setP2PFailedNotify((reason) => {
-      // 对方已明确拒绝中继 → 始终显示 blocked
-      if (reason === 'p2p-failed') {
-        setRelayDialog(prev => {
-          if (prev.open) return prev;
-          return { type: 'blocked', open: true };
-        });
-        return;
-      }
-
-      // reason === 'fallback-notify'：对方正在决定，本地按自身配置处理
-      const cfg = configRef.current;
-      const feats = featuresRef.current;
-      const relayEnabled = isFeatureEnabled(feats, 'relay_enabled', cfg);
-      const autoFallback = cfg.relay_auto_fallback !== 'false';
-
-      if (!relayEnabled) {
-        setRelayDialog(prev => {
-          if (prev.open) return prev;
-          return { type: 'blocked', open: true };
-        });
-      } else if (!autoFallback) {
-        setRelayDialog(prev => {
-          if (prev.open) return prev;
-          return { type: 'confirm', open: true };
-        });
-      }
-      // else: 自动降级开启 → 不弹窗，等待 relay-request 自动中继
-    });
-    return () => {
-      connection.setP2PFailedNotify(null);
-    };
-  }, [connection]);
-
-  // 中继弹窗确认/关闭处理
-  const handleRelayDialogConfirm = useCallback(() => {
-    relayDialog.resolver?.(true);
-    setRelayDialog(prev => ({ ...prev, open: false, resolver: undefined }));
-  }, [relayDialog.resolver]);
-
-  const handleRelayDialogClose = useCallback(() => {
-    relayDialog.resolver?.(false);
-    setRelayDialog(prev => ({ ...prev, open: false, resolver: undefined }));
-    // P2P 已失败且用户拒绝中继，断开连接并提示
-    connection.disconnect();
+  const handleRelayCancelled = useCallback(() => {
+    disconnect();
     showToast('连接已取消', 'error');
-  }, [relayDialog.resolver, connection, showToast]);
+  }, [disconnect, showToast]);
+  const {
+    dialog: relayDialog,
+    confirm: handleRelayDialogConfirm,
+    cancel: handleRelayDialogClose,
+  } = useRelayFallbackPolicy({
+    connection,
+    features,
+    config,
+    onCancelled: handleRelayCancelled,
+  });
 
   // URL 参数处理
-  const { updateMode, getCurrentRoomCode, clearURLParams } = useURLHandler({
+  const { updateMode } = useURLHandler({
     featureType: 'message',
     onModeChange: setMode,
     onAutoJoinRoom: (code: string) => {
@@ -291,7 +225,7 @@ export const WebRTCChat: React.FC = () => {
   // 新消息时自动滚动
   useEffect(() => {
     scrollToBottom();
-  }, [chat.messages, chat.peerTyping, scrollToBottom]);
+  }, [messages, peerTyping, scrollToBottom]);
 
   // ── 创建房间 - 内部实现 ──
 
@@ -311,14 +245,14 @@ export const WebRTCChat: React.FC = () => {
       const code = data.code!;
       setRoomCode(code);
       setPasswordDialog({ open: false, loading: false, error: '' });
-      await connection.connect(code, 'sender');
+      await connect(code, 'sender');
       showToast(`聊天房间已创建，取件码: ${code}`, 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '创建房间失败', 'error');
     } finally {
       setIsCreating(false);
     }
-  }, [isCreating, connection, showToast]);
+  }, [connect, isCreating, showToast]);
 
   const createRoom = useCallback(async () => {
     if (isPasswordRequired(securityConfig, 'text_transfer')) {
@@ -347,20 +281,20 @@ export const WebRTCChat: React.FC = () => {
         return;
       }
       setRoomCode(finalCode);
-      await connection.connect(finalCode, 'receiver');
+      await connect(finalCode, 'receiver');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '加入房间失败', 'error');
     } finally {
       setIsJoining(false);
     }
-  }, [inputCode, isJoining, connection, showToast]);
+  }, [connect, inputCode, isJoining, showToast]);
 
   // ── 发送消息 ──
 
   const handleSend = useCallback(() => {
     const text = inputText.trim();
-    if (!text || !connection.isPeerConnected) return;
-    if (!chat.sendTextMessage(text)) {
+    if (!text || !isPeerConnected) return;
+    if (!sendTextMessage(text)) {
       showToast('消息内容不能超过 100KB', 'error');
       return;
     }
@@ -370,19 +304,19 @@ export const WebRTCChat: React.FC = () => {
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
-  }, [inputText, connection.isPeerConnected, chat, showToast]);
+  }, [inputText, isPeerConnected, sendTextMessage, showToast]);
 
   // ── 文本输入 ──
 
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInputText(e.target.value);
-    chat.sendTypingStatus();
+    sendTypingStatus();
 
     // 自动调整高度
     const ta = e.target;
     ta.style.height = 'auto';
     ta.style.height = `${Math.min(ta.scrollHeight, 120)}px`;
-  }, [chat]);
+  }, [sendTypingStatus]);
 
   // ── 键盘快捷键 ──
 
@@ -406,15 +340,15 @@ export const WebRTCChat: React.FC = () => {
       showToast('图片不能超过 5MB', 'error');
       return;
     }
-    if (!connection.isPeerConnected) {
+    if (!isPeerConnected) {
       showToast('等待对方加入后才能发送图片', 'error');
       return;
     }
-    if (!chat.sendImage(file)) {
+    if (!sendImage(file)) {
       showToast('图片无法发送，请检查类型、大小和连接状态', 'error');
     }
     e.target.value = '';
-  }, [connection.isPeerConnected, chat, showToast]);
+  }, [isPeerConnected, sendImage, showToast]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
@@ -428,23 +362,23 @@ export const WebRTCChat: React.FC = () => {
             showToast('图片不能超过 5MB', 'error');
             return;
           }
-          if (!connection.isPeerConnected) {
+          if (!isPeerConnected) {
             showToast('等待对方加入后才能发送图片', 'error');
             return;
           }
-          if (!chat.sendImage(file)) {
+          if (!sendImage(file)) {
             showToast('图片无法发送，请检查类型、大小和连接状态', 'error');
           }
         }
         break;
       }
     }
-  }, [connection.isPeerConnected, chat, showToast]);
+  }, [isPeerConnected, sendImage, showToast]);
 
   const handleClearMessages = useCallback(() => {
     setPreviewImage(null);
-    chat.clearMessages();
-  }, [chat]);
+    clearMessages();
+  }, [clearMessages]);
 
   // ── 复制分享链接 ──
 
@@ -466,7 +400,6 @@ export const WebRTCChat: React.FC = () => {
     : '';
 
   // 判断阶段
-  const isConnected = connection.isConnected || connection.isPeerConnected;
   const isSetup = !roomCode;
 
   // ─────────────────────────────────────
@@ -481,7 +414,7 @@ export const WebRTCChat: React.FC = () => {
           <div className="bg-white/80 backdrop-blur-sm rounded-xl p-1 shadow-lg">
             <Button
               variant={mode === 'send' ? 'default' : 'ghost'}
-              onClick={() => updateMode('send' as any)}
+              onClick={() => updateMode('send')}
               className="px-4 sm:px-6 py-2 rounded-lg text-sm"
             >
               <Upload className="w-4 h-4 mr-1.5 sm:mr-2" />
@@ -489,7 +422,7 @@ export const WebRTCChat: React.FC = () => {
             </Button>
             <Button
               variant={mode === 'receive' ? 'default' : 'ghost'}
-              onClick={() => updateMode('receive' as any)}
+              onClick={() => updateMode('receive')}
               className="px-4 sm:px-6 py-2 rounded-lg text-sm"
             >
               <Download className="w-4 h-4 mr-1.5 sm:mr-2" />
@@ -527,10 +460,10 @@ export const WebRTCChat: React.FC = () => {
                 <p className="text-slate-500 mb-4 sm:mb-8 text-sm">创建房间后双方可以互相发送文字和图片</p>
                 <Button
                   onClick={createRoom}
-                  disabled={isCreating || connection.isConnecting}
+                  disabled={isCreating || isConnecting}
                   className="px-8 py-3 bg-gradient-to-r from-blue-500 to-indigo-500 hover:from-blue-600 hover:to-indigo-600 text-white text-base font-medium rounded-xl shadow-lg transition-all hover:shadow-xl hover:scale-105 disabled:opacity-50 disabled:scale-100"
                 >
-                  {isCreating || connection.isConnecting ? (
+                  {isCreating || isConnecting ? (
                     <div className="flex items-center gap-2">
                       <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
                       创建中...
@@ -580,7 +513,7 @@ export const WebRTCChat: React.FC = () => {
                     placeholder="请输入取件码"
                     className="text-center text-2xl sm:text-3xl tracking-[0.3em] sm:tracking-[0.5em] font-mono h-12 sm:h-16 border-2 border-slate-200 rounded-xl focus:border-emerald-500 focus:ring-emerald-500 bg-white/80 backdrop-blur-sm"
                     maxLength={6}
-                    disabled={isJoining || connection.isConnecting}
+                    disabled={isJoining || isConnecting}
                   />
                   <p className="text-center text-xs text-slate-400 mt-2">
                     {inputCode.length}/6 位
@@ -589,10 +522,10 @@ export const WebRTCChat: React.FC = () => {
 
                 <Button
                   type="submit"
-                  disabled={inputCode.length !== 6 || isJoining || connection.isConnecting}
+                  disabled={inputCode.length !== 6 || isJoining || isConnecting}
                   className="w-full h-11 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white text-base font-medium rounded-xl shadow-lg transition-all hover:shadow-xl hover:scale-105 disabled:opacity-50 disabled:scale-100"
                 >
-                  {isJoining || connection.isConnecting ? (
+                  {isJoining || isConnecting ? (
                     <div className="flex items-center gap-2">
                       <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
                       连接中...
@@ -613,7 +546,7 @@ export const WebRTCChat: React.FC = () => {
       {/* ── 阶段 2: 房间已创建/加入 ── */}
       {!isSetup && (
         <div className="animate-fade-in-up">
-          {!connection.isPeerConnected ? (
+          {!isPeerConnected ? (
             /* ── 等待对方加入: loading + QR 一体卡片 ── */
             <div className="bg-white/80 backdrop-blur-sm rounded-xl p-4 sm:p-6 shadow-lg border border-white/20">
               {/* 标题栏 */}
@@ -692,7 +625,7 @@ export const WebRTCChat: React.FC = () => {
                 <div className="flex items-center space-x-4">
                   <Button
                     onClick={handleClearMessages}
-                    disabled={chat.messages.length === 0}
+                    disabled={messages.length === 0}
                     variant="ghost"
                     size="sm"
                     className="text-slate-500 hover:text-red-500 hover:bg-red-50"
@@ -713,7 +646,7 @@ export const WebRTCChat: React.FC = () => {
                   className="h-[320px] sm:h-[400px] md:h-[480px] overflow-y-auto p-3 sm:p-4 space-y-3"
                   style={{ scrollbarWidth: 'thin' }}
                 >
-                  {chat.messages.length === 0 ? (
+                  {messages.length === 0 ? (
                     <div className="flex flex-col items-center justify-center h-full text-slate-400 space-y-4">
                       <MessageSquare className="w-12 h-12 text-slate-300" />
                       <p className="text-center text-sm">
@@ -724,7 +657,7 @@ export const WebRTCChat: React.FC = () => {
                       </p>
                     </div>
                   ) : (
-                    chat.messages.map((msg) => (
+                    messages.map((msg) => (
                       <ChatBubble
                         key={`${msg.sender}:${msg.type}:${msg.id}`}
                         message={msg}
@@ -734,7 +667,7 @@ export const WebRTCChat: React.FC = () => {
                   )}
 
                   {/* 打字指示器 */}
-                  {chat.peerTyping && <TypingIndicator />}
+                  {peerTyping && <TypingIndicator />}
 
                   <div ref={messagesEndRef} />
                 </div>
@@ -750,7 +683,7 @@ export const WebRTCChat: React.FC = () => {
                       className="h-10 w-10 p-0 flex-shrink-0 text-slate-500 hover:text-blue-500 hover:bg-blue-50 rounded-xl"
                       title="发送图片"
                     >
-                      <Image className="w-5 h-5" />
+                      <ImageUploadIcon className="w-5 h-5" />
                     </Button>
 
                     {/* 文本输入 */}
@@ -794,6 +727,7 @@ export const WebRTCChat: React.FC = () => {
           onClick={() => setPreviewImage(null)}
         >
           <div className="relative max-w-[90vw] max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
+            {/* Peer previews are transient blob/data URLs and bypass the Next image optimizer. */}
             <img
               src={previewImage}
               alt="预览"

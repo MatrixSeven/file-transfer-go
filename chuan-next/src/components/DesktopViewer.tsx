@@ -11,6 +11,17 @@ interface DesktopViewerProps {
   onDisconnect: () => void;
 }
 
+interface LegacyFullscreenDocument extends Document {
+  webkitExitFullscreen?: () => void | Promise<void>;
+}
+
+interface LegacyFullscreenVideo extends HTMLVideoElement {
+  webkitRequestFullscreen?: () => void | Promise<void>;
+  webkitEnterFullscreen?: () => void | Promise<void>;
+  webkitExitFullscreen?: () => void | Promise<void>;
+  exitFullscreen?: () => void | Promise<void>;
+}
+
 export default function DesktopViewer({ 
   stream, 
   isConnected, 
@@ -30,7 +41,7 @@ export default function DesktopViewer({
     fps: number;
   }>({ resolution: '0x0', fps: 0 });
 
-  const hideControlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const hideControlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 设置视频流
   useEffect(() => {
@@ -87,17 +98,19 @@ export default function DesktopViewer({
         console.log('[DesktopViewer] 📹 视频暂停');
         setIsPlaying(false);
       };
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
       const handleError = (e: Event) => {
         console.error('[DesktopViewer] 📹 视频播放错误:', e);
         // 尝试重新加载流
         console.log('[DesktopViewer] 🔄 尝试重新加载视频流');
-        setTimeout(() => {
-          if (videoRef.current && stream) {
-            videoRef.current.srcObject = null;
-            videoRef.current.srcObject = stream;
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => {
+          if (stream) {
+            video.srcObject = null;
+            video.srcObject = stream;
             if (!hasAttemptedAutoplayRef.current) {
               hasAttemptedAutoplayRef.current = true;
-              videoRef.current.play()
+              video.play()
                 .then(() => {
                   console.log('[DesktopViewer] ✅ 重新加载后视频播放成功');
                   setIsPlaying(true);
@@ -127,6 +140,7 @@ export default function DesktopViewer({
         video.removeEventListener('play', handlePlay);
         video.removeEventListener('pause', handlePause);
         video.removeEventListener('error', handleError);
+        if (retryTimer) clearTimeout(retryTimer);
       };
     } else if (videoRef.current && !stream) {
       console.log('[DesktopViewer] ❌ 清除视频流');
@@ -165,6 +179,7 @@ export default function DesktopViewer({
 
   // 全屏相关处理
   useEffect(() => {
+    let restoreTimer: ReturnType<typeof setTimeout> | null = null;
     const handleFullscreenChange = () => {
       const isCurrentlyFullscreen = !!document.fullscreenElement;
       setIsFullscreen(isCurrentlyFullscreen);
@@ -177,7 +192,8 @@ export default function DesktopViewer({
         setShowControls(true);
         
         // 延迟检查视频状态，确保全屏切换完成
-        setTimeout(() => {
+        if (restoreTimer) clearTimeout(restoreTimer);
+        restoreTimer = setTimeout(() => {
           if (videoRef.current && stream) {
             console.log('[DesktopViewer] 🔄 退出全屏，检查视频状态');
             
@@ -207,6 +223,7 @@ export default function DesktopViewer({
     
     return () => {
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      if (restoreTimer) clearTimeout(restoreTimer);
     };
   }, [stream]);
 
@@ -227,20 +244,72 @@ export default function DesktopViewer({
     }
   }, [isFullscreen]);
 
+  // 退出全屏
+  const exitFullscreen = useCallback(async () => {
+    const legacyDocument = document as LegacyFullscreenDocument;
+    const video = videoRef.current as LegacyFullscreenVideo | null;
+    try {
+      // 退出标准全屏
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+      // 退出iOS全屏模式
+      if (legacyDocument.webkitExitFullscreen) {
+        await legacyDocument.webkitExitFullscreen();
+      }
+      // 退出视频全屏模式
+      if (video?.webkitExitFullscreen) {
+        await video.webkitExitFullscreen();
+      }
+      // 退出Android全屏模式
+      if (video?.exitFullscreen) {
+        await video.exitFullscreen();
+      }
+    } catch (error) {
+      console.error('[DesktopViewer] 退出全屏失败:', error);
+    }
+  }, []);
+
+  // 切换全屏
+  const toggleFullscreen = useCallback(async () => {
+    const video = videoRef.current as LegacyFullscreenVideo | null;
+    if (!video) return;
+
+    try {
+      if (isFullscreen) {
+        await exitFullscreen();
+      } else if (video.requestFullscreen) {
+        await video.requestFullscreen();
+      } else if (video.webkitRequestFullscreen) {
+        await video.webkitRequestFullscreen();
+      } else if (video.webkitEnterFullscreen) {
+        await video.webkitEnterFullscreen();
+      }
+    } catch (error) {
+      console.error('[DesktopViewer] 全屏切换失败:', error);
+    }
+  }, [exitFullscreen, isFullscreen]);
+
+  // 切换静音
+  const toggleMute = useCallback(() => {
+    if (videoRef.current) {
+      videoRef.current.muted = !videoRef.current.muted;
+      setIsMuted(videoRef.current.muted);
+    }
+  }, []);
+
   // 键盘快捷键
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       switch (event.key) {
         case 'Escape':
-          if (isFullscreen) {
-            exitFullscreen();
-          }
+          if (isFullscreen) void exitFullscreen();
           break;
         case 'f':
         case 'F':
           if (event.ctrlKey) {
             event.preventDefault();
-            toggleFullscreen();
+            void toggleFullscreen();
           }
           break;
         case 'm':
@@ -254,88 +323,8 @@ export default function DesktopViewer({
     };
 
     document.addEventListener('keydown', handleKeyDown);
-    
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isFullscreen]);
-
-  // 切换全屏
-  const toggleFullscreen = useCallback(async () => {
-    if (!videoRef.current) return;
-
-    try {
-      if (isFullscreen) {
-        // 退出全屏
-        if (document.fullscreenElement) {
-          await document.exitFullscreen();
-        }
-        // 退出iOS全屏模式
-        if ((document as any).webkitExitFullscreen) {
-          await (document as any).webkitExitFullscreen();
-        }
-        // 退出视频全屏模式
-        if ((videoRef.current as any).webkitExitFullscreen) {
-          await (videoRef.current as any).webkitExitFullscreen();
-        }
-        // 退出Android全屏模式
-        if ((videoRef.current as any).exitFullscreen) {
-          await (videoRef.current as any).exitFullscreen();
-        }
-      } else {
-        // 进入标准全屏
-        if (videoRef.current.requestFullscreen) {
-          await videoRef.current.requestFullscreen();
-        }
-        // 进入iOS全屏模式
-        else if ((videoRef.current as any).webkitRequestFullscreen) {
-          await (videoRef.current as any).webkitRequestFullscreen();
-        }
-        // 进入iOS视频全屏模式
-        else if ((videoRef.current as any).webkitEnterFullscreen) {
-          await (videoRef.current as any).webkitEnterFullscreen();
-        }
-        // 进入Android全屏模式
-        else if ((videoRef.current as any).requestFullscreen) {
-          await (videoRef.current as any).requestFullscreen();
-        }
-      }
-    } catch (error) {
-      console.error('[DesktopViewer] 全屏切换失败:', error);
-    }
-  }, [isFullscreen]);
-
-  // 退出全屏
-  const exitFullscreen = useCallback(async () => {
-    try {
-      // 退出标准全屏
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      }
-      // 退出iOS全屏模式
-      if ((document as any).webkitExitFullscreen) {
-        await (document as any).webkitExitFullscreen();
-      }
-      // 退出视频全屏模式
-      if (videoRef.current && (videoRef.current as any).webkitExitFullscreen) {
-        await (videoRef.current as any).webkitExitFullscreen();
-      }
-      // 退出Android全屏模式
-      if (videoRef.current && (videoRef.current as any).exitFullscreen) {
-        await (videoRef.current as any).exitFullscreen();
-      }
-    } catch (error) {
-      console.error('[DesktopViewer] 退出全屏失败:', error);
-    }
-  }, []);
-
-  // 切换静音
-  const toggleMute = useCallback(() => {
-    if (videoRef.current) {
-      videoRef.current.muted = !videoRef.current.muted;
-      setIsMuted(videoRef.current.muted);
-    }
-  }, []);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [exitFullscreen, isFullscreen, toggleFullscreen, toggleMute]);
 
   // 手动播放视频
   const handleManualPlay = useCallback(() => {

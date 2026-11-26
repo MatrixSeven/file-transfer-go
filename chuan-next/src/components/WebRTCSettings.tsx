@@ -333,7 +333,7 @@ export default function WebRTCSettings() {
     try {
       addIceServer(config);
       showToast('ICE服务器添加成功', 'success');
-    } catch (error) {
+    } catch {
       showToast('添加失败，请重试', 'error');
     }
   };
@@ -367,7 +367,7 @@ export default function WebRTCSettings() {
     try {
       resetToDefault();
       showToast('已恢复默认配置', 'success');
-    } catch (error) {
+    } catch {
       showToast('恢复默认配置失败', 'error');
     }
   };

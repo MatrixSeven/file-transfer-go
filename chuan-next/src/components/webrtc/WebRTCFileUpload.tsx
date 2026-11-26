@@ -2,13 +2,13 @@
 
 import React, { useState, useRef, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
-import { Upload, FileText, Image, Video, Music, Archive, X } from 'lucide-react';
+import { Upload, FileText, Image as ImageIcon, Video, Music, Archive, X } from 'lucide-react';
 import RoomInfoDisplay from '@/components/RoomInfoDisplay';
 import { ConnectionStatus } from '@/components/ConnectionStatus';
 import type { FileInfo } from '@/types';
 
 const getFileIcon = (mimeType: string) => {
-  if (mimeType.startsWith('image/')) return <Image className="w-5 h-5 text-white" />;
+  if (mimeType.startsWith('image/')) return <ImageIcon className="w-5 h-5 text-white" />;
   if (mimeType.startsWith('video/')) return <Video className="w-5 h-5 text-white" />;
   if (mimeType.startsWith('audio/')) return <Music className="w-5 h-5 text-white" />;
   if (mimeType.includes('zip') || mimeType.includes('rar')) return <Archive className="w-5 h-5 text-white" />;
@@ -208,7 +208,6 @@ export function WebRTCFileUpload({
           {selectedFiles.map((file, index) => {
             // 选择状态管理器保证 File 与 FileInfo 使用同一稳定顺序/ID 绑定。
             const fileInfo = fileList[index];
-            const isTransferringThisFile = fileInfo?.status === 'downloading';
             const currentProgress = fileInfo?.progress || 0;
             const fileStatus = fileInfo?.status || 'ready';
             const currentSpeed = fileInfo?.speed;

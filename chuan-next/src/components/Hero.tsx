@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { Github, Globe, HelpCircle } from 'lucide-react';
+import { Github, Globe } from 'lucide-react';
 import Link from 'next/link';
 
 export default function Hero() {

@@ -19,32 +19,39 @@ export default function VoiceChatPanel({
   className = '',
 }: VoiceChatPanelProps) {
   const voiceChat = useVoiceChatBusiness(connection);
+  const {
+    disableVoice,
+    enableVoice,
+    isVoiceEnabled,
+    setRemoteAudioRef,
+    toggleMute,
+  } = voiceChat;
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
 
   // 设置远程音频元素引用
   useEffect(() => {
     if (remoteAudioRef.current) {
-      voiceChat.setRemoteAudioRef(remoteAudioRef.current);
+      setRemoteAudioRef(remoteAudioRef.current);
     }
-  }, [voiceChat.setRemoteAudioRef]);
+  }, [setRemoteAudioRef]);
 
   // 启用/禁用语音
   const handleToggleVoice = useCallback(async () => {
     try {
-      if (voiceChat.isVoiceEnabled) {
-        await voiceChat.disableVoice();
+      if (isVoiceEnabled) {
+        await disableVoice();
       } else {
-        await voiceChat.enableVoice();
+        await enableVoice();
       }
     } catch (error) {
       console.error('[VoiceChatPanel] 语音切换失败:', error);
     }
-  }, [voiceChat]);
+  }, [disableVoice, enableVoice, isVoiceEnabled]);
 
   // 切换静音
   const handleToggleMute = useCallback(() => {
-    voiceChat.toggleMute();
-  }, [voiceChat]);
+    toggleMute();
+  }, [toggleMute]);
 
   return (
     <div className={`bg-white/90 backdrop-blur-sm rounded-xl p-3 sm:p-4 border border-slate-200 ${className}`}>

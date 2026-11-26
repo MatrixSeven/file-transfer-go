@@ -3,7 +3,7 @@ import { useToast } from '@/components/ui/toast-simple';
 import { validateRoomCode, checkRoomStatus } from '@/lib/room-utils';
 
 interface UseRoomConnectionProps {
-  connect: (code: string, role: 'sender' | 'receiver') => void;
+  connect: (code: string, role: 'sender' | 'receiver') => Promise<void>;
   isConnecting: boolean;
   isConnected: boolean;
 }
@@ -42,7 +42,7 @@ export const useRoomConnection = ({ connect, isConnecting, isConnected }: UseRoo
       }
       
       console.log('房间状态检查通过，开始连接...');
-      connect(code.trim(), 'receiver');
+      await connect(code.trim(), 'receiver');
       showToast(`正在连接到房间: ${code.trim()}`, "success");
       
     } catch (error) {

@@ -11,11 +11,12 @@ import { ConnectionStatus } from '@/components/ConnectionStatus';
 import VoiceChatPanel from '@/components/VoiceChatPanel';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { validateRoomCode, checkRoomStatus, handleNetworkError } from '@/lib/room-utils';
+import type { WebRTCConnection } from '@/hooks/connection/types';
 
 interface WebRTCDesktopReceiverProps {
   className?: string;
   initialCode?: string; // 支持从URL参数传入的房间代码
-  onConnectionChange?: (connection: any) => void;
+  onConnectionChange?: (connection: WebRTCConnection) => void;
 }
 
 export default function WebRTCDesktopReceiver({ className, initialCode, onConnectionChange }: WebRTCDesktopReceiverProps) {
@@ -28,13 +29,23 @@ export default function WebRTCDesktopReceiver({ className, initialCode, onConnec
 
   // 使用桌面共享业务逻辑
   const desktopShare = useDesktopShareBusiness();
+  const {
+    isConnecting,
+    isPeerConnected,
+    isViewing,
+    isWebSocketConnected,
+    joinSharing,
+    stopViewing,
+    webRTCConnection,
+    webRTCError,
+  } = desktopShare;
 
   // 通知父组件连接状态变化
   useEffect(() => {
-    if (onConnectionChange && desktopShare.webRTCConnection) {
-      onConnectionChange(desktopShare.webRTCConnection);
+    if (onConnectionChange && webRTCConnection) {
+      onConnectionChange(webRTCConnection);
     }
-  }, [onConnectionChange, desktopShare.isWebSocketConnected, desktopShare.isPeerConnected, desktopShare.isConnecting]);
+  }, [isConnecting, isPeerConnected, isWebSocketConnected, onConnectionChange, webRTCConnection]);
 
   // 加入观看
   const handleJoinViewing = useCallback(async () => {
@@ -48,7 +59,7 @@ export default function WebRTCDesktopReceiver({ className, initialCode, onConnec
     }
 
     // 防止重复调用 - 检查是否已经在连接或已连接
-    if (desktopShare.isConnecting || desktopShare.isViewing || isJoiningRoom) {
+    if (isConnecting || isViewing || isJoiningRoom) {
       console.log('已在连接中或已连接，跳过重复的房间状态检查');
       return;
     }
@@ -67,7 +78,7 @@ export default function WebRTCDesktopReceiver({ className, initialCode, onConnec
       console.log('[DesktopShareReceiver] 房间状态检查通过，开始连接...');
       setIsLoading(true);
       
-      await desktopShare.joinSharing(trimmedCode.toUpperCase());
+      await joinSharing(trimmedCode.toUpperCase());
       console.log('[DesktopShareReceiver] 加入观看成功');
       
       showToast('已加入桌面共享', 'success');
@@ -79,13 +90,13 @@ export default function WebRTCDesktopReceiver({ className, initialCode, onConnec
       setIsLoading(false);
       setIsJoiningRoom(false);
     }
-  }, [desktopShare, inputCode, isJoiningRoom, showToast]);
+  }, [inputCode, isConnecting, isJoiningRoom, isViewing, joinSharing, showToast]);
 
   // 停止观看
   const handleStopViewing = useCallback(async () => {
     try {
       setIsLoading(true);
-      await desktopShare.stopViewing();
+      await stopViewing();
       showToast('已退出桌面共享', 'success');
       setInputCode('');
     } catch (error) {
@@ -94,40 +105,40 @@ export default function WebRTCDesktopReceiver({ className, initialCode, onConnec
     } finally {
       setIsLoading(false);
     }
-  }, [desktopShare, showToast]);
+  }, [showToast, stopViewing]);
 
   // 监听发送方退出：当正在观看时检测到错误为"对方已退出共享"
   useEffect(() => {
-    if (desktopShare.isViewing && desktopShare.webRTCError === '对方已退出共享') {
+    if (isViewing && webRTCError === '对方已退出共享') {
       console.log('[DesktopShareReceiver] 检测到发送方已退出共享');
       setShowPeerLeftDialog(true);
     }
-  }, [desktopShare.isViewing, desktopShare.webRTCError]);
+  }, [isViewing, webRTCError]);
 
   // 确认发送方退出后回到初始页面
   const handlePeerLeftConfirm = useCallback(async () => {
     setShowPeerLeftDialog(false);
     try {
-      await desktopShare.stopViewing();
+      await stopViewing();
     } catch {
       // ignore
     }
     setInputCode('');
     hasTriedAutoJoin.current = false;
-  }, [desktopShare]);
+  }, [stopViewing]);
 
   // 如果有初始代码且还未加入观看，自动尝试加入
   React.useEffect(() => {
     console.log('[WebRTCDesktopReceiver] useEffect 触发, 参数:', {
       initialCode,
-      isViewing: desktopShare.isViewing,
-      isConnecting: desktopShare.isConnecting,
+      isViewing,
+      isConnecting,
       isJoiningRoom,
       hasTriedAutoJoin: hasTriedAutoJoin.current
     });
     
     const autoJoin = async () => {
-      if (initialCode && !desktopShare.isViewing && !desktopShare.isConnecting && !isJoiningRoom && !hasTriedAutoJoin.current) {
+      if (initialCode && !isViewing && !isConnecting && !isJoiningRoom && !hasTriedAutoJoin.current) {
         hasTriedAutoJoin.current = true;
         const trimmedCode = initialCode.trim();
         
@@ -153,7 +164,7 @@ export default function WebRTCDesktopReceiver({ className, initialCode, onConnec
           console.log('[WebRTCDesktopReceiver] 房间验证通过，开始自动连接...');
           setIsLoading(true);
           
-          await desktopShare.joinSharing(trimmedCode.toUpperCase());
+          await joinSharing(trimmedCode.toUpperCase());
           console.log('[WebRTCDesktopReceiver] 自动加入观看成功');
           showToast('已加入桌面共享', 'success');
         } catch (error) {
@@ -167,8 +178,8 @@ export default function WebRTCDesktopReceiver({ className, initialCode, onConnec
       } else {
         console.log('[WebRTCDesktopReceiver] 不满足自动加入条件:', {
           hasInitialCode: !!initialCode,
-          notViewing: !desktopShare.isViewing,
-          notConnecting: !desktopShare.isConnecting,
+          notViewing: !isViewing,
+          notConnecting: !isConnecting,
           notJoiningRoom: !isJoiningRoom,
           notTriedBefore: !hasTriedAutoJoin.current
         });
@@ -176,7 +187,7 @@ export default function WebRTCDesktopReceiver({ className, initialCode, onConnec
     };
     
     autoJoin();
-  }, [initialCode, desktopShare.isViewing, desktopShare.isConnecting, isJoiningRoom]); // 添加isJoiningRoom依赖
+  }, [initialCode, isConnecting, isJoiningRoom, isViewing, joinSharing, showToast]);
 
   
   return (

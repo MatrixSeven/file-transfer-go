@@ -21,6 +21,7 @@ import {
   P2P_CONNECTING_TIMEOUT_MS,
   PEER_CONNECTED_GUARD_MS,
   RELAY_CONNECT_TIMEOUT_MS,
+  SIGNALING_CONNECT_TIMEOUT_MS,
 } from './connectionPolicy';
 import { isCurrentSocketEvent } from './socketEventAdmission';
 import {
@@ -51,6 +52,10 @@ import {
   isReservedServerControlType,
   isTrustedServerControlMessage,
 } from './serverControl';
+import {
+  SignalingAttemptCancelledError,
+  SignalingOpenWaiter,
+} from './signalingOpenWaiter';
 
 type ConnectionPhase =
   | 'idle'
@@ -140,7 +145,7 @@ export function useWebRTCConnectionCore(
 ): WebRTCConnectionCore {
   const wsRef = useRef<WebSocket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
-  const timeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const signalingOpenWaiterRef = useRef<SignalingOpenWaiter | null>(null);
   const relayTokenRef = useRef<string | null>(null);
   const protocolVersionRef = useRef<number>(WEBRTC_PROTOCOL_VERSION);
   const signalingLifecycleRef = useRef(initialSignalingLifecycleState());
@@ -567,11 +572,8 @@ export function useWebRTCConnectionCore(
     signalingAttempts.invalidate();
     sessionIceConfigs.clear();
     peerConnectionCreations.clear();
-    
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
+    signalingOpenWaiterRef.current?.cancel();
+    signalingOpenWaiterRef.current = null;
     
     if (p2pFailureTimeout.current) {
       clearTimeout(p2pFailureTimeout.current);
@@ -1400,8 +1402,14 @@ export function useWebRTCConnectionCore(
     // 如果正在连接中，避免重复连接
     const state = stateManager.getState();
     if (state.isConnecting) {
-      console.warn('[ConnectionCore] ⚠️ 正在连接中，跳过重复连接请求');
-      return;
+      const room = currentRoom.current;
+      const waiter = signalingOpenWaiterRef.current;
+      if (room?.code === roomCode && room.role === role && waiter) {
+        console.log('[ConnectionCore] ♻️ 复用当前房间的信令连接尝试');
+        await waiter.promise;
+        return;
+      }
+      throw new Error('另一个房间正在连接，请等待当前连接完成');
     }
 
     // 检查是否是重新连接（页面关闭后重新打开）
@@ -1430,6 +1438,9 @@ export function useWebRTCConnectionCore(
       return;
     }
 
+    let connectingSocket: WebSocket | null = null;
+    let openWaiter: SignalingOpenWaiter | null = null;
+
     try {
       // 连接 WebSocket - 使用动态URL
       const baseWsUrl = getWsUrl();
@@ -1447,11 +1458,14 @@ export function useWebRTCConnectionCore(
       const wsUrl = `${baseWsUrl}/api/ws/webrtc?${signalingQuery.toString()}`;
       console.log('[ConnectionCore] 🌐 连接WebSocket:', wsUrl);
       const ws = new WebSocket(wsUrl);
+      connectingSocket = ws;
       if (!signalingAttempts.bindSocket(attempt, ws)) {
         ws.close();
         return;
       }
       wsRef.current = ws;
+      openWaiter = new SignalingOpenWaiter(SIGNALING_CONNECT_TIMEOUT_MS);
+      signalingOpenWaiterRef.current = openWaiter;
 
       const isCurrentAttempt = (peer?: RTCPeerConnection) => (
         signalingAttempts.isCurrent(attempt, ws, peer)
@@ -1472,6 +1486,10 @@ export function useWebRTCConnectionCore(
           isConnecting: false,  // WebSocket连接成功即表示初始连接完成
           isConnected: true     // 可以开始后续操作
         });
+        openWaiter?.open();
+        if (signalingOpenWaiterRef.current === openWaiter) {
+          signalingOpenWaiterRef.current = null;
+        }
         
         // 如果是重新连接且是发送方，检查是否有接收方在等待
         if (reconnectState.isReconnect && reconnectState.role === 'sender') {
@@ -1934,10 +1952,12 @@ export function useWebRTCConnectionCore(
           isConnecting: false,
           canRetry: true,
         });
+        openWaiter?.fail(new Error(signalingLifecycleRef.current.error || '信令连接失败'));
       };
 
       ws.onclose = (event) => {
         if (!isCurrentAttempt()) return;
+        openWaiter?.fail(new Error(event.reason || '信令连接在建立前关闭'));
         sessionIceConfigs.clear(attempt);
         revokeRoutePublication(attempt);
         signalingAttempts.invalidate(attempt);
@@ -1974,8 +1994,14 @@ export function useWebRTCConnectionCore(
         }
       };
 
+      await openWaiter.promise;
+
     } catch (error) {
-      if (!signalingAttempts.isCurrent(attempt)) return;
+      if (signalingOpenWaiterRef.current === openWaiter) {
+        signalingOpenWaiterRef.current = null;
+      }
+      if (error instanceof SignalingAttemptCancelledError) return;
+      if (!signalingAttempts.isCurrent(attempt)) throw error;
       sessionIceConfigs.clear(attempt);
       console.error('[ConnectionCore] 连接失败:', error);
       stateManager.updateState({
@@ -1983,6 +2009,10 @@ export function useWebRTCConnectionCore(
         isConnecting: false,
         canRetry: true
       });
+      if (connectingSocket && connectingSocket.readyState < WebSocket.CLOSING) {
+        connectingSocket.close();
+      }
+      throw error;
     }
   }, [
     dataChannelManager,

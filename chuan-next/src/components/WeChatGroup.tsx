@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable @next/next/no-img-element -- The QR source is configured at runtime and may be an external URL. */
+
 import React from 'react';
 import { Users } from 'lucide-react';
 

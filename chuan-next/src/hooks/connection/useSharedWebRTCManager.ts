@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useCallback, useContext, useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useWebRTCStore, type WebRTCStateManager } from '../ui/webRTCStore';
 import { useWebRTCDataChannelManager } from './useWebRTCDataChannelManager';
 import { useWebRTCTrackManager } from './useWebRTCTrackManager';
@@ -9,20 +10,21 @@ import type { WebRTCConnection, TrackHandler, Unsubscribe } from './types';
 
 export type { WebRTCConnection };
 
+type WebRTCConnectionController = Omit<WebRTCConnection, keyof ReturnType<WebRTCStateManager['getState']>>;
+
 interface OwnedWebRTCConnection {
-  readonly connection: WebRTCConnection;
+  readonly controller: WebRTCConnectionController;
   dispose(): void;
 }
 
 /** @internal Only WebRTCConnectionProvider may provide this context. */
-export const WebRTCConnectionContext = createContext<WebRTCConnection | null>(null);
+export const WebRTCConnectionContext = createContext<WebRTCConnectionController | null>(null);
 
 /**
  * Creates the one page-owned connection graph. This hook is intentionally not
  * re-exported from the public connection barrel; consumers must use context.
  */
 export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
-  const store = useWebRTCStore();
   const stateManager: WebRTCStateManager = useMemo(() => ({
     getState: () => {
       const state = useWebRTCStore.getState();
@@ -91,23 +93,10 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
     trackManager.dispose();
   }, [connectionCore, dataChannelManager, trackManager]);
 
-  const connection = useMemo<WebRTCConnection>(() => ({
+  const controller = useMemo<WebRTCConnectionController>(() => ({
     get transportEpoch() {
       return connectionCore.transportEpoch;
     },
-    isConnected: store.isConnected,
-    isConnecting: store.isConnecting,
-    isWebSocketConnected: store.isWebSocketConnected,
-    isPeerConnected: store.isPeerConnected,
-    error: store.error,
-    canRetry: store.canRetry,
-    transportMode: store.transportMode,
-    transferActive: store.transferActive,
-    currentRoom: store.currentRoom,
-    routeSnapshot: store.routeSnapshot,
-    serverNetworkHint: store.serverNetworkHint,
-    routeRecommendation: store.routeRecommendation,
-
     connect: connectionCore.connect,
     disconnect,
     retry: connectionCore.retry,
@@ -137,22 +126,10 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
     disconnect,
     registerTrackHandler,
     stateManager,
-    store.canRetry,
-    store.currentRoom,
-    store.error,
-    store.isConnected,
-    store.isConnecting,
-    store.isPeerConnected,
-    store.isWebSocketConnected,
-    store.routeRecommendation,
-    store.routeSnapshot,
-    store.serverNetworkHint,
-    store.transferActive,
-    store.transportMode,
     trackManager,
   ]);
 
-  return useMemo(() => ({ connection, dispose }), [connection, dispose]);
+  return useMemo(() => ({ controller, dispose }), [controller, dispose]);
 }
 
 /**
@@ -160,12 +137,34 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
  * error because silently creating a fallback would split transport ownership.
  */
 export function useSharedWebRTCManager(): WebRTCConnection {
-  const connection = useContext(WebRTCConnectionContext);
-  if (!connection) {
+  const controller = useContext(WebRTCConnectionContext);
+  const state = useWebRTCStore(useShallow(current => ({
+    isConnected: current.isConnected,
+    isConnecting: current.isConnecting,
+    isWebSocketConnected: current.isWebSocketConnected,
+    isPeerConnected: current.isPeerConnected,
+    error: current.error,
+    canRetry: current.canRetry,
+    transportMode: current.transportMode,
+    transferActive: current.transferActive,
+    currentRoom: current.currentRoom,
+    routeSnapshot: current.routeSnapshot,
+    serverNetworkHint: current.serverNetworkHint,
+    routeRecommendation: current.routeRecommendation,
+  })));
+
+  if (!controller) {
     throw new Error(
       'useSharedWebRTCManager must be used within WebRTCConnectionProvider. '
       + 'Wrap the page at its client boundary instead of creating a local connection manager.',
     );
   }
-  return connection;
+
+  return useMemo<WebRTCConnection>(() => ({
+    ...controller,
+    ...state,
+    get transportEpoch() {
+      return controller.transportEpoch;
+    },
+  }), [controller, state]);
 }

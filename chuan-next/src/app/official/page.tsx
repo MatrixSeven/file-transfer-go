@@ -52,24 +52,6 @@ const features = [
   },
 ];
 
-const steps = [
-  {
-    index: "01",
-    title: "选择模式",
-    description: "发送方进入文件、消息或桌面标签；接收方只需要打开对应入口。",
-  },
-  {
-    index: "02",
-    title: "生成取件码",
-    description: "系统创建房间并生成 6 位取件码，也支持通过链接直接进入目标场景。",
-  },
-  {
-    index: "03",
-    title: "建立连接并传输",
-    description: "双方连接后优先尝试 P2P，建立成功即开始传输；网络受限时自动降级到中继。",
-  },
-];
-
 const routeExamples = [
   "/?type=file&mode=send",
   "/?type=text&mode=receive",

@@ -20,6 +20,8 @@ export type Unsubscribe = () => void;
 /** WebRTC JSON 消息 */
 export interface WebRTCMessage {
   type: string;
+  // Channel-specific handlers validate this untrusted protocol boundary.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   payload: any;
   channel?: string;
 }
