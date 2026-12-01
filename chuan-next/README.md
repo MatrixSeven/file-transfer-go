@@ -24,14 +24,17 @@
 git clone https://github.com/MatrixSeven/file-transfer-go.git
 cd file-transfer-go
 
-# 启动后端服务
-make dev
+# 安装项目依赖和 Air（首次使用）
+make install-deps
+make install-dev-tools
 
-# 启动前端服务
-cd chuan-next
-npm install
-npm run dev
+# 同时启动 Go 后端和 Next.js 前端开发服务器
+make dev
 ```
+
+访问 `http://localhost:3000`。Go 代码由 Air 热重载，前端代码由 Next.js HMR
+热更新；按 `Ctrl+C` 会同时关闭两个进程。也可用 `make dev-backend`、
+`make dev-frontend` 分开启动，或用 `PORT`、`FRONTEND_PORT` 覆盖默认端口。
 
 ### Docker部署
 

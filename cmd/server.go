@@ -33,7 +33,6 @@ func NewServer(config *Config, handler http.Handler) *Server {
 
 // Start 启动服务器
 func (s *Server) Start() error {
-	log.Printf("🚀 服务器启动在端口 :%d", s.config.Port)
 	return s.httpServer.ListenAndServe()
 }
 
@@ -71,6 +70,25 @@ func RunServer(config *Config, handler http.Handler) {
 			log.Fatalf("❌ 服务器启动失败: %v", err)
 		}
 	}()
+
+	// 等待端口就绪后打印启动横幅并打开浏览器
+	if waitForServerReady(config.Port, 5*time.Second) {
+		printStartupBanner(config.Port)
+
+		if shouldOpenBrowser() {
+			// 选择最佳局域网 IP 打开浏览器
+			if ip := pickBestLANIP(); ip != nil {
+				tryOpenBrowser(formatHTTPURL(ip, config.Port))
+			} else {
+				log.Printf("⚠️ 未检测到可用局域网 IP，请手动访问 http://localhost:%d/", config.Port)
+			}
+		}
+
+		// 启动交互式输入监听（h + enter 显示帮助）
+		startInteractiveListener()
+	} else {
+		log.Printf("⚠️ 服务器启动超时，未打印访问地址")
+	}
 
 	// 等待关闭信号
 	server.WaitForShutdown()

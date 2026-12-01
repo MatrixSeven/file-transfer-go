@@ -1,0 +1,43 @@
+# Air watches only the Go backend. The Next.js dev server owns frontend HMR.
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/file-transfer-server ./cmd"
+bin = "./tmp/file-transfer-server"
+entrypoint = ["./tmp/file-transfer-server"]
+include_ext = ["go"]
+include_dir = ["cmd", "internal"]
+exclude_dir = [
+  ".git",
+  ".worktrees",
+  "chuan-next",
+  "data",
+  "dist",
+  "internal/web/frontend",
+  "tmp",
+  "vendor",
+]
+exclude_regex = ["_test\\.go"]
+exclude_unchanged = true
+delay = 300
+stop_on_error = true
+send_interrupt = true
+kill_delay = "500ms"
+
+[log]
+time = true
+
+[color]
+app = "green"
+build = "yellow"
+main = "magenta"
+runner = "cyan"
+watcher = "blue"
+
+[misc]
+clean_on_exit = true
+
+[screen]
+clear_on_rebuild = false
+keep_scroll = true

@@ -52,9 +52,6 @@ vendor/
 coverage.out
 coverage.html
 
-# Air热重载工具配置
-.air.toml
-
 # 数据库文件
 *.db
 *.sqlite
