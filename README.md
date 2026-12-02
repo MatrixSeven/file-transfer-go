@@ -115,12 +115,19 @@ cd file-transfer-go
 ### 方式三：开发环境部署
 
 ```bash
-# 后端服务
-make dev
+# 首次使用：安装项目依赖和 Air
+make install-deps
+make install-dev-tools
 
-# 前端服务（新终端）
-cd chuan-next && yarn && yarn dev
+# 同时启动前后端开发服务器
+make dev
 ```
+
+前端运行在 `http://localhost:3000`，由 Next.js 提供热更新；后端运行在
+`http://localhost:8080`，由 Air 监听 Go 文件并自动重启。按 `Ctrl+C` 会同时关闭两端。
+
+如需分开调试，可分别运行 `make dev-backend` 和 `make dev-frontend`。
+也可通过 `PORT=18080 FRONTEND_PORT=13000 make dev` 覆盖默认端口。
 
 ### 部署配置说明
 
@@ -172,11 +179,12 @@ restart: unless-stopped
 ## 🛠️ 本地开发
 
 ```bash
-# 后端
-make dev
+# 首次使用
+make install-deps
+make install-dev-tools
 
-# 前端
-cd chuan-next && yarn && yarn dev
+# 一个命令启动前后端热更新
+make dev
 ```
 
 ## 📄 许可证

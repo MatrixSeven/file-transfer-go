@@ -2,10 +2,23 @@
  * 环境配置管理
  */
 
-// 安全的环境变量访问
+const publicEnv: Record<string, string | undefined> = {
+  NODE_ENV: process.env.NODE_ENV,
+  NEXT_PUBLIC_API_BASE_URL: process.env.NEXT_PUBLIC_API_BASE_URL,
+  NEXT_PUBLIC_BACKEND_URL: process.env.NEXT_PUBLIC_BACKEND_URL,
+  NEXT_PUBLIC_BACKEND_PORT: process.env.NEXT_PUBLIC_BACKEND_PORT,
+  NEXT_PUBLIC_WS_URL: process.env.NEXT_PUBLIC_WS_URL,
+};
+
+// 浏览器环境必须通过静态属性读取 NEXT_PUBLIC_*，这样 Next.js 才能正确内联变量。
 const getEnv = (key: string, defaultValue: string = '') => {
+  const publicValue = publicEnv[key];
+  if (publicValue) {
+    return publicValue;
+  }
+
   try {
-    if (typeof process !== 'undefined' && process.env) {
+    if (typeof window === 'undefined' && typeof process !== 'undefined' && process.env) {
       return process.env[key] || defaultValue;
     }
   } catch {
@@ -31,7 +44,7 @@ const getCurrentWsUrl = () => {
     const { hostname, port } = window.location;
 
     // 优先使用后端地址环境变量（可覆盖开发和生产）
-    const backendUrl = getEnv('NEXT_PUBLIC_BACKEND_URL') || getEnv('GO_BACKEND_URL');
+    const backendUrl = getEnv('NEXT_PUBLIC_BACKEND_URL');
     if (backendUrl) {
       try {
         const backend = new URL(backendUrl);
@@ -42,11 +55,15 @@ const getCurrentWsUrl = () => {
       }
     }
 
-    // 开发模式判定：只要页面跑在 Next.js 常用开发端口上，就认为是 dev frontend
-    // 注意：这里不限定 hostname，支持局域网 IP（如 192.168.x.x:3000）
+    // 开发脚本显式注入后端端口，沿用当前 hostname 以支持局域网设备访问。
+    const configuredBackendPort = getEnv('NEXT_PUBLIC_BACKEND_PORT');
+    if (configuredBackendPort) {
+      return `${protocol}//${hostname}:${configuredBackendPort}`;
+    }
+
+    // 兼容未使用开发脚本、直接启动 Next.js 的常用端口。
     const isNextDevServer = port === '3000' || port === '3001';
     if (isNextDevServer) {
-      // 开发模式默认后端端口 8080，沿用当前 hostname，避免 localhost 造成跨设备失败
       return `${protocol}//${hostname}:8080`;
     }
 
@@ -133,7 +150,16 @@ export function getWsUrl(): string {
   // 优先使用环境变量
   const envWsUrl = getEnv('NEXT_PUBLIC_WS_URL');
   if (envWsUrl) {
-    return envWsUrl;
+    try {
+      const configured = new URL(envWsUrl);
+      const protocol = configured.protocol === 'https:' ? 'wss:' : configured.protocol === 'http:' ? 'ws:' : configured.protocol;
+      if (protocol !== 'ws:' && protocol !== 'wss:') {
+        return '';
+      }
+      return `${protocol}//${configured.host}`;
+    } catch {
+      return '';
+    }
   }
   
   // 如果是服务器端（SSG构建时），返回空字符串
