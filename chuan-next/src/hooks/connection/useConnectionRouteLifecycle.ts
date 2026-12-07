@@ -1,5 +1,5 @@
 import { useCallback, useEffect } from 'react';
-import type { WebRTCStateManager } from '../ui/webRTCStore';
+import type { WebRTCState, WebRTCStateManager } from '../ui/webRTCStore';
 import type { WebRTCDataChannelManager } from './useWebRTCDataChannelManager';
 import type { ConnectionCoreRuntime } from './connectionCoreRuntime';
 import type {
@@ -20,6 +20,7 @@ export function useConnectionRouteLifecycle(
   runtime: ConnectionCoreRuntime,
   stateManager: WebRTCStateManager,
   dataChannelManager: WebRTCDataChannelManager,
+  renderState: Pick<WebRTCState, 'isPeerConnected' | 'transportMode'>,
 ) {
   const {
     authenticatedRelayWsRef,
@@ -28,6 +29,7 @@ export function useConnectionRouteLifecycle(
     relayWsRef,
     routeObserver,
     routePublicationAuthority,
+    routeUpgradeHandlerRef,
     signalingAttempts,
     wsRef,
   } = runtime;
@@ -55,6 +57,7 @@ export function useConnectionRouteLifecycle(
     if (nextState === currentState) return;
 
     stateManager.updateState(nextState);
+    routeUpgradeHandlerRef.current();
     const recommendation = nextState.routeRecommendation;
     if (!recommendation) return;
 
@@ -66,7 +69,7 @@ export function useConnectionRouteLifecycle(
     if (!logEntry) return;
     lastRouteShadowLogKeyRef.current = logEntry.key;
     console.info('[RouteShadow]', logEntry.details);
-  }, [lastRouteShadowLogKeyRef, stateManager]);
+  }, [lastRouteShadowLogKeyRef, routeUpgradeHandlerRef, stateManager]);
 
   const publishAuthorizedConnectionRoute = useCallback((
     attempt: ActiveSignalingAttempt | null,
@@ -92,7 +95,6 @@ export function useConnectionRouteLifecycle(
     });
   }, [applyConnectionRouteEvent, dataChannelManager]);
 
-  const routeState = stateManager.getState();
   const routeScope = signalingAttempts.capturePeerScope();
   const routeAttempt = routeScope?.attempt ?? null;
   const routePeer = routeScope?.peer ?? null;
@@ -106,8 +108,8 @@ export function useConnectionRouteLifecycle(
     && routePeer === pcRef.current
     && routeSocket === wsRef.current
     && routePeer.connectionState === 'connected'
-    && routeState.isPeerConnected
-    && routeState.transportMode === 'p2p'
+    && renderState.isPeerConnected
+    && renderState.transportMode === 'p2p'
     && dataChannelManager.getChannelState() === 'open'
   );
 

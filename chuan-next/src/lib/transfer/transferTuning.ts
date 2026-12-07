@@ -5,8 +5,11 @@ const FLOW_ACK_BYTES_NORMAL = 16 * MIB;
 const FLOW_ACK_BYTES_RESUME = 32 * MIB;
 const FLOW_WINDOW_BYTES_NORMAL = 64 * MIB;
 const FLOW_WINDOW_BYTES_RESUME = 128 * MIB;
-const MIN_CHECKPOINT_BYTES_NORMAL = 256 * MIB;
-const MIN_CHECKPOINT_BYTES_RESUME = 512 * MIB;
+const MEDIUM_FILE_MAX_BYTES = 128 * MIB;
+const LARGE_FILE_MAX_BYTES = 2 * 1024 * MIB;
+const MEDIUM_CHECKPOINT_BYTES = 16 * MIB;
+const LARGE_CHECKPOINT_BYTES = 64 * MIB;
+const HUGE_FILE_MIN_CHECKPOINT_BYTES = 256 * MIB;
 const MAX_DURABLE_CHECKPOINTS = 64;
 
 export interface FileTransferTuning {
@@ -31,13 +34,14 @@ export function calculateTransferTuning(
     Math.max(1, Math.ceil(bytes / chunkSize))
   );
 
-  const minimumCheckpointBytes = resume
-    ? MIN_CHECKPOINT_BYTES_RESUME
-    : MIN_CHECKPOINT_BYTES_NORMAL;
-  const boundedCheckpointBytes = Math.max(
-    minimumCheckpointBytes,
-    Math.ceil(fileSize / MAX_DURABLE_CHECKPOINTS),
-  );
+  const boundedCheckpointBytes = fileSize <= MEDIUM_FILE_MAX_BYTES
+    ? MEDIUM_CHECKPOINT_BYTES
+    : fileSize <= LARGE_FILE_MAX_BYTES
+      ? LARGE_CHECKPOINT_BYTES
+      : Math.max(
+          HUGE_FILE_MIN_CHECKPOINT_BYTES,
+          Math.ceil(fileSize / MAX_DURABLE_CHECKPOINTS),
+        );
 
   return {
     flowAckIntervalChunks: chunksForBytes(
