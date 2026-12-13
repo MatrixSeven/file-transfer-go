@@ -255,7 +255,7 @@ export function ConnectionStatus(props: ConnectionStatusProps) {
                 : 'text-slate-500'
             )}>
               {connection.isPeerConnected
-                ? (route?.label ?? (isRelay ? '中继已连接' : '已连接'))
+                ? '已连接'
                 : '未连接'}
             </span>
           </div>
