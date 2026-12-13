@@ -89,8 +89,15 @@ import { createFileTransferSubscriptions } from './fileTransferSubscriptions';
 import { useFileTransferRuntimeLifecycle } from './useFileTransferRuntimeLifecycle';
 import { usePendingWriterLifecycle } from './usePendingWriterLifecycle';
 import { useFileCompletionHandshake } from './useFileCompletionHandshake';
+import { IntegrityCheckpointCache } from '@/lib/transfer/integrityCheckpointCache';
 
 const CHANNEL_NAME = FILE_TRANSFER_CHANNEL;
+
+interface PreparedOutgoingChunk {
+  readonly byteLength: number;
+  readonly frame: ArrayBuffer;
+  readonly chunkHash: string;
+}
 
 /**
  * 文件传输业务层
@@ -728,6 +735,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             fileId,
             fileName: completion.file.name,
             roomCode: connectionRef.current.currentRoom?.code || '',
+            integrityCheckpoints:
+              runtimeRef.current!.sentFiles.get(fileId)?.file === completion.file
+                ? runtimeRef.current!.sentFiles.get(fileId)!.integrityCheckpoints
+                : new IntegrityCheckpointCache(),
           });
           retainCompletedOutgoingResponder({
             fileId,
@@ -1118,15 +1129,19 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       if (fileInfo.writeError) throw fileInfo.writeError;
       const nextProtocolState = await commitReceivedChunk(fileInfo.protocolState, frame);
       assertCurrentOwner();
-      const committedPayload = new Uint8Array(frame.payload.byteLength);
-      committedPayload.set(frame.payload);
-      const payloadBuffer = committedPayload.buffer;
       if (fileInfo.streamWriter) {
         const activeWriter = fileInfo.streamWriter;
+        const writePayload: Uint8Array<ArrayBuffer> = frame.payload.buffer instanceof ArrayBuffer
+          ? new Uint8Array(
+            frame.payload.buffer,
+            frame.payload.byteOffset,
+            frame.payload.byteLength,
+          )
+          : new Uint8Array(frame.payload);
         await activeWriter.write({
           type: 'write',
           position: chunkIndex * fileInfo.metadata.chunkSize,
-          data: payloadBuffer,
+          data: writePayload,
         });
         assertCurrentOwner();
         if (fileInfo.streamHandle && nextProtocolState.committedChunks % fileInfo.commitInterval === 0) {
@@ -1176,7 +1191,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           fileInfo.durableCheckpoint = durableCheckpoint;
         }
       } else {
-        fileInfo.chunks[chunkIndex] = payloadBuffer;
+        fileInfo.chunks[chunkIndex] = frame.payload.slice().buffer;
         fileInfo.committedChunks = nextProtocolState.committedChunks;
       }
 
@@ -1334,13 +1349,16 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     file: File,
     endChunk: number,
     chunkSize: number,
+    cache: IntegrityCheckpointCache,
   ) => {
-    let integrityHash = ZERO_INTEGRITY_HASH;
-    for (let chunkIndex = 0; chunkIndex < endChunk; chunkIndex++) {
+    const nearest = cache.nearest(chunkSize, endChunk);
+    let integrityHash = nearest.integrityHash;
+    for (let chunkIndex = nearest.chunkIndex; chunkIndex < endChunk; chunkIndex++) {
       const start = chunkIndex * chunkSize;
       const bytes = await file.slice(start, Math.min(start + chunkSize, file.size)).arrayBuffer();
       integrityHash = await advanceIntegrityHash(integrityHash, await sha256Hex(bytes));
     }
+    cache.record(chunkSize, endChunk, integrityHash);
     return integrityHash;
   }, []);
 
@@ -1412,7 +1430,17 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     runtimeRef.current!.transferStatus.set(fileId, status);
 
     try {
-      const startIntegrityHash = await calculateIntegrityAtChunk(file, startChunk, chunkSize);
+      const trackedFile = runtimeRef.current!.sentFiles.get(fileId);
+      const integrityCheckpoints = trackedFile?.file === file
+        ? trackedFile.integrityCheckpoints
+        : new IntegrityCheckpointCache();
+      const tuning = calculateTransferTuning(file.size, resume, chunkSize);
+      const startIntegrityHash = await calculateIntegrityAtChunk(
+        file,
+        startChunk,
+        chunkSize,
+        integrityCheckpoints,
+      );
       assertGenerationActive();
       if (
         requestedCheckpoint.protocolVersion !== PROTOCOL_VERSION
@@ -1437,7 +1465,6 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         awaitingCompletion: requestedCheckpoint.awaitingCompletion,
       });
       const initialSendState = createSendTransferState(metadata, expectedEpoch, generation);
-      const tuning = calculateTransferTuning(file.size, resume, chunkSize);
       runtimeRef.current!.flowControl.set(fileId, {
         state: initialSendState,
         window: tuning.flowWindowChunks,
@@ -1483,6 +1510,33 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         });
       };
 
+      const prepareChunk = (chunkIndex: number): Promise<PreparedOutgoingChunk> => {
+        const preparation = (async () => {
+          const start = chunkIndex * chunkSize;
+          const bytes = await file.slice(
+            start,
+            Math.min(start + chunkSize, file.size),
+          ).arrayBuffer();
+          const encoded = await encodeFileChunkFrameWithHash({
+            fileId,
+            chunkIndex,
+            totalChunks,
+            byteLength: bytes.byteLength,
+          }, bytes);
+          return {
+            byteLength: bytes.byteLength,
+            frame: encoded.frame,
+            chunkHash: encoded.chunkHash,
+          };
+        })();
+        void preparation.catch(() => undefined);
+        return preparation;
+      };
+
+      let preparedChunk = startChunk < totalChunks
+        ? prepareChunk(startChunk)
+        : null;
+
       for (let chunkIndex = startChunk; chunkIndex < totalChunks; chunkIndex++) {
         assertGenerationActive();
         const flow = runtimeRef.current!.flowControl.get(fileId);
@@ -1497,20 +1551,19 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           assertTransferEpoch(flow.state, connectionRef.current.transportEpoch);
         }
 
-        const start = chunkIndex * chunkSize;
-        const bytes = await file.slice(start, Math.min(start + chunkSize, file.size)).arrayBuffer();
+        if (!preparedChunk) throw new Error('文件分片预读取状态无效');
+        const prepared = await preparedChunk;
+        preparedChunk = chunkIndex + 1 < totalChunks
+          ? prepareChunk(chunkIndex + 1)
+          : null;
         assertGenerationActive();
         assertTransferEpoch(flow.state, connectionRef.current.transportEpoch);
-        const encoded = await encodeFileChunkFrameWithHash({
-          fileId,
-          chunkIndex,
-          totalChunks,
-          byteLength: bytes.byteLength,
-        }, bytes);
-        const { frame: encodedFrame, chunkHash } = encoded;
-        const nextIntegrityHash = await advanceIntegrityHash(flow.state.integrityHash, chunkHash);
+        const nextIntegrityHash = await advanceIntegrityHash(
+          flow.state.integrityHash,
+          prepared.chunkHash,
+        );
         const nextSentChunks = chunkIndex + 1;
-        const nextSentBytes = flow.state.sentBytes + bytes.byteLength;
+        const nextSentBytes = flow.state.sentBytes + prepared.byteLength;
         let nextCheckpoints = flow.state.checkpoints;
         if (
           nextSentChunks % tuning.flowAckIntervalChunks === 0
@@ -1523,10 +1576,16 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           });
           nextCheckpoints = checkpointUpdate;
         }
+        if (
+          nextSentChunks % tuning.checkpointIntervalChunks === 0
+          || nextSentChunks === totalChunks
+        ) {
+          integrityCheckpoints.record(chunkSize, nextSentChunks, nextIntegrityHash);
+        }
 
         if (flow.error) throw flow.error;
         assertTransferEpoch(flow.state, connectionRef.current.transportEpoch);
-        if (!connectionRef.current.sendData(encodedFrame, expectedEpoch)) {
+        if (!connectionRef.current.sendData(prepared.frame, expectedEpoch)) {
           throw new Error('发送文件数据失败，传输通道已不可用');
         }
         const latestFlow = runtimeRef.current!.flowControl.get(fileId);
@@ -1539,7 +1598,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           checkpoints: nextCheckpoints,
         };
         const now = Date.now();
-        status.speedWindowBytes += bytes.byteLength;
+        status.speedWindowBytes += prepared.byteLength;
         const windowElapsed = now - status.speedWindowStart;
         if (windowElapsed >= SPEED_WINDOW_MS && windowElapsed > 0) {
           const speedBps = (status.speedWindowBytes / windowElapsed) * 1000;
@@ -1780,11 +1839,15 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
   const trackSentFile = useCallback((file: File, fileId: string) => {
     const room = connectionRef.current.currentRoom;
     if (room) {
+      const existing = runtimeRef.current!.sentFiles.get(fileId);
       runtimeRef.current!.sentFiles.set(fileId, {
         file,
         fileId,
         fileName: file.name,
         roomCode: room.code,
+        integrityCheckpoints: existing?.file === file
+          ? existing.integrityCheckpoints
+          : new IntegrityCheckpointCache(),
       });
       console.log(`[断点续传] 追踪发送文件: ${file.name}, fileId: ${fileId}`);
     }
@@ -1841,7 +1904,12 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       && request.committedBytes === expectedBytes
       && (!request.awaitingCompletion || request.committedChunks === totalChunks);
     const expectedIntegrity = identityMatches
-      ? await calculateIntegrityAtChunk(sentFile.file, request.committedChunks, chunkSize)
+      ? await calculateIntegrityAtChunk(
+          sentFile.file,
+          request.committedChunks,
+          chunkSize,
+          sentFile.integrityCheckpoints,
+        )
       : '';
     if (!identityMatches || request.integrityHash !== expectedIntegrity) {
       console.error('[断点续传] 恢复检查点非法:', request);

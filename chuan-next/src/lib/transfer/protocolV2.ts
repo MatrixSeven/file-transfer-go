@@ -263,8 +263,9 @@ export function validateFileMetadata(value: unknown): FileMetadataV2 {
 
 export async function sha256Hex(value: ArrayBuffer | ArrayBufferView): Promise<string> {
   const source = asUint8Array(value);
-  const input = new Uint8Array(source.byteLength);
-  input.set(source);
+  const input = source.buffer instanceof ArrayBuffer
+    ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+    : new Uint8Array(source);
   const digest = await crypto.subtle.digest('SHA-256', input);
   return bytesToHex(new Uint8Array(digest));
 }

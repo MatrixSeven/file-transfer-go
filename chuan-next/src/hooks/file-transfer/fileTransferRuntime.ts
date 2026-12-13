@@ -17,6 +17,7 @@ import {
 } from '../../lib/transfer/completionHandshake.ts';
 import type { TrackedResumeRequest } from '@/lib/transfer/resumeRequestTracking';
 import type { ScopedTransferFailure } from '@/lib/transfer/transferFailureState';
+import { IntegrityCheckpointCache } from '../../lib/transfer/integrityCheckpointCache.ts';
 import { FileTransferEvents } from './fileTransferEvents.ts';
 
 export interface FileReceiveProgress {
@@ -130,6 +131,7 @@ interface SentFile {
   fileId: string;
   fileName: string;
   roomCode: string;
+  integrityCheckpoints: IntegrityCheckpointCache;
 }
 
 /** Mutable state owned by exactly one mounted file-transfer feature. */

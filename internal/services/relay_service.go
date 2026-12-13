@@ -376,8 +376,8 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 			binaryMsgCount++
 			totalBinaryBytes += dataLen
 
-			// 二进制消息只在每 10 个包或每 5 秒输出一次摘要，避免日志过多
-			if binaryMsgCount%10 == 1 || time.Since(lastLogTime) > 5*time.Second {
+			// 热路径只按时间输出聚合摘要；按包数记录会在高速局域网传输时制造大量日志 I/O。
+			if time.Since(lastLogTime) >= 5*time.Second {
 				log.Printf("[Relay] 📦 转发二进制数据: Room=%s, %s→%s, size=%d bytes (累计: %d 包, %s)",
 					code, role, peerRole(role), dataLen, binaryMsgCount, formatBytes(totalBinaryBytes))
 				lastLogTime = time.Now()

@@ -25,6 +25,13 @@ export const WebRTCConnectionContext = createContext<WebRTCConnectionController 
  * re-exported from the public connection barrel; consumers must use context.
  */
 export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
+  // The owner must re-render at transport lifecycle boundaries so the route
+  // observer effect can start/stop even though consumers subscribe elsewhere.
+  const routeLifecycleState = useWebRTCStore(useShallow(current => ({
+    isPeerConnected: current.isPeerConnected,
+    transportMode: current.transportMode,
+    transferActive: current.transferActive,
+  })));
   const stateManager: WebRTCStateManager = useMemo(() => ({
     getState: () => {
       const state = useWebRTCStore.getState();
@@ -60,6 +67,7 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
     stateManager,
     dataChannelManager,
     trackManager,
+    routeLifecycleState,
   );
 
   const createOfferNow = useCallback(async () => {

@@ -1,12 +1,13 @@
 import { useCallback } from 'react';
 import type { WebRTCStateManager } from '../ui/webRTCStore';
 import type { ConnectionCoreRuntime } from './connectionCoreRuntime';
+import type { RelayConnectionIntent } from './useRelayConnection';
 
 interface RelayFallbackInitiatorOptions {
   runtime: ConnectionCoreRuntime;
   stateManager: WebRTCStateManager;
   clearPendingRelayFallback(): void;
-  connectToRelay(): void;
+  connectToRelay(intent?: RelayConnectionIntent): void;
   reportConnectionAudit(action: string, featureType: string): void;
 }
 
@@ -28,13 +29,20 @@ export function useRelayFallbackInitiator({
     p2pFailureHandled,
     pcRef,
     relayFallbackInterceptorRef,
+    relayConnectionIntentRef,
     relayRequestSent,
     signalingAttempts,
     wsRef,
   } = runtime;
 
   const initiateRelayFallback = useCallback(() => {
-    if (relayRequestSent.current || isRelayFallbackInProgress.current || p2pFailureHandled.current) {
+    const onlyProbingLanRelay = isRelayFallbackInProgress.current
+      && relayConnectionIntentRef.current === 'route-upgrade';
+    if (
+      relayRequestSent.current
+      || (isRelayFallbackInProgress.current && !onlyProbingLanRelay)
+      || p2pFailureHandled.current
+    ) {
       console.log('[ConnectionCore] ⏭️ 中继降级已发起/进行中/已处理，跳过');
       return;
     }
@@ -104,6 +112,7 @@ export function useRelayFallbackInitiator({
     p2pFailureHandled,
     pcRef,
     relayFallbackInterceptorRef,
+    relayConnectionIntentRef,
     relayRequestSent,
     signalingAttempts,
     stateManager,
@@ -111,7 +120,11 @@ export function useRelayFallbackInitiator({
   ]);
 
   const doRelayFallback = useCallback(() => {
-    if (relayRequestSent.current || isRelayFallbackInProgress.current) return;
+    const onlyProbingLanRelay = isRelayFallbackInProgress.current
+      && relayConnectionIntentRef.current === 'route-upgrade';
+    if (relayRequestSent.current || (isRelayFallbackInProgress.current && !onlyProbingLanRelay)) {
+      return;
+    }
 
     clearPendingRelayFallback();
     relayRequestSent.current = true;
@@ -127,13 +140,14 @@ export function useRelayFallbackInitiator({
         payload: { reason: 'P2P连接失败' },
       }));
     }
-    connectToRelay();
+    connectToRelay('fallback');
   }, [
     clearPendingRelayFallback,
     connectToRelay,
     isRelayFallbackInProgress,
     p2pFailedReported,
     relayRequestSent,
+    relayConnectionIntentRef,
     reportConnectionAudit,
     wsRef,
   ]);

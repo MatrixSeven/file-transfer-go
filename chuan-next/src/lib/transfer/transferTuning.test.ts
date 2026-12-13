@@ -13,12 +13,12 @@ describe('file transfer byte-based tuning', () => {
     assert.deepEqual(calculateTransferTuning(1 * GIB, false), {
       flowAckIntervalChunks: 274,
       flowWindowChunks: 1093,
-      checkpointIntervalChunks: 4370,
+      checkpointIntervalChunks: 1093,
     });
     assert.deepEqual(calculateTransferTuning(1 * GIB, true), {
       flowAckIntervalChunks: 547,
       flowWindowChunks: 2185,
-      checkpointIntervalChunks: 8739,
+      checkpointIntervalChunks: 1093,
     });
   });
 
@@ -39,15 +39,36 @@ describe('file transfer byte-based tuning', () => {
 
     assert.equal(tuning.flowAckIntervalChunks, 69);
     assert.equal(tuning.flowWindowChunks, 274);
-    assert.equal(tuning.checkpointIntervalChunks, 1093);
+    assert.equal(tuning.checkpointIntervalChunks, 274);
   });
 
-  it('does not close and reopen a writer mid-transfer for files below 256 MiB', async () => {
+  it('keeps a 5 MiB file to its final checkpoint only', async () => {
     const { calculateTransferTuning } = await import('./transferTuning.ts');
-    const fileSize = 255 * MIB;
+    const fileSize = 5 * MIB;
     const tuning = calculateTransferTuning(fileSize, false);
     const totalChunks = Math.ceil(fileSize / FILE_CHUNK_SIZE);
 
     assert.ok(tuning.checkpointIntervalChunks > totalChunks);
+  });
+
+  it('gives a 100 MiB file several useful recovery points', async () => {
+    const { calculateTransferTuning } = await import('./transferTuning.ts');
+    const fileSize = 100 * MIB;
+    const tuning = calculateTransferTuning(fileSize, false);
+    const totalChunks = Math.ceil(fileSize / FILE_CHUNK_SIZE);
+    const intermediateCheckpoints = Math.floor((totalChunks - 1) / tuning.checkpointIntervalChunks);
+
+    assert.equal(tuning.checkpointIntervalChunks, 274);
+    assert.equal(intermediateCheckpoints, 6);
+  });
+
+  it('does not weaken checkpoint protection after a resume', async () => {
+    const { calculateTransferTuning } = await import('./transferTuning.ts');
+    const fileSize = 1 * GIB;
+
+    assert.equal(
+      calculateTransferTuning(fileSize, true).checkpointIntervalChunks,
+      calculateTransferTuning(fileSize, false).checkpointIntervalChunks,
+    );
   });
 });

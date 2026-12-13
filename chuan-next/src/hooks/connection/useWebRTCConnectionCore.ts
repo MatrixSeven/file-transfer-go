@@ -1,9 +1,9 @@
 
-import { useRef, useCallback, useMemo } from 'react';
+import { useRef, useCallback, useEffect, useMemo } from 'react';
 import { getWsUrl } from '@/lib/config';
 import { reportAudit } from '@/lib/audit-report';
 import { getIceServersConfig } from '../settings/useIceServersConfig';
-import { WebRTCStateManager } from '../ui/webRTCStore';
+import { type WebRTCState, WebRTCStateManager } from '../ui/webRTCStore';
 import { WebRTCDataChannelManager } from './useWebRTCDataChannelManager';
 import { WebRTCTrackManager } from './useWebRTCTrackManager';
 import {
@@ -50,6 +50,7 @@ import type {
 import { useConnectionRouteLifecycle } from './useConnectionRouteLifecycle';
 import { useRelayConnection } from './useRelayConnection';
 import { useRelayFallbackInitiator } from './useRelayFallbackInitiator';
+import { decideLanRelayUpgrade } from './routeUpgradePolicy';
 
 export type { RelayFallbackInterceptor, WebRTCConnectionCore } from './connectionCoreTypes';
 
@@ -60,7 +61,11 @@ export type { RelayFallbackInterceptor, WebRTCConnectionCore } from './connectio
 export function useWebRTCConnectionCore(
   stateManager: WebRTCStateManager,
   dataChannelManager: WebRTCDataChannelManager,
-  trackManager: WebRTCTrackManager
+  trackManager: WebRTCTrackManager,
+  routeLifecycleState: Pick<
+    WebRTCState,
+    'isPeerConnected' | 'transportMode' | 'transferActive'
+  >,
 ): WebRTCConnectionCore {
   const runtimeRef = useRef<ConnectionCoreRuntime | null>(null);
   if (!runtimeRef.current) runtimeRef.current = createConnectionCoreRuntime();
@@ -76,10 +81,17 @@ export function useWebRTCConnectionCore(
     peerConnectionCreations,
     routeObserver,
     routePublicationAuthority,
+    routeUpgradeHandlerRef,
     currentRoom,
     isUserDisconnecting,
     relayWsRef,
     authenticatedRelayWsRef,
+    relayConnectionIntentRef,
+    relayRouteAttemptRef,
+    relayPeerReadyRef,
+    relayNetworkHintRef,
+    relayMaxMessageBytesRef,
+    relayUpgradeRetryAfterRef,
     isRelayFallbackInProgress,
     p2pFailureTimeout,
     iceDisconnectedTimeout,
@@ -104,7 +116,12 @@ export function useWebRTCConnectionCore(
     publishAuthorizedConnectionRoute,
     resetConnectionRoute,
     revokeRoutePublication,
-  } = useConnectionRouteLifecycle(runtimeRef.current, stateManager, dataChannelManager);
+  } = useConnectionRouteLifecycle(
+    runtimeRef.current,
+    stateManager,
+    dataChannelManager,
+    routeLifecycleState,
+  );
 
   const setConnectionPhase = useCallback((phase: ConnectionPhase) => {
     phaseRef.current = phase;
@@ -119,11 +136,15 @@ export function useWebRTCConnectionCore(
   }, [fallbackGraceTimeoutRef, pendingFallbackReasonRef]);
 
   const requestRelayFallback = useCallback((reason: FallbackReason, graceMs: number = 0) => {
-    const relayActive =
-      (relayWsRef.current && relayWsRef.current.readyState === WebSocket.OPEN) ||
-      stateManager.getState().transportMode === 'relay';
+    const relayActive = stateManager.getState().transportMode === 'relay';
+    const onlyProbingLanRelay = isRelayFallbackInProgress.current
+      && relayConnectionIntentRef.current === 'route-upgrade';
 
-    if (relayRequestSent.current || isRelayFallbackInProgress.current || p2pFailureHandled.current) {
+    if (
+      relayRequestSent.current
+      || (isRelayFallbackInProgress.current && !onlyProbingLanRelay)
+      || p2pFailureHandled.current
+    ) {
       console.log('[ConnectionCore] ⏭️ 降级已发起/进行中/已处理，跳过:', reason);
       return;
     }
@@ -171,9 +192,7 @@ export function useWebRTCConnectionCore(
         if (pendingReason !== reason) {
           return;
         }
-        const latestRelayActive =
-          (relayWsRef.current && relayWsRef.current.readyState === WebSocket.OPEN) ||
-          stateManager.getState().transportMode === 'relay';
+        const latestRelayActive = stateManager.getState().transportMode === 'relay';
         if (isUserDisconnecting.current || latestRelayActive) {
           return;
         }
@@ -200,8 +219,8 @@ export function useWebRTCConnectionCore(
     pcRef,
     pendingFallbackReasonRef,
     phaseRef,
+    relayConnectionIntentRef,
     relayRequestSent,
-    relayWsRef,
     signalingAttempts,
     stateManager,
     wsRef,
@@ -258,12 +277,8 @@ export function useWebRTCConnectionCore(
   }, [currentRoom]);
 
   const isRelayActive = useCallback(() => {
-    const relayWs = relayWsRef.current;
-    if (relayWs && relayWs.readyState === WebSocket.OPEN) {
-      return true;
-    }
-    return stateManager.getState().transportMode === 'relay';
-  }, [relayWsRef, stateManager]);
+    return isRelayRouteAuthoritative();
+  }, [isRelayRouteAuthoritative]);
 
   const shutdownRelaySocket = useCallback((
     expectedRelay?: WebSocket,
@@ -294,6 +309,11 @@ export function useWebRTCConnectionCore(
     if (wasAuthenticated) {
       authenticatedRelayWsRef.current = null;
     }
+    relayConnectionIntentRef.current = null;
+    relayRouteAttemptRef.current = null;
+    relayPeerReadyRef.current = false;
+    relayNetworkHintRef.current = null;
+    relayMaxMessageBytesRef.current = null;
 
     if (wasAuthenticated && stateBeforeShutdown.transportMode !== 'relay') {
       publishAuthorizedConnectionRoute(activeRouteAttempt, {
@@ -320,6 +340,11 @@ export function useWebRTCConnectionCore(
     authenticatedRelayWsRef,
     publishAuthorizedConnectionRoute,
     relayConnectTimeoutRef,
+    relayConnectionIntentRef,
+    relayMaxMessageBytesRef,
+    relayNetworkHintRef,
+    relayPeerReadyRef,
+    relayRouteAttemptRef,
     relayWsRef,
     resetConnectionRoute,
     revokeRoutePublication,
@@ -417,6 +442,7 @@ export function useWebRTCConnectionCore(
     p2pFailedReported.current = false;
     wsFallbackSuccessReported.current = false;
     pendingFallbackReasonRef.current = null;
+    relayUpgradeRetryAfterRef.current = 0;
     phaseRef.current = 'idle';
     resetConnectionRoute('teardown');
     stateManager.updateState({
@@ -442,6 +468,7 @@ export function useWebRTCConnectionCore(
     relayConnectTimeoutRef,
     relayRequestSent,
     relayTokenRef,
+    relayUpgradeRetryAfterRef,
     resetConnectionRoute,
     revokeRoutePublication,
     routeObserver,
@@ -456,7 +483,7 @@ export function useWebRTCConnectionCore(
     wsRef,
   ]);
 
-  const connectToRelay = useRelayConnection({
+  const { connectToRelay, cancelRelayRouteUpgrade } = useRelayConnection({
     runtime: runtimeRef.current,
     stateManager,
     dataChannelManager,
@@ -470,6 +497,27 @@ export function useWebRTCConnectionCore(
     shutdownRelaySocket,
     reportConnectionAudit,
   });
+
+  const evaluateLanRouteUpgrade = useCallback(() => {
+    const state = stateManager.getState();
+    const decision = decideLanRelayUpgrade({
+      transportMode: state.transportMode,
+      isPeerConnected: state.isPeerConnected,
+      transferActive: state.transferActive,
+      activeRoute: state.routeSnapshot.kind,
+      networkHint: state.serverNetworkHint,
+    });
+    if (decision === 'connect') {
+      connectToRelay('route-upgrade');
+    } else if (decision === 'cancel') {
+      cancelRelayRouteUpgrade();
+    }
+  }, [cancelRelayRouteUpgrade, connectToRelay, stateManager]);
+  routeUpgradeHandlerRef.current = evaluateLanRouteUpgrade;
+
+  useEffect(() => {
+    evaluateLanRouteUpgrade();
+  }, [evaluateLanRouteUpgrade, routeLifecycleState.transferActive]);
 
   useRelayFallbackInitiator({
     runtime: runtimeRef.current,
@@ -664,17 +712,13 @@ export function useWebRTCConnectionCore(
             clearTimeout(iceDisconnectedTimeout.current);
             iceDisconnectedTimeout.current = null;
           }
-          if (peerConnectedTimeout.current) {
-            clearTimeout(peerConnectedTimeout.current);
-            peerConnectedTimeout.current = null;
-          }
-          // P2P 已建立，清除降级回调（降级仅在建连阶段生效）
-          dataChannelManager.setFallbackCallback(null);
           // 确保所有连接状态都正确更新
           stateManager.updateState({
             isWebSocketConnected: true,
             isConnected: true,
-            isPeerConnected: true,
+            // PeerConnection may become connected just before DataChannel opens.
+            // Keep the data path unready until its own onopen event publishes it.
+            isPeerConnected: dataChannelManager.getChannelState() === 'open',
             error: null,
             canRetry: false,
             transportMode: 'p2p',
@@ -746,7 +790,6 @@ export function useWebRTCConnectionCore(
     p2pFailureTimeout,
     p2pSuccessReported,
     pcRef,
-    peerConnectedTimeout,
     dataChannelManager,
     stateManager,
     isRelayActive,
