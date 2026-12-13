@@ -35,26 +35,26 @@ function assertPresentation(
 test('presents a confirmed local P2P route as LAN direct', () => {
   assertPresentation(snapshot('p2p-lan', 'confirmed'), 'p2p', {
     statusType: 'connected',
-    label: '局域网直连',
-    detail: '可以开始传输',
-    compactLabel: '局域网',
+    label: '局域网 P2P 直连',
+    detail: '数据通道已就绪',
+    compactLabel: '局域网直连',
   });
 });
 
 test('presents a likely local P2P route without claiming confirmation', () => {
   assertPresentation(snapshot('p2p-lan', 'likely'), 'p2p', {
     statusType: 'connected-unknown',
-    label: '疑似局域网直连',
-    detail: '路径仍在确认，不影响传输',
-    compactLabel: '路径检测中',
+    label: 'P2P 直连（可能为局域网）',
+    detail: '连接可用，可能位于同一局域网',
+    compactLabel: 'P2P 直连',
   });
 });
 
 test('presents a local relay route as high-speed LAN relay', () => {
   assertPresentation(snapshot('relay-lan', 'likely'), 'relay', {
     statusType: 'connected-relay',
-    label: '局域网高速中转',
-    detail: '可以开始传输',
+    label: '局域网 WS 高速中转',
+    detail: '数据通道已就绪',
     compactLabel: '局域网中转',
   });
 });
@@ -62,40 +62,41 @@ test('presents a local relay route as high-speed LAN relay', () => {
 test('presents a direct P2P route as public direct', () => {
   assertPresentation(snapshot('p2p-direct', 'confirmed'), 'p2p', {
     statusType: 'connected',
-    label: '公网直连',
-    detail: '可以开始传输',
+    label: '公网 P2P 直连',
+    detail: '数据通道已就绪',
     compactLabel: '公网直连',
   });
 });
 
-for (const [kind, mode] of [
-  ['p2p-turn', 'p2p'],
-  ['relay-wan', 'relay'],
-] as const) {
-  test(`presents ${kind} as public relay`, () => {
-    assertPresentation(snapshot(kind, 'confirmed'), mode, {
-      statusType: 'connected-relay',
-      label: '公网中转',
-      detail: '可以开始传输',
-      compactLabel: '公网中转',
-    });
+test('distinguishes TURN from an application WS relay', () => {
+  assertPresentation(snapshot('p2p-turn', 'confirmed'), 'p2p', {
+    statusType: 'connected-relay',
+    label: '公网 TURN 中转',
+    detail: '数据通道已就绪',
+    compactLabel: 'TURN 中转',
   });
-}
+  assertPresentation(snapshot('relay-wan', 'confirmed'), 'relay', {
+    statusType: 'connected-relay',
+    label: '公网 WS 中转',
+    detail: '数据通道已就绪',
+    compactLabel: '公网中转',
+  });
+});
 
 for (const mode of ['p2p', 'relay'] as const) {
   test(`presents an unknown ${mode} route with neutral wording`, () => {
     const expected = mode === 'p2p'
       ? {
         statusType: 'connected-unknown' as const,
-        label: 'P2P 已连接（路径检测中）',
-        detail: '路径仍在确认，不影响传输',
-        compactLabel: '路径检测中',
+        label: 'P2P 已连接',
+        detail: '数据通道已就绪，网络范围未知',
+        compactLabel: 'P2P',
       }
       : {
         statusType: 'connected-unknown' as const,
-        label: '服务器中转（网络范围未知）',
-        detail: '路径仍在确认，不影响传输',
-        compactLabel: '网络范围未知',
+        label: 'WS 中转已连接',
+        detail: '数据通道已就绪，网络范围未知',
+        compactLabel: 'WS 中转',
       };
 
     assertPresentation(snapshot('unknown', 'unknown'), mode, expected);
@@ -111,8 +112,26 @@ test('does not infer LAN from transport mode or diagnostic metrics', () => {
     applicationThroughputBps: 1_000_000_000,
   }), 'p2p', {
     statusType: 'connected-unknown',
-    label: 'P2P 已连接（路径检测中）',
-    detail: '路径仍在确认，不影响传输',
-    compactLabel: '路径检测中',
+    label: 'P2P 已连接',
+    detail: '数据通道已就绪，网络范围未知',
+    compactLabel: 'P2P',
+  });
+});
+
+test('never presents a stale P2P sample as the active WS relay route', () => {
+  assertPresentation(snapshot('p2p-lan', 'likely'), 'relay', {
+    statusType: 'connected-unknown',
+    label: 'WS 中转已连接',
+    detail: '数据通道已就绪，网络范围未知',
+    compactLabel: 'WS 中转',
+  });
+});
+
+test('never presents a stale relay sample as the active P2P route', () => {
+  assertPresentation(snapshot('relay-lan', 'confirmed'), 'p2p', {
+    statusType: 'connected-unknown',
+    label: 'P2P 已连接',
+    detail: '数据通道已就绪，网络范围未知',
+    compactLabel: 'P2P',
   });
 });

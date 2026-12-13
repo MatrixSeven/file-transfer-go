@@ -141,8 +141,8 @@ const getConnectionStatusText = (connection: {
   const error = connection?.error || null;
   const transportMode = connection?.transportMode || 'p2p';
 
-  const wsStatus = isWebSocketConnected ? 'WS已连接' : 'WS未连接';
-  const modeLabel = transportMode === 'relay' ? '中继' : 'P2P';
+  const wsStatus = isWebSocketConnected ? '信令已连接' : '信令未连接';
+  const modeLabel = transportMode === 'relay' ? 'WS中转' : 'P2P';
   const rtcStatus = isPeerConnected
     ? `${modeLabel}已连接`
     : isWebSocketConnected
@@ -185,7 +185,7 @@ export function ConnectionStatus(props: ConnectionStatusProps) {
   const route = connection.isWebSocketConnected && connection.isPeerConnected && currentRoom
     ? presentRoute(connection.routeSnapshot, connection.transportMode)
     : null;
-  const isRelay = route?.statusType === 'connected-relay' || (!route && webrtcState.transportMode === 'relay');
+  const isRelay = webrtcState.transportMode === 'relay';
 
   if (compact) {
     return (
@@ -197,7 +197,7 @@ export function ConnectionStatus(props: ConnectionStatusProps) {
               type={connection.isWebSocketConnected ? 'connected' : 'disconnected'}
               className="w-2.5 h-2.5"
             />
-            <span className="text-sm text-slate-600 font-medium">WS</span>
+            <span className="text-sm text-slate-600 font-medium">信令</span>
           </div>
           <span className="text-slate-300 font-medium">|</span>
           <div className="flex items-center gap-1.5">
@@ -223,7 +223,7 @@ export function ConnectionStatus(props: ConnectionStatusProps) {
         </div>
         <div className="flex items-center gap-2 sm:gap-4 text-xs">
           <div className="flex items-center gap-1 sm:gap-2">
-            <span className="text-slate-500 font-medium text-[11px] sm:text-xs">WS</span>
+            <span className="text-slate-500 font-medium text-[11px] sm:text-xs">信令</span>
             <StatusIcon
               type={connection.isWebSocketConnected ? 'connected' : 'disconnected'}
               className="w-2 h-2 sm:w-2.5 sm:h-2.5"
@@ -239,7 +239,7 @@ export function ConnectionStatus(props: ConnectionStatusProps) {
           <span className="text-slate-300">|</span>
 
           <div className="flex items-center gap-1 sm:gap-2">
-            <span className="text-slate-500 font-medium text-[11px] sm:text-xs">{route?.compactLabel ?? (isRelay ? '中继' : 'RTC')}</span>
+            <span className="text-slate-500 font-medium text-[11px] sm:text-xs">数据</span>
             <StatusIcon
               type={connection.isPeerConnected && route ? route.statusType : 'disconnected'}
               className="w-2 h-2 sm:w-2.5 sm:h-2.5"
