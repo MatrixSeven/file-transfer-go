@@ -4,10 +4,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
+
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -15,32 +16,47 @@ import (
 )
 
 var DB *sql.DB
+var sessionCleanupStop chan struct{}
 
 // Init 初始化数据库
-func Init(dataDir string) error {
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
+func Init(dataDir string) (err error) {
+	if err := os.MkdirAll(dataDir, 0750); err != nil {
 		return err
 	}
 
 	dbPath := filepath.Join(dataDir, "chuan.db")
-	var err error
 	DB, err = sql.Open("sqlite", dbPath)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			DB.Close()
+			DB = nil
+		}
+	}()
 
 	// SQLite 优化
-	DB.Exec("PRAGMA journal_mode=WAL")
-	DB.Exec("PRAGMA busy_timeout=5000")
 	DB.SetMaxOpenConns(1) // SQLite 单写
+	for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"} {
+		if _, err := DB.Exec(pragma); err != nil {
+			return err
+		}
+	}
 
 	if err := createTables(); err != nil {
 		return err
 	}
 
-	seedDefaultData()
+	if err := ensureAdminAccount(DB, dataDir); err != nil {
+		return err
+	}
+	if err := seedDefaultData(); err != nil {
+		return err
+	}
 
-	go cleanupSessionsLoop()
+	sessionCleanupStop = make(chan struct{})
+	go cleanupSessionsLoop(DB, sessionCleanupStop)
 
 	log.Printf("📦 数据库初始化完成: %s", dbPath)
 	return nil
@@ -48,6 +64,10 @@ func Init(dataDir string) error {
 
 // Close 关闭数据库连接
 func Close() {
+	if sessionCleanupStop != nil {
+		close(sessionCleanupStop)
+		sessionCleanupStop = nil
+	}
 	if DB != nil {
 		DB.Close()
 	}
@@ -55,6 +75,19 @@ func Close() {
 
 func createTables() error {
 	queries := []string{
+		`CREATE TABLE IF NOT EXISTS ui_configs (
+			id INTEGER PRIMARY KEY CHECK(id=1),
+			logo TEXT NOT NULL DEFAULT '',
+			show_footer INTEGER NOT NULL DEFAULT 1,
+			footer_text TEXT NOT NULL DEFAULT '',
+			gradient TEXT NOT NULL DEFAULT ''
+		)`,
+		`INSERT OR IGNORE INTO ui_configs(id) VALUES(1)`,
+		`CREATE TABLE IF NOT EXISTS daily_usage (
+            day TEXT PRIMARY KEY, views INTEGER NOT NULL DEFAULT 0, visitors INTEGER NOT NULL DEFAULT 0,
+            files INTEGER NOT NULL DEFAULT 0, file_bytes INTEGER NOT NULL DEFAULT 0,
+            rtc_bytes INTEGER NOT NULL DEFAULT 0, ws_bytes INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE IF NOT EXISTS daily_visitors (day TEXT, digest BLOB, PRIMARY KEY(day,digest)) WITHOUT ROWID`,
 		`CREATE TABLE IF NOT EXISTS users (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			username TEXT UNIQUE NOT NULL,
@@ -98,6 +131,8 @@ func createTables() error {
 			action TEXT NOT NULL DEFAULT 'connect',
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_when ON audit_logs(` + auditStamp + `,id)`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_logs_room_code ON audit_logs(room_code)`,
 	}
@@ -108,23 +143,19 @@ func createTables() error {
 		}
 	}
 
+	// Preserve the Logo and footer in databases created before gradient settings.
+	var hasGradient bool
+	if err := DB.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('ui_configs') WHERE name='gradient')").Scan(&hasGradient); err != nil {
+		return err
+	}
+	if !hasGradient {
+		_, err := DB.Exec("ALTER TABLE ui_configs ADD COLUMN gradient TEXT NOT NULL DEFAULT ''")
+		return err
+	}
 	return nil
 }
 
-func seedDefaultData() {
-	// 创建默认管理员
-	var count int
-	DB.QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
-	if count == 0 {
-		hash, err := bcrypt.GenerateFromPassword([]byte("admin"), bcrypt.DefaultCost)
-		if err != nil {
-			log.Printf("❌ 创建默认密码失败: %v", err)
-			return
-		}
-		DB.Exec("INSERT INTO users (username, password) VALUES (?, ?)", "admin", string(hash))
-		log.Println("📝 创建默认管理员账户: admin/admin")
-	}
-
+func seedDefaultData() error {
 	// 初始化功能开关
 	features := []struct {
 		Key, Name, Desc string
@@ -133,14 +164,15 @@ func seedDefaultData() {
 		{"file_transfer", "文件传输", "P2P 文件传输功能，支持大文件分块传输", 1},
 		{"text_transfer", "文本传输", "实时文本和图片传输功能", 2},
 		{"desktop_share", "桌面共享", "远程桌面共享与观看功能", 3},
-		{"voice_chat", "语音通话", "基于 WebRTC 的实时语音通话", 4},
 	}
 
 	for _, f := range features {
-		DB.Exec(
+		if _, err := DB.Exec(
 			"INSERT OR IGNORE INTO feature_settings (feature_key, feature_name, description, sort_order) VALUES (?, ?, ?, ?)",
 			f.Key, f.Name, f.Desc, f.Order,
-		)
+		); err != nil {
+			return fmt.Errorf("初始化功能设置: %w", err)
+		}
 	}
 
 	// 初始化站点配置
@@ -149,7 +181,7 @@ func seedDefaultData() {
 	}{
 		// 中继设置
 		{"relay_enabled", "true", "WebSocket 中继服务总开关"},
-		{"relay_auto_fallback", "true", "文件/文本传输是否支持自动 WS 降级"},
+		{"relay_auto_fallback", "true", "文件/文本首次 P2P 建连失败时是否自动使用 WS"},
 		{"relay_max_file_size", "0", "WS 降级时允许传输的最大文件大小(MB)，0 表示不限制"},
 		// ICE 服务器配置
 		{"ice_servers", `[{"urls":"stun:stun.l.google.com:19302","type":"stun"},{"urls":"stun:stun1.l.google.com:19302","type":"stun"},{"urls":"stun:stun.miwifi.com:3478","type":"stun"},{"urls":"stun:stun.easyvoip.com:3478","type":"stun"},{"urls":"stun:global.stun.twilio.com:3478","type":"stun"}]`, "默认 ICE (STUN/TURN) 服务器列表，JSON 格式"},
@@ -164,23 +196,41 @@ func seedDefaultData() {
 		{"wechat_qr_url", "https://cdn-img.luxika.cc//i/2025/09/04/68b8f0d135edc.png", "微信群二维码图片 URL"},
 		{"wechat_title", "加入微信交流群", "微信群标题"},
 		{"wechat_subtitle", "佬们有意见/建议/bug反馈或者奇思妙想想来交流，可以扫码加入", "微信群副标题"},
+		{"relay_kib_s", "0", "全站 WS 出站限速 KiB/s"},
+		{"relay_daily_mib", "0", "每日 WS 出站配额 MiB"},
+		{"relay_rooms", "0", "最大并发中继房间数"},
+		{"audit_max_mib", "0", "SQLite 容量目标 MiB，仅清理最早的运行日志"},
+		{"audit_days", "0", "运行日志保留天数"},
+		{"ip_allow", "", "允许访问的 IP 或网段"},
+		{"ip_deny", "", "禁止访问的 IP 或网段"},
+		{"login_rpm", "0", "每 IP 每分钟后台登录请求数"},
+		{"ip_rpm", "0", "每 IP 每分钟公共接口请求数"},
+		{"create_rpm", "0", "每 IP 每分钟创建房间请求数"},
 		// 审计设置
 		{"audit_enabled", "false", "是否启用运行日志记录"},
 	}
 
 	for _, c := range configs {
-		DB.Exec(
+		if _, err := DB.Exec(
 			"INSERT OR IGNORE INTO site_config (config_key, config_value, description) VALUES (?, ?, ?)",
 			c.Key, c.Value, c.Desc,
-		)
+		); err != nil {
+			return fmt.Errorf("初始化站点设置: %w", err)
+		}
 	}
+	return nil
 }
 
-func cleanupSessionsLoop() {
+func cleanupSessionsLoop(db *sql.DB, stop <-chan struct{}) {
 	ticker := time.NewTicker(30 * time.Minute)
 	defer ticker.Stop()
-	for range ticker.C {
-		DB.Exec("DELETE FROM sessions WHERE expires_at < ?", time.Now())
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			db.Exec("DELETE FROM sessions WHERE expires_at < ?", time.Now())
+		}
 	}
 }
 
@@ -434,6 +484,8 @@ type AuditLog struct {
 }
 
 type AuditLogQuery struct {
+	GroupID   int64
+	Category  string
 	Page      int
 	PageSize  int
 	RoomCode  string
@@ -470,7 +522,7 @@ func IsAuditEnabled() bool {
 func InsertAuditLog(roomCode, clientIP, role, featureType, fileName string, fileSize int64, fileType, action string) error {
 	_, err := DB.Exec(
 		`INSERT INTO audit_logs (room_code, client_ip, role, feature_type, file_name, file_size, file_type, action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		roomCode, clientIP, role, featureType, fileName, fileSize, fileType, action, time.Now(),
+		roomCode, clientIP, role, featureType, fileName, fileSize, fileType, action, time.Now().UTC().Format(time.RFC3339Nano),
 	)
 	return err
 }
@@ -484,43 +536,7 @@ func GetAuditLogs(q AuditLogQuery) ([]AuditLog, int, error) {
 		q.PageSize = 20
 	}
 
-	whereParts := make([]string, 0, 8)
-	args := make([]interface{}, 0, 12)
-
-	if v := strings.TrimSpace(q.RoomCode); v != "" {
-		whereParts = append(whereParts, "room_code = ?")
-		args = append(args, v)
-	}
-	if v := strings.TrimSpace(q.Action); v != "" {
-		whereParts = append(whereParts, "action = ?")
-		args = append(args, v)
-	}
-	if v := strings.TrimSpace(q.Feature); v != "" {
-		whereParts = append(whereParts, "feature_type = ?")
-		args = append(args, v)
-	}
-	if v := strings.TrimSpace(q.ClientIP); v != "" {
-		whereParts = append(whereParts, "client_ip LIKE ?")
-		args = append(args, "%"+v+"%")
-	}
-	if v := strings.TrimSpace(q.Keyword); v != "" {
-		whereParts = append(whereParts, "(file_name LIKE ? OR room_code LIKE ?)")
-		args = append(args, "%"+v+"%", "%"+v+"%")
-	}
-	if v := strings.TrimSpace(q.StartTime); v != "" {
-		whereParts = append(whereParts, "created_at >= ?")
-		args = append(args, v)
-	}
-	if v := strings.TrimSpace(q.EndTime); v != "" {
-		whereParts = append(whereParts, "created_at <= ?")
-		args = append(args, v)
-	}
-
-	whereSQL := ""
-	if len(whereParts) > 0 {
-		whereSQL = " WHERE " + strings.Join(whereParts, " AND ")
-	}
-
+	whereSQL, args := q.where()
 	countSQL := "SELECT COUNT(*) FROM audit_logs" + whereSQL
 	var total int
 	if err := DB.QueryRow(countSQL, args...).Scan(&total); err != nil {
@@ -528,8 +544,8 @@ func GetAuditLogs(q AuditLogQuery) ([]AuditLog, int, error) {
 	}
 
 	offset := (q.Page - 1) * q.PageSize
-	querySQL := `SELECT id, room_code, client_ip, role, feature_type, file_name, file_size, file_type, action, created_at
-		FROM audit_logs` + whereSQL + ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
+	querySQL := `SELECT id, room_code, client_ip, role, feature_type, file_name, file_size, file_type, action, replace(` + auditStamp + `,' ','T')||'+08:00'
+ FROM audit_logs` + whereSQL + " ORDER BY " + auditStamp + " DESC,id DESC LIMIT ? OFFSET ?"
 	queryArgs := append(args, q.PageSize, offset)
 
 	rows, err := DB.Query(querySQL, queryArgs...)
@@ -546,7 +562,7 @@ func GetAuditLogs(q AuditLogQuery) ([]AuditLog, int, error) {
 		}
 		logs = append(logs, l)
 	}
-	return logs, total, nil
+	return logs, total, rows.Err()
 }
 
 // ClearAuditLogs 清空运行日志

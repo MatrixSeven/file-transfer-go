@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useMemo } from 'react';
+import { createContext, useCallback, useEffect, useContext, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useWebRTCStore, type WebRTCStateManager } from '../ui/webRTCStore';
 import { useWebRTCDataChannelManager } from './useWebRTCDataChannelManager';
@@ -70,6 +70,26 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
     routeLifecycleState,
   );
 
+  const reportProgress = useCallback((progress?: Parameters<NonNullable<WebRTCConnection['reportProgress']>>[0]) => {
+    const state = stateManager.getState();
+    const socket = connectionCore.getWebSocket();
+    if (state.currentRoom?.role !== 'receiver' || socket?.readyState !== WebSocket.OPEN) return;
+    const kind = state.routeSnapshot.kind;
+    const route = state.transportMode === 'relay'
+      ? (kind.startsWith('relay-') ? kind : 'relay')
+      : (kind.startsWith('p2p-') ? kind : 'webrtc');
+    try {
+      socket.send(JSON.stringify({ type: 'transfer-monitor', payload: { route, ...progress } }));
+    } catch { /* Monitoring must never interrupt delivery. */ }
+  }, [connectionCore, stateManager]);
+
+  useEffect(() => {
+    if (!routeLifecycleState.isPeerConnected) return;
+    reportProgress();
+    const timer = window.setInterval(() => reportProgress(), 5000);
+    return () => clearInterval(timer);
+  }, [reportProgress, routeLifecycleState.isPeerConnected, routeLifecycleState.transportMode]);
+
   const createOfferNow = useCallback(async () => {
     const pc = connectionCore.getPeerConnection();
     const ws = connectionCore.getWebSocket();
@@ -105,11 +125,13 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
     get transportEpoch() {
       return connectionCore.transportEpoch;
     },
+    reportProgress,
     connect: connectionCore.connect,
     disconnect,
     retry: connectionCore.retry,
     isConnectedToRoom: stateManager.isConnectedToRoom,
     setTransferActivity: dataChannelManager.setTransferActivity,
+    setRelayFallbackAllowed: dataChannelManager.setRelayFallbackAllowed,
 
     sendMessage: dataChannelManager.sendMessage,
     sendData: dataChannelManager.sendData,
@@ -133,6 +155,7 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
     dataChannelManager,
     disconnect,
     registerTrackHandler,
+    reportProgress,
     stateManager,
     trackManager,
   ]);

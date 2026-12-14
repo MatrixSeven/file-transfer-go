@@ -392,10 +392,7 @@ export function directoryInputSelections(
 }
 
 function defaultFileId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `folder_${crypto.randomUUID()}`;
-  }
-  return `folder_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+  return `folder_${randomUUID()}`;
 }
 
 function validateFileId(fileId: unknown): asserts fileId is string {
@@ -534,3 +531,4 @@ export function selectFolderFiles(value: unknown, folderPath: string | null): Se
     return [{ fileInfo, relativePath: normalizeRelativePath(fileInfo.name.slice(prefix.length)) }];
   });
 }
+import { randomUUID } from './browserCrypto.ts';

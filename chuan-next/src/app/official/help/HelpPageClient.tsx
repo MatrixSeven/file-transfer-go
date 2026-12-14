@@ -1,5 +1,6 @@
 "use client";
 
+import { SiteLogo, SiteFooter, SiteTitle } from "@/components/SiteAppearance";
 import type { LucideIcon } from "lucide-react";
 import {
   AlertTriangle,
@@ -30,6 +31,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { HelpSection } from "@/lib/help-content";
+import styles from "./help.module.css";
 
 const iconMap: Record<string, LucideIcon> = {
   AlertTriangle,
@@ -73,13 +75,13 @@ function HelpNavigation({
               onClick={() => onSelect(section.slug)}
               className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors ${
                 sectionActive
-                  ? "bg-indigo-50 font-semibold text-indigo-700 ring-1 ring-indigo-100"
+                  ? "bg-teal-50 font-semibold text-teal-700 ring-1 ring-teal-100"
                   : "text-slate-600 hover:bg-slate-50 hover:text-slate-950"
               }`}
             >
-              <SectionIcon className={`h-4 w-4 shrink-0 ${sectionActive ? "text-indigo-600" : "text-slate-400 group-hover:text-slate-600"}`} />
+              <SectionIcon className={`h-4 w-4 shrink-0 ${sectionActive ? "text-teal-600" : "text-slate-400 group-hover:text-slate-600"}`} />
               <span className="truncate">{section.title}</span>
-              <ChevronRight className={`ml-auto h-3.5 w-3.5 shrink-0 transition-transform ${sectionActive ? "translate-x-0.5 text-indigo-500" : "text-slate-300"}`} />
+              <ChevronRight className={`ml-auto h-3.5 w-3.5 shrink-0 transition-transform ${sectionActive ? "translate-x-0.5 text-teal-500" : "text-slate-300"}`} />
             </button>
 
             {!compact && section.children && section.children.length > 0 && (
@@ -94,7 +96,7 @@ function HelpNavigation({
                       onClick={() => onSelect(child.id)}
                       className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
                         childActive
-                          ? "bg-slate-100 font-medium text-indigo-700"
+                          ? "bg-slate-100 font-medium text-teal-700"
                           : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
                       }`}
                     >
@@ -169,15 +171,15 @@ export default function HelpPageClient({ sections }: { sections: HelpSection[] }
   }, [trackableIds]);
 
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-950 selection:bg-indigo-200 selection:text-indigo-950">
-      <header className="sticky top-0 z-50 border-b border-slate-200/80 bg-white/90 backdrop-blur-xl">
+    <main className="min-h-screen bg-[#f5f7f6] text-slate-950 selection:bg-teal-100 selection:text-teal-950">
+      <header className="sticky top-0 z-50 border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-5 sm:px-8">
-          <Link href="/official" className="flex items-center gap-3" aria-label="返回文件快传官网">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 via-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-200">
+          <Link href="/official" className="flex items-center gap-3" aria-label="返回官网">
+            <SiteLogo><span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-800 text-white">
               <Send className="h-4 w-4" />
-            </span>
+            </span></SiteLogo>
             <span>
-              <span className="block text-sm font-semibold">文件快传</span>
+              <span className="block max-w-[35vw] truncate text-sm font-semibold"><SiteTitle /></span>
               <span className="hidden text-[10px] uppercase tracking-[0.18em] text-slate-400 sm:block">Help Center</span>
             </span>
           </Link>
@@ -202,25 +204,21 @@ export default function HelpPageClient({ sections }: { sections: HelpSection[] }
       </header>
 
       <section className="relative overflow-hidden border-b border-slate-200 bg-white">
-        <div className="pointer-events-none absolute inset-0">
-          <div className="absolute left-1/2 top-[-11rem] h-[26rem] w-[40rem] -translate-x-1/2 rounded-full bg-indigo-100/80 blur-3xl" />
-          <div className="absolute inset-0 bg-[linear-gradient(rgba(15,23,42,0.025)_1px,transparent_1px),linear-gradient(90deg,rgba(15,23,42,0.025)_1px,transparent_1px)] bg-[size:42px_42px] [mask-image:linear-gradient(to_bottom,black,transparent)]" />
-        </div>
-        <div className="relative mx-auto max-w-7xl px-5 py-14 sm:px-8 sm:py-20">
+        <div className="relative mx-auto max-w-7xl px-5 py-10 sm:px-8 sm:py-14">
           <div className="max-w-3xl">
-            <div className="inline-flex items-center gap-2 rounded-full border border-indigo-100 bg-indigo-50/80 px-3 py-1.5 text-xs font-semibold text-indigo-700">
+            <div className="inline-flex items-center gap-2 text-xs font-medium text-teal-800">
               <BookOpen className="h-3.5 w-3.5" />
               使用帮助与部署文档
             </div>
-            <h1 className="mt-6 text-4xl font-semibold tracking-[-0.045em] text-slate-950 sm:text-5xl lg:text-6xl">
-              从第一次传输，到正式部署。
+            <h1 className="mt-4 text-3xl font-semibold tracking-tight text-slate-950 sm:text-4xl">
+              使用与部署指南
             </h1>
-            <p className="mt-5 max-w-2xl text-base leading-8 text-slate-600 sm:text-lg">
+            <p className="mt-4 max-w-2xl text-sm leading-7 text-slate-600 sm:text-base">
               在这里了解文件快传的使用方式、端口配置、安全建议、数据链路和常见问题。
             </p>
-            <div className="mt-8 flex flex-wrap gap-2 text-xs text-slate-500">
+            <div className="mt-6 flex flex-wrap gap-2 text-xs text-slate-500">
               {["Docker 部署", "HTTPS 配置", "WebRTC 网络", "安全建议"].map((item) => (
-                <span key={item} className="rounded-full border border-slate-200 bg-white px-3 py-1.5 shadow-sm">{item}</span>
+                <span key={item} className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5">{item}</span>
               ))}
             </div>
           </div>
@@ -230,7 +228,7 @@ export default function HelpPageClient({ sections }: { sections: HelpSection[] }
       <div className="mx-auto max-w-7xl px-5 py-8 sm:px-8 sm:py-12">
         <details className="group mb-7 rounded-2xl border border-slate-200 bg-white shadow-sm lg:hidden">
           <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-4 text-sm font-semibold text-slate-900 [&::-webkit-details-marker]:hidden">
-            <Menu className="h-4 w-4 text-indigo-600" />
+            <Menu className="h-4 w-4 text-teal-600" />
             文档目录
             <ChevronDown className="ml-auto h-4 w-4 text-slate-400 transition-transform group-open:rotate-180" />
           </summary>
@@ -244,10 +242,10 @@ export default function HelpPageClient({ sections }: { sections: HelpSection[] }
           </div>
         </details>
 
-        <div className="grid items-start gap-10 lg:grid-cols-[17rem_minmax(0,1fr)] lg:gap-14">
+        <div className="grid items-start gap-10 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-12">
           <aside className="sticky top-24 hidden max-h-[calc(100vh-7rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:block">
             <div className="mb-3 flex items-center gap-2 px-3 py-2">
-              <BookOpen className="h-4 w-4 text-indigo-600" />
+              <BookOpen className="h-4 w-4 text-teal-600" />
               <h2 className="text-sm font-semibold text-slate-950">文档目录</h2>
             </div>
             <HelpNavigation
@@ -260,7 +258,7 @@ export default function HelpPageClient({ sections }: { sections: HelpSection[] }
                 href="https://github.com/MatrixSeven/file-transfer-go/issues"
                 target="_blank"
                 rel="noreferrer"
-                className="flex items-center gap-2 text-xs text-slate-500 transition-colors hover:text-indigo-600"
+                className="flex items-center gap-2 text-xs text-slate-500 transition-colors hover:text-teal-600"
               >
                 <Github className="h-3.5 w-3.5" />
                 文档有问题？提交反馈
@@ -279,37 +277,33 @@ export default function HelpPageClient({ sections }: { sections: HelpSection[] }
                   className="scroll-mt-24 pb-12 last:pb-0 sm:pb-16"
                 >
                   <div className="mb-5 flex items-center gap-4">
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-50 to-blue-50 text-indigo-600 ring-1 ring-indigo-100">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-teal-50 text-teal-800">
                       <SectionIcon className="h-5 w-5" />
                     </span>
                     <div>
                       <div className="text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-400">
                         Guide {String(index + 1).padStart(2, "0")}
                       </div>
-                      <h2 className="mt-1 text-2xl font-semibold tracking-tight text-slate-950 sm:text-3xl">{section.title}</h2>
+                      <h2 className="mt-1 text-xl font-semibold tracking-tight text-slate-950 sm:text-2xl">{section.title}</h2>
                     </div>
                   </div>
 
                   <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-                    <div className="h-1 bg-gradient-to-r from-blue-500 via-indigo-500 to-violet-500" />
                     <div
-                      className="help-md-content prose prose-slate max-w-none px-5 py-6 sm:px-8 sm:py-8
+                      className={`${styles.content} prose prose-slate max-w-none px-5 py-6 sm:px-8 sm:py-8
                         prose-headings:scroll-mt-24 prose-headings:font-semibold prose-headings:tracking-tight prose-headings:text-slate-950
                         prose-h2:mt-9 prose-h2:border-b prose-h2:border-slate-100 prose-h2:pb-3 prose-h2:text-xl
                         prose-h3:mt-7 prose-h3:text-lg prose-h4:text-base
                         prose-p:leading-8 prose-p:text-slate-600
-                        prose-a:font-medium prose-a:text-indigo-600 prose-a:no-underline hover:prose-a:text-indigo-500 hover:prose-a:underline
+                        prose-a:font-medium prose-a:text-teal-600 prose-a:no-underline hover:prose-a:text-teal-500 hover:prose-a:underline
                         prose-strong:font-semibold prose-strong:text-slate-900
-                        prose-code:rounded-md prose-code:bg-indigo-50 prose-code:px-1.5 prose-code:py-0.5 prose-code:text-[13px] prose-code:font-medium prose-code:text-indigo-700 prose-code:before:content-none prose-code:after:content-none
-                        prose-pre:overflow-x-auto prose-pre:rounded-xl prose-pre:border prose-pre:border-slate-800 prose-pre:bg-slate-950 prose-pre:shadow-inner
-                        prose-pre:code:bg-transparent prose-pre:p-0 prose-pre:text-[13px] prose-pre:font-normal prose-pre:text-slate-200
-                        prose-blockquote:rounded-r-xl prose-blockquote:border-l-4 prose-blockquote:border-indigo-400 prose-blockquote:bg-indigo-50/70 prose-blockquote:px-5 prose-blockquote:py-3 prose-blockquote:not-italic prose-blockquote:text-slate-600
-                        prose-ul:text-slate-600 prose-ol:text-slate-600 prose-li:my-1.5 prose-li:leading-7 prose-li:marker:text-indigo-500
+                        prose-blockquote:rounded-r-xl prose-blockquote:border-l-4 prose-blockquote:border-teal-700 prose-blockquote:bg-teal-50/50 prose-blockquote:px-5 prose-blockquote:py-3 prose-blockquote:not-italic prose-blockquote:text-slate-600
+                        prose-ul:text-slate-600 prose-ol:text-slate-600 prose-li:my-1.5 prose-li:leading-7 prose-li:marker:text-slate-500
                         prose-table:overflow-hidden prose-table:rounded-xl prose-table:text-sm
                         prose-th:bg-slate-50 prose-th:font-semibold prose-th:text-slate-900
                         prose-td:text-slate-600
                         prose-img:mx-auto prose-img:w-48 prose-img:rounded-2xl prose-img:border prose-img:border-slate-200 prose-img:bg-slate-50 prose-img:p-3 prose-img:shadow-sm
-                        prose-hr:border-slate-200"
+                        prose-hr:border-slate-200`}
                       dangerouslySetInnerHTML={{ __html: section.contentHtml }}
                     />
                   </div>
@@ -320,13 +314,13 @@ export default function HelpPageClient({ sections }: { sections: HelpSection[] }
             <div className="rounded-2xl bg-slate-950 p-6 text-white sm:p-8">
               <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <div className="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300">Ready to transfer</div>
-                  <h2 className="mt-3 text-2xl font-semibold">已经了解清楚？现在就试一次。</h2>
+                  <div className="text-xs font-semibold uppercase tracking-[0.2em] text-teal-200">Ready to transfer</div>
+                  <h2 className="mt-3 text-2xl font-semibold">准备好开始传输了？</h2>
                   <p className="mt-2 text-sm leading-6 text-slate-400">无需账号，创建房间后分享 6 位取件码即可。</p>
                 </div>
                 <Link
                   href="/"
-                  className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-5 text-sm font-semibold text-slate-950 transition-colors hover:bg-indigo-50"
+                  className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-5 text-sm font-semibold text-slate-950 transition-colors hover:bg-teal-50"
                 >
                   打开文件快传
                   <ArrowRight className="h-4 w-4" />
@@ -337,7 +331,7 @@ export default function HelpPageClient({ sections }: { sections: HelpSection[] }
         </div>
       </div>
 
-      <footer className="border-t border-slate-200 bg-white px-5 py-7 sm:px-8">
+      <SiteFooter><footer className="border-t border-slate-200 bg-white px-5 py-7 sm:px-8">
         <div className="mx-auto flex max-w-7xl flex-col gap-4 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
           <span>文件快传 · 使用帮助</span>
           <div className="flex items-center gap-5">
@@ -351,7 +345,7 @@ export default function HelpPageClient({ sections }: { sections: HelpSection[] }
             </a>
           </div>
         </div>
-      </footer>
+      </footer></SiteFooter>
     </main>
   );
 }

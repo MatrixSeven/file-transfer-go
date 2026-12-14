@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
+import { reportAudit } from '@/lib/audit-report';
 import type { WebRTCConnection, WebRTCMessage } from '../connection/types';
 import {
   MAX_CHAT_IMAGE_BYTES,
@@ -31,6 +32,11 @@ export interface ChatMessage {
   sender: 'me' | 'peer';
   status: 'sending' | 'sent' | 'failed';
   fileName?: string;
+}
+
+function auditText(connection: WebRTCConnection, action: 'text_send' | 'text_receive') {
+  const room = connection.currentRoom;
+  if (room) reportAudit({ room_code: room.code, role: room.role, feature_type: 'text_transfer', action });
 }
 
 const CHANNEL_NAME = 'chat';
@@ -79,6 +85,7 @@ export function useChatBusiness(connection: WebRTCConnection) {
     lifecycle: number,
   ) => {
     if (!lifecycleRef.current.isCurrent(lifecycle)) return;
+    if (type === 'text' && status === 'sent') auditText(connectionRef.current, 'text_send');
     setMessages(previous => mapChatMessagesByIdentity(previous, {
       id,
       sender: 'me',
@@ -116,6 +123,7 @@ export function useChatBusiness(connection: WebRTCConnection) {
       case 'chat-text':
         receiveText(message.payload, inboundRef.current!, {
           commit: payload => {
+            auditText(currentConnection, 'text_receive');
             setMessages(previous => [...previous, {
               id: payload.id,
               type: 'text',

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 // DashboardHandler 管理后台处理器
 type DashboardHandler struct {
 	webrtcService *services.WebRTCService
+	configMu      sync.Mutex
 	startTime     time.Time
 	ipRegionCache map[string]string
 	ipRegionMu    sync.RWMutex
@@ -36,7 +38,7 @@ var publicSiteConfigKeys = [...]string{
 	"wechat_subtitle",
 }
 
-var publicFeatureKeys = [...]string{
+var publicFeatureKeys = []string{
 	"file_transfer",
 	"text_transfer",
 	"desktop_share",
@@ -204,7 +206,7 @@ func (dh *DashboardHandler) ChangePassword(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// GetFeatures 获取所有功能设置
+// GetFeatures 只展示前台使用的开关，忽略旧库中的废弃配置。
 func (dh *DashboardHandler) GetFeatures(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
@@ -218,6 +220,9 @@ func (dh *DashboardHandler) GetFeatures(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	features = slices.DeleteFunc(features, func(f database.FeatureSetting) bool {
+		return !slices.Contains(publicFeatureKeys, f.Key)
+	})
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success":  true,
 		"features": features,
@@ -229,11 +234,11 @@ func (dh *DashboardHandler) UpdateFeature(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "application/json")
 
 	key := chi.URLParam(r, "key")
-	if key == "" {
+	if !slices.Contains(publicFeatureKeys, key) {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"success": false,
-			"message": "缺少功能标识",
+			"message": "无效的功能标识",
 		})
 		return
 	}
@@ -272,22 +277,35 @@ func (dh *DashboardHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 	roomStats := dh.webrtcService.GetActiveRoomStats()
 	uptime := time.Since(dh.startTime)
 	qualityStats, _ := database.GetConnectionQualityStats()
-	topIPs, _ := database.GetTopClientIPs(8)
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days != 7 && days != 30 && days != 90 {
+		days = 7
+	}
+	metrics, err := dh.webrtcService.Ops.Snapshot(days)
+	if err != nil {
+		http.Error(w, "统计数据不可用", 500)
+		return
+	}
+	metrics["relays"] = dh.webrtcService.RelayCount()
+	var topIPs []database.IPCountStat
+	if r.URL.Query().Get("regions") == "1" {
+		topIPs, _ = database.GetTopClientIPs(8)
+	}
 
 	ipRegions := make([]map[string]interface{}, 0, len(topIPs))
 	for _, row := range topIPs {
 		ipRegions = append(ipRegions, map[string]interface{}{
-			"ip":     row.IP,
+			"ip":     maskIP(row.IP),
 			"count":  row.Count,
 			"region": dh.resolveIPRegion(row.IP),
 		})
 	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":            true,
-		"uptime":             uptime.String(),
-		"uptime_seconds":     int(uptime.Seconds()),
-		"rooms":              roomStats,
+		"success":        true,
+		"uptime":         uptime.String(),
+		"uptime_seconds": int(uptime.Seconds()),
+		"rooms":          roomStats, "usage": metrics, "audit": database.IsAuditEnabled(),
 		"connection_quality": qualityStats,
 		"ip_regions":         ipRegions,
 	})
@@ -431,11 +449,14 @@ func (dh *DashboardHandler) GetAuditLogs(w http.ResponseWriter, r *http.Request)
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 {
+	if pageSize < 1 || pageSize > 100 {
 		pageSize = 20
 	}
 
+	w.Header().Set("Cache-Control", "no-store")
+	groupID, _ := strconv.ParseInt(r.URL.Query().Get("group_id"), 10, 64)
 	query := database.AuditLogQuery{
+		GroupID: groupID, Category: r.URL.Query().Get("category"),
 		Page:      page,
 		PageSize:  pageSize,
 		RoomCode:  r.URL.Query().Get("room_code"),
@@ -447,7 +468,28 @@ func (dh *DashboardHandler) GetAuditLogs(w http.ResponseWriter, r *http.Request)
 		EndTime:   r.URL.Query().Get("end_time"),
 	}
 
+	storage, err := database.AuditStatus()
+	if err != nil {
+		http.Error(w, "日志容量读取失败", 500)
+		return
+	}
+	if r.URL.Query().Get("view") == "rooms" {
+		groups, total, err := database.GetAuditGroups(query)
+		if err != nil {
+			http.Error(w, "房间日志读取失败", 500)
+			return
+		}
+		for i := range groups {
+			groups[i].Room = maskMiddle(groups[i].Room)
+			groups[i].Name = maskName(groups[i].Name)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"success": true, "storage": storage, "groups": groups, "total": total, "page": page, "page_size": pageSize})
+		return
+	}
 	logs, total, err := database.GetAuditLogs(query)
+	for i := range logs {
+		maskEvent(&logs[i])
+	}
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -458,8 +500,8 @@ func (dh *DashboardHandler) GetAuditLogs(w http.ResponseWriter, r *http.Request)
 	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":   true,
-		"logs":      logs,
+		"success": true,
+		"logs":    logs, "storage": storage,
 		"total":     total,
 		"page":      page,
 		"page_size": pageSize,
@@ -530,6 +572,22 @@ func (dh *DashboardHandler) UpdateSiteConfig(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	dh.configMu.Lock()
+	defer dh.configMu.Unlock()
+	merged, err := database.GetSiteConfigMap()
+	if err != nil {
+		http.Error(w, "读取配置失败", 500)
+		return
+	}
+	for k, v := range req.Configs {
+		merged[k] = v
+	}
+	policy, err := services.ParsePolicy(merged)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": err.Error()})
+		return
+	}
 	if err := database.BatchUpdateSiteConfig(req.Configs); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -539,8 +597,21 @@ func (dh *DashboardHandler) UpdateSiteConfig(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if dh.webrtcService != nil && dh.webrtcService.Ops != nil {
+		dh.webrtcService.Ops.Apply(policy)
+	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"message": "配置已更新",
 	})
+}
+
+func (dh *DashboardHandler) CloseRoom(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if !dh.webrtcService.CloseRoom(chi.URLParam(r, "id")) {
+		w.WriteHeader(404)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "房间已结束"})
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]any{"success": true})
 }

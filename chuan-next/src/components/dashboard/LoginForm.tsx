@@ -1,5 +1,6 @@
 "use client";
 
+import { SiteLogo } from "@/components/SiteAppearance";
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Lock, User, ArrowLeft, Send } from "lucide-react";
@@ -21,7 +22,7 @@ export default function LoginForm() {
     try {
       const result = await dashboardApi.login(username, password);
       if (result.success) {
-        router.push("/dashboard");
+        router.replace("/dashboard/overview/");
       } else {
         setError(result.message || "登录失败");
       }
@@ -33,7 +34,7 @@ export default function LoginForm() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-orange-50 via-stone-50 to-amber-50 px-4">
+    <div className="min-h-screen flex items-center justify-center bg-[#f6f7f9] px-4">
       <div className="w-full max-w-sm">
         {/* 返回首页 */}
         <div className="mb-6">
@@ -50,11 +51,11 @@ export default function LoginForm() {
         <div className="bg-white rounded-2xl shadow-[0_16px_50px_-24px_rgba(120,53,15,0.18)] border border-slate-200 p-8">
           {/* 标题 */}
           <div className="mb-7 flex items-center justify-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-r from-[#e05d38] to-orange-500 flex items-center justify-center shadow-lg shadow-orange-500/25">
+            <SiteLogo><div className="w-10 h-10 rounded-xl bg-gradient-to-r from-[#e05d38] to-orange-500 flex items-center justify-center shadow-lg shadow-orange-500/25">
               <Send className="h-5 w-5 text-white" />
-            </div>
+            </div></SiteLogo>
             <div>
-              <h1 className="text-xl font-bold text-slate-800">文件快传</h1>
+              <h1 className="max-w-52 truncate text-xl font-bold text-slate-800">文件快传</h1>
               <p className="text-xs text-slate-500">管理员登录</p>
             </div>
           </div>
@@ -74,13 +75,13 @@ export default function LoginForm() {
                 用户名
               </label>
               <div className="relative">
-                <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-orange-300" />
+                <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="请输入用户名"
-                  className="w-full rounded-xl border border-orange-100 bg-orange-50 py-2.5 pl-10 pr-4 text-sm text-slate-800 placeholder:text-slate-400 transition-all focus:border-[#e05d38] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/30"
+                  className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-800 placeholder:text-slate-400 transition-all focus:border-[#e05d38] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/30"
                   required
                   autoComplete="username"
                 />
@@ -92,13 +93,13 @@ export default function LoginForm() {
                 密码
               </label>
               <div className="relative">
-                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-orange-300" />
+                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="请输入密码"
-                  className="w-full rounded-xl border border-orange-100 bg-orange-50 py-2.5 pl-10 pr-4 text-sm text-slate-800 placeholder:text-slate-400 transition-all focus:border-[#e05d38] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/30"
+                  className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-800 placeholder:text-slate-400 transition-all focus:border-[#e05d38] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/30"
                   required
                   autoComplete="current-password"
                 />
@@ -108,7 +109,7 @@ export default function LoginForm() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-xl border border-slate-200 bg-white py-2.5 text-sm font-medium text-slate-700 shadow-sm transition-all hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 disabled:cursor-not-allowed disabled:opacity-50"
+              className="w-full rounded-xl border border-[#d44b23] bg-[#d44b23] py-2.5 text-sm font-medium text-white shadow-sm transition-all hover:bg-[#bc401b] focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loading ? (
                 <span className="inline-flex items-center gap-2">

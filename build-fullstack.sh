@@ -136,37 +136,17 @@ build_frontend() {
     
     # 安装依赖
     print_verbose "安装前端依赖..."
-    yarn install --silent
-    
-    # 临时移除 API 目录
-    api_backup_name=""
-    if [ -d "src/app/api" ]; then
-        api_backup_name="next-api-backup-$(date +%s)-$$"
-        mv src/app/api "/tmp/$api_backup_name" 2>/dev/null || true
-        print_verbose "API 目录已备份到: /tmp/$api_backup_name"
-    fi
+    yarn install --frozen-lockfile --silent
     
     # 构建
     print_verbose "执行 SSG 构建..."
-    if ! NEXT_EXPORT=true NODE_ENV=production NEXT_PUBLIC_BACKEND_URL= NEXT_PUBLIC_WS_URL= NEXT_PUBLIC_API_BASE_URL= yarn build > build.log 2>&1; then
+    # 复用统一静态导出入口，只备份本次 API 目录，并由退出 trap 恢复。
+    if ! NODE_ENV=production NEXT_PUBLIC_BACKEND_URL= NEXT_PUBLIC_WS_URL= NEXT_PUBLIC_API_BASE_URL= yarn build:static > build.log 2>&1; then
         print_error "前端构建失败，查看 $FRONTEND_DIR/build.log"
         cat build.log
-        # 恢复 API 目录后再退出
-        if [ -n "$api_backup_name" ] && [ -d "/tmp/$api_backup_name" ]; then
-            mv "/tmp/$api_backup_name" src/app/api 2>/dev/null || true
-        fi
         exit 1
     fi
     rm -f build.log
-    
-    # 恢复 API 目录
-    if [ -n "$api_backup_name" ] && [ -d "/tmp/$api_backup_name" ]; then
-        mv "/tmp/$api_backup_name" src/app/api 2>/dev/null || true
-        print_verbose "已恢复 API 目录"
-    fi
-    
-    # 清理历史备份文件
-    find /tmp -name "next-api-backup-*" -mmin +60 -exec rm -rf {} \; 2>/dev/null || true
     
     cd "$PROJECT_ROOT"
     
@@ -330,20 +310,6 @@ show_summary() {
 # 错误处理
 error_cleanup() {
     print_error "构建过程中发生错误"
-    
-    # 尝试恢复 API 目录
-    local api_backups=$(ls /tmp/next-api-backup-*-$$ 2>/dev/null || true)
-    
-    if [ -n "$api_backups" ]; then
-        for backup in $api_backups; do
-            if [ -d "$backup" ] && [ -d "$FRONTEND_DIR" ]; then
-                mv "$backup" "$FRONTEND_DIR/src/app/api" 2>/dev/null || true
-                print_verbose "已恢复 API 目录: $backup"
-                break
-            fi
-        done
-    fi
-    
     exit 1
 }
 

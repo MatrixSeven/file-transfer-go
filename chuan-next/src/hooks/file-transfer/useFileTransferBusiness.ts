@@ -351,6 +351,11 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           clearRecoveredFileFailure(fileId, completedState.generation, 'completion-ack');
         }
 
+        connectionRef.current.reportProgress?.({
+          id: fileId + ':' + completedState.generation, bytes: completedState.committedBytes,
+          total: fileInfo.metadata.size, speed: 0, done: true,
+          start: Math.min(fileInfo.metadata.size, fileInfo.metadata.startChunk * fileInfo.metadata.chunkSize),
+        });
         console.log('文件接收完成:', fileInfo.metadata.name, streamed ? '(流式写入磁盘)' : '(内存模式)');
         const room = connectionRef.current.currentRoom;
         if (room) {
@@ -370,6 +375,18 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           isTransferring: false,
           progress: 100,
         }));
+        // Folder progress subscribes to this channel, not receivedFiles. Publish
+        // completion only after integrity validation, writer close and persistence,
+        // and before fileReceived can advance the directory download queue.
+        events.fileProgress.emit({
+          fileId,
+          fileName: fileInfo.metadata.name,
+          progress: 100,
+          speed: 0,
+          eta: 0,
+          receivedChunks: completedState.committedChunks,
+          totalChunks: fileInfo.metadata.totalChunks,
+        });
         events.fileReceived.emit({ id: fileId, file: resultFile, streamed });
         if (runtimeRef.current!.receivingFiles.get(fileId) === fileInfo) {
           runtimeRef.current!.receivingFiles.delete(fileId);
@@ -395,7 +412,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       await disposeReceiveFile(fileId, ownerScope.generation, error).catch(() => undefined);
       updateState({ isTransferring: false, error: `文件接收失败: ${reason}` });
     }
-  }, [clearRecoveredFileFailure, disposeReceiveFile, events.fileReceived, events.progressUpdate, markRecoverableFileFailure, retainCompletedReceipt, scheduleCompletionAckRetry, sendReceiveFailure, trySendCompletionMessage, updateState]);
+  }, [clearRecoveredFileFailure, disposeReceiveFile, events.fileProgress, events.fileReceived, events.progressUpdate, markRecoverableFileFailure, retainCompletedReceipt, scheduleCompletionAckRetry, sendReceiveFailure, trySendCompletionMessage, updateState]);
 
   // 消息处理器
   const handleMessage = useCallback(async (message: WebRTCMessage) => {
@@ -1254,7 +1271,14 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           totalChunks: progressInfo.totalChunks,
         });
       }
-      if (reportSpeed) progressInfo.lastSpeedReportTime = now;
+      if (reportSpeed) {
+        progressInfo.lastSpeedReportTime = now;
+        connectionRef.current.reportProgress?.({
+          id: fileId + ':' + ownerScope.generation, bytes: nextProtocolState.committedBytes,
+          total: fileInfo.metadata.size, speed: Math.round(progressInfo.lastReportedSpeed), done: false,
+          start: Math.min(fileInfo.metadata.size, fileInfo.metadata.startChunk * fileInfo.metadata.chunkSize),
+        });
+      }
       if (emitProgress) {
         progressInfo.lastProgressEmitTime = now;
         progressInfo.lastProgressEmitProgress = progressInfo.progress;

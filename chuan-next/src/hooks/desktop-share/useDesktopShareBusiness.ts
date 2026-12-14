@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { reportAudit } from '@/lib/audit-report';
 import { useSharedWebRTCManager } from '../connection/useSharedWebRTCManager';
 import { createRoomWithPassword } from '../settings/useSecurityConfig';
 import {
@@ -31,8 +32,13 @@ export function useDesktopShareBusiness() {
     isWebSocketConnected,
     registerTrackHandler,
     removeTrack,
+    setRelayFallbackAllowed,
     transportMode,
   } = webRTC;
+  useEffect(() => {
+    setRelayFallbackAllowed(false);
+    return () => setRelayFallbackAllowed(true);
+  }, [setRelayFallbackAllowed]);
   const [state, setState] = useState<DesktopShareState>({
     isSharing: false,
     isViewing: false,
@@ -312,6 +318,9 @@ export function useDesktopShareBusiness() {
 
       // 设置新的视频发送 - 与switchDesktop保持一致
       await setupVideoSending(stream);
+      if (state.connectionCode) reportAudit({
+        room_code: state.connectionCode, role: 'sender', feature_type: 'desktop_share', action: 'desktop_share_start',
+      });
       console.log('[DesktopShare] ✅ 桌面共享开始完成');
 
       updateState({
@@ -335,7 +344,7 @@ export function useDesktopShareBusiness() {
       
       throw error;
     }
-  }, [clearTrackEndedListeners, getDesktopStream, isPeerConnected, setupVideoSending, transportMode, updateState]);
+  }, [clearTrackEndedListeners, getDesktopStream, isPeerConnected, setupVideoSending, state.connectionCode, transportMode, updateState]);
 
   // 切换桌面共享（重新选择屏幕）
   const switchDesktop = useCallback(async (): Promise<void> => {

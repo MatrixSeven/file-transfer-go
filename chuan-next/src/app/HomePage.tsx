@@ -1,8 +1,11 @@
 "use client";
 
-import React from 'react';
+import React, { useEffect } from 'react';
+import { getOrCreateClientId } from '@/lib/client-id';
+import { randomUUID } from '@/lib/transfer/browserCrypto';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Upload, MessageSquare, Monitor, Users, Settings } from 'lucide-react';
+import { SiteFooter, gradientStyles, useAppearance } from '@/components/SiteAppearance';
 import Hero from '@/components/Hero';
 import Footer from '@/components/Footer';
 import { WebRTCFileTransfer } from '@/components/WebRTCFileTransfer';
@@ -18,6 +21,19 @@ import { useWebRTCConfigSync } from '@/hooks/settings';
 import { useSiteFeatures, isFeatureEnabled } from '@/hooks/useSiteFeatures';
 
 export default function HomePage() {
+  const { site } = useAppearance();
+  useEffect(() => {
+    let id: string;
+    try { id = getOrCreateClientId(); } catch { id = randomUUID(); }
+    const ping = (view: boolean) => {
+      void fetch('/api/presence', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, view }), keepalive: true }).catch(() => {});
+    };
+    // A delayed first ping also avoids double counting React development remounts.
+    const initial = window.setTimeout(() => ping(true), 0);
+    const heartbeat = window.setInterval(() => ping(false), 25_000);
+    return () => { clearTimeout(initial); clearInterval(heartbeat); };
+  }, []);
   // WebRTC配置同步
   useWebRTCConfigSync();
 
@@ -50,7 +66,7 @@ export default function HomePage() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50 flex flex-col">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50 flex flex-col" style={gradientStyles(site.gradient).surface}>
       <div className="flex-1">
         <div className="container mx-auto px-4 py-2 sm:py-4 md:py-6">
           {/* Hero Section */}
@@ -213,7 +229,7 @@ export default function HomePage() {
       </div>
 
       {/* 页脚 */}
-      <Footer />
+      <SiteFooter><Footer /></SiteFooter>
 
       {/* WebRTC 不支持提示模态框 */}
       {webrtcSupport && (

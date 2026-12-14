@@ -1,14 +1,17 @@
 "use client";
 
+import { SiteLogo, SiteTitle, gradientStyles, useAppearance } from './SiteAppearance';
 import React from 'react';
 import { Github, Globe } from 'lucide-react';
 import Link from 'next/link';
 
 export default function Hero() {
+  const { site } = useAppearance();
+  const { accent } = gradientStyles(site.gradient);
   return (
     <div className="text-center mb-3 sm:mb-6 animate-fade-in-up">
-      <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold bg-gradient-to-r from-blue-600 via-purple-600 to-indigo-600 bg-clip-text text-transparent mb-2">
-        文件快传
+      <h1 className={`text-2xl sm:text-3xl md:text-4xl font-bold mb-2 [&_.site-logo]:inline-block [&_.site-logo]:align-middle [&_.site-logo]:mr-3 ${accent ? '' : 'bg-gradient-to-r from-blue-600 via-purple-600 to-indigo-600 bg-clip-text text-transparent'}`}>
+        <SiteLogo /><SiteTitle />
       </h1>
       <p className="text-sm sm:text-base text-slate-600 max-w-xl mx-auto leading-relaxed px-4 mb-1.5 sm:mb-3">
         <span className="text-xs sm:text-sm text-slate-500">基于WebRTC的端到端服务 - 无需注册，即传即用</span>
@@ -36,7 +39,7 @@ export default function Hero() {
       </div>
       
       {/* 分割线 */}
-      <div className="w-full max-w-2xl h-0.5 bg-gradient-to-r from-blue-400 via-purple-400 to-indigo-400 mx-auto mt-2 mb-2 opacity-60"></div>
+      <div style={accent} className="w-full max-w-2xl h-0.5 bg-gradient-to-r from-blue-400 via-purple-400 to-indigo-400 mx-auto mt-2 mb-2 opacity-60"></div>
     </div>
   );
 }

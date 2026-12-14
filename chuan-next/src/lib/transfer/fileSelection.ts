@@ -1,3 +1,5 @@
+import { randomUUID } from './browserCrypto.ts';
+
 export interface FileSelection {
   id: string;
   file: File;
@@ -14,7 +16,7 @@ export interface FileProgressSelection {
 const SAFE_FILE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 function defaultFileId(): string {
-  return crypto.randomUUID();
+  return randomUUID();
 }
 
 function generateUniqueFileId(createId: () => string, usedIds: Set<string>): string {

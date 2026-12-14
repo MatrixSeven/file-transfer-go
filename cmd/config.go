@@ -15,6 +15,7 @@ type Config struct {
 	Port        int
 	FrontendDir string
 	DemoMode    bool
+	DataDir     string
 }
 
 // loadEnvFile 加载环境变量文件
@@ -65,6 +66,8 @@ func showHelp() {
 	fmt.Println("  环境变量:")
 	fmt.Println("    PORT=8080              - 服务器监听端口")
 	fmt.Println("    FRONTEND_DIR=/path     - 外部前端文件目录 (可选)")
+	fmt.Println("    CHUAN_DATA_DIR=./data   - 数据库和初始密码保存目录")
+	fmt.Println("    CHUAN_ADMIN_PASSWORD   - 首次启动/旧默认密码迁移时使用，12–72 字节；未设置则生成随机密码")
 	fmt.Println("    DEMO_MODE=true         - 演示模式，管理后台只读 (可选)")
 	fmt.Println("    CHUAN_OPEN_BROWSER=false - 禁止启动后自动打开浏览器 (可选)")
 	fmt.Println("  命令行参数:")
@@ -108,9 +111,17 @@ func loadConfig() *Config {
 		Port:        *port,
 		FrontendDir: os.Getenv("FRONTEND_DIR"),
 		DemoMode:    os.Getenv("DEMO_MODE") == "true",
+		DataDir:     getDataDir(),
 	}
 
 	return config
+}
+
+func getDataDir() string {
+	if dir := strings.TrimSpace(os.Getenv("CHUAN_DATA_DIR")); dir != "" {
+		return dir
+	}
+	return "data"
 }
 
 // logConfig 记录配置信息

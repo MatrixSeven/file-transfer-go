@@ -67,6 +67,13 @@ export interface Feature {
 }
 
 export interface RoomInfo {
+  id: string;
+  kind: string;
+  route: string;
+  sender_ip: string;
+  receiver_ip: string;
+  completed: number;
+  transfers: {id: string; bytes: number; total: number; speed: number; done: boolean; updated: string}[] | null;
   code: string;
   has_sender: boolean;
   has_receiver: boolean;
@@ -106,10 +113,17 @@ interface SiteConfigResponse extends ApiResponse {
   configs: SiteConfigItem[];
 }
 
-interface StatsResponse extends ApiResponse {
+export interface Usage {
+  day: string; views: number; visitors: number; files: number;
+  file_bytes: number; rtc_bytes: number; ws_bytes: number;
+}
+
+export interface StatsResponse extends ApiResponse {
+  audit: boolean;
+  usage: {online: number; history: Usage[]; bps: number; rate: number; quota: number; relays: number; limit: number};
   uptime: string;
   uptime_seconds: number;
-  rooms: { total: number; active: number };
+  rooms: { total: number; active: number; online: number };
   connection_quality: {
     p2p_success: number;
     p2p_failed: number;
@@ -127,6 +141,17 @@ interface RoomsResponse extends ApiResponse {
   rooms: RoomInfo[];
 }
 
+export interface Appearance {
+  logo: string;
+  footer: boolean;
+  footer_text: string;
+  gradient: string;
+}
+
+export interface AuditGroup {
+ id:number;room:string;day:string;latest:string;events:number;files:number;bytes:number;
+ messages:number;failures:number;relay:boolean;shared:boolean;name:string;
+}
 export interface AuditLog {
   id: number;
   room_code: string;
@@ -141,13 +166,18 @@ export interface AuditLog {
 }
 
 interface AuditLogsResponse extends ApiResponse {
-  logs: AuditLog[];
+  logs?: AuditLog[];
+  groups?: AuditGroup[];
+  storage: {size:number;used:number;limit:number;days:number;enabled:boolean;count:number};
   total: number;
   page: number;
   page_size: number;
 }
 
 export interface AuditLogsQuery {
+  view?: "rooms" | "events";
+  category?: string;
+  group_id?:string;
   room_code?: string;
   action?: string;
   feature?: string;
@@ -191,6 +221,8 @@ export const dashboardApi = {
       }),
     }),
 
+  saveAppearance: (appearance:Appearance) => apiRequest<ApiResponse & {appearance:Appearance}>('/api/dashboard/appearance',{method:'PUT',body:JSON.stringify(appearance)}),
+
   getFeatures: () => apiRequest<FeaturesResponse>('/api/dashboard/features'),
 
   updateFeature: (key: string, enabled: boolean) =>
@@ -207,7 +239,9 @@ export const dashboardApi = {
       body: JSON.stringify({ configs }),
     }),
 
-  getStats: () => apiRequest<StatsResponse>('/api/dashboard/stats'),
+  getStats: (days = 7) => apiRequest<StatsResponse>(`/api/dashboard/stats?days=${days}`),
+
+  closeRoom: (id: string) => apiRequest<ApiResponse>(`/api/dashboard/rooms/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   getActiveRooms: () => apiRequest<RoomsResponse>('/api/dashboard/rooms'),
 

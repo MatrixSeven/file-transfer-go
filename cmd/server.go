@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -33,7 +34,31 @@ func NewServer(config *Config, handler http.Handler) *Server {
 
 // Start 启动服务器
 func (s *Server) Start() error {
-	return s.httpServer.ListenAndServe()
+	addr := os.Getenv("CHUAN_NETWORK_IP")
+	if addr == "" {
+		return s.httpServer.ListenAndServe()
+	}
+	ip := net.ParseIP(addr)
+	if ip == nil || ip.IsUnspecified() {
+		return fmt.Errorf("CHUAN_NETWORK_IP 必须是具体的本机 IP")
+	}
+	if !ip.Equal(net.IPv4(127, 0, 0, 1)) {
+		listener, err := net.Listen("tcp", net.JoinHostPort(ip.String(), fmt.Sprint(s.config.Port)))
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		go func() {
+			if err := s.httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
+				log.Printf("网络监听失败: %v", err)
+			}
+		}()
+	}
+	local, err := net.Listen("tcp4", "127.0.0.1"+s.httpServer.Addr)
+	if err != nil {
+		return err
+	}
+	return s.httpServer.Serve(local)
 }
 
 // Stop 停止服务器

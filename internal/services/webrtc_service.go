@@ -16,6 +16,8 @@ import (
 )
 
 type WebRTCService struct {
+	Ops           *Operations
+	relay         *RelayService
 	rooms         map[string]*WebRTCRoom
 	roomsMux      sync.RWMutex
 	upgrader      websocket.Upgrader
@@ -23,12 +25,14 @@ type WebRTCService struct {
 }
 
 type WebRTCRoom struct {
-	Code            string
-	Sender          *WebRTCClient
-	Receiver        *WebRTCClient
-	ProtocolVersion int
-	CreatedAt       time.Time
-	ExpiresAt       time.Time // 添加过期时间
+	monitorID, kind, route string
+	progress               map[string]Progress
+	Code                   string
+	Sender                 *WebRTCClient
+	Receiver               *WebRTCClient
+	ProtocolVersion        int
+	CreatedAt              time.Time
+	ExpiresAt              time.Time // 添加过期时间
 	// signalingMux pins room membership and readiness while the paired
 	// signaling handshake is written. Acquire it before roomsMux when both
 	// locks are needed so blocked socket writes never block unrelated rooms.
@@ -36,6 +40,7 @@ type WebRTCRoom struct {
 }
 
 type WebRTCClient struct {
+	IP              string
 	ID              string
 	Role            string // "sender" or "receiver"
 	ProtocolVersion int
@@ -95,24 +100,6 @@ type WebRTCMessage struct {
 }
 
 // HandleWebSocket 处理WebRTC信令WebSocket连接
-// getClientIP 获取客户端真实 IP
-func getClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.SplitN(xff, ",", 2)
-		if ip := strings.TrimSpace(parts[0]); ip != "" {
-			return ip
-		}
-	}
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return xri
-	}
-	host := r.RemoteAddr
-	if idx := strings.LastIndex(host, ":"); idx != -1 {
-		return host[:idx]
-	}
-	return host
-}
-
 func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	log.Printf("收到WebRTC WebSocket连接请求: %s", r.URL.String())
 	network := observeRequestNetwork(r, ws.networkConfig)
@@ -123,12 +110,13 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer conn.Close()
+	conn.SetReadLimit(256 * 1024)
 
 	// 获取房间码和角色
 	code := r.URL.Query().Get("code")
 	role := r.URL.Query().Get("role")
-	channel := r.URL.Query().Get("channel")
-	clientIP := getClientIP(r)
+
+	clientIP := ws.ClientIP(r)
 	protocolVersion, protocolErr := parseProtocolVersion(r.URL.Query().Get("protocol"))
 
 	log.Printf("WebRTC连接参数: code=%s, role=%s", code, role)
@@ -156,6 +144,7 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	client := &WebRTCClient{
+		IP:              clientIP,
 		ID:              clientID,
 		Role:            role,
 		ProtocolVersion: protocolVersion,
@@ -195,19 +184,9 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 
 	// 运行日志记录
 	if database.IsAuditEnabled() {
-		featureType := channel
-		switch featureType {
-		case "file-transfer", "file_transfer":
-			featureType = "file_transfer"
-		case "text-transfer", "text_transfer":
-			featureType = "text_transfer"
-		case "desktop-share", "desktop_share":
-			featureType = "desktop_share"
-		case "", "shared":
-			featureType = "webrtc"
-		}
-		if featureType == "" {
-			featureType = "webrtc"
+		featureType := "webrtc"
+		if room := ws.roomByCode(code); room != nil && room.kind != "" {
+			featureType = room.kind
 		}
 		go database.InsertAuditLog(code, clientIP, role, featureType, "", 0, "", "connect")
 	}
@@ -231,6 +210,10 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 			break
 		}
 
+		if msg.Type == "transfer-monitor" {
+			ws.monitor(client, msg.Payload)
+			continue
+		}
 		msg.From = clientID
 		log.Printf("收到WebRTC信令: 类型=%s, 来自=%s, 房间=%s", msg.Type, clientID, code)
 		if isReservedSignalingControlType(msg.Type) {
@@ -267,6 +250,12 @@ func (ws *WebRTCService) removeClientFromRoom(code string, clientID string) {
 	}
 	if room.Receiver != nil && room.Receiver.ID == clientID {
 		room.Receiver = nil
+		room.route = ""
+		for id, v := range room.progress {
+			if !v.Done {
+				delete(room.progress, id)
+			}
+		}
 	}
 
 	var receiverConnToClose *websocket.Conn
@@ -278,6 +267,9 @@ func (ws *WebRTCService) removeClientFromRoom(code string, clientID string) {
 		}
 		delete(ws.rooms, code)
 		ws.roomsMux.Unlock()
+		if ws.relay != nil {
+			ws.relay.disconnectRoom(code)
+		}
 		if receiverConnToClose != nil {
 			if err := receiverConnToClose.Close(); err != nil {
 				log.Printf("关闭接收方连接失败: room=%s, err=%v", code, err)
@@ -346,7 +338,7 @@ func (ws *WebRTCService) CreateRoom(code string) {
 	defer ws.roomsMux.Unlock()
 
 	if _, exists := ws.rooms[code]; !exists {
-		ws.rooms[code] = &WebRTCRoom{
+		ws.rooms[code] = &WebRTCRoom{monitorID: newMonitorID(), kind: "file_transfer", progress: map[string]Progress{},
 			Code:      code,
 			CreatedAt: time.Now(),
 			ExpiresAt: time.Now().Add(time.Hour), // 1小时后过期
@@ -356,24 +348,22 @@ func (ws *WebRTCService) CreateRoom(code string) {
 }
 
 // CreateNewRoom 创建新房间并返回房间码 - 确保不重复
-func (ws *WebRTCService) CreateNewRoom() string {
-	var code string
-
-	// 生成唯一房间码，确保不重复
-	for {
-		code = ws.generatePickupCode()
-		ws.roomsMux.RLock()
-		_, exists := ws.rooms[code]
-		ws.roomsMux.RUnlock()
-
-		if !exists {
-			break // 找到了不重复的代码
-		}
-		// 如果重复了，继续生成新的
+func (ws *WebRTCService) CreateNewRoom() string { return ws.CreateTypedRoom("file_transfer") }
+func (ws *WebRTCService) CreateTypedRoom(kind string) string {
+	if kind != "desktop_share" && kind != "text_transfer" {
+		kind = "file_transfer"
 	}
-
-	ws.CreateRoom(code)
-	return code
+	ws.roomsMux.Lock()
+	defer ws.roomsMux.Unlock()
+	for {
+		code := ws.generatePickupCode()
+		if ws.rooms[code] != nil {
+			continue
+		}
+		now := time.Now()
+		ws.rooms[code] = &WebRTCRoom{Code: code, monitorID: newMonitorID(), kind: kind, progress: map[string]Progress{}, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+		return code
+	}
 }
 
 // generatePickupCode 生成6位取件码 - 统一规则：只使用大写字母和数字，排除0和O避免混淆
@@ -534,11 +524,18 @@ func (ws *WebRTCService) GetRoomStatus(code string) map[string]interface{} {
 
 // RoomInfo 房间信息（用于 Dashboard 展示）
 type RoomInfo struct {
-	Code        string    `json:"code"`
-	HasSender   bool      `json:"has_sender"`
-	HasReceiver bool      `json:"has_receiver"`
-	CreatedAt   time.Time `json:"created_at"`
-	ExpiresAt   time.Time `json:"expires_at"`
+	ID          string     `json:"id"`
+	Kind        string     `json:"kind"`
+	Route       string     `json:"route"`
+	SenderIP    string     `json:"sender_ip"`
+	ReceiverIP  string     `json:"receiver_ip"`
+	Transfers   []Progress `json:"transfers"`
+	Completed   int        `json:"completed"`
+	Code        string     `json:"code"`
+	HasSender   bool       `json:"has_sender"`
+	HasReceiver bool       `json:"has_receiver"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ExpiresAt   time.Time  `json:"expires_at"`
 }
 
 func maskRoomCode(code string) string {
@@ -561,8 +558,15 @@ func (ws *WebRTCService) GetActiveRoomStats() map[string]interface{} {
 	defer ws.roomsMux.RUnlock()
 
 	total := len(ws.rooms)
+	online := 0
 	active := 0
 	for _, room := range ws.rooms {
+		if room.Sender != nil {
+			online++
+		}
+		if room.Receiver != nil {
+			online++
+		}
 		if room.Sender != nil || room.Receiver != nil {
 			active++
 		}
@@ -570,24 +574,7 @@ func (ws *WebRTCService) GetActiveRoomStats() map[string]interface{} {
 
 	return map[string]interface{}{
 		"total":  total,
+		"online": online,
 		"active": active,
 	}
-}
-
-// GetActiveRoomList 获取活跃房间列表
-func (ws *WebRTCService) GetActiveRoomList() []RoomInfo {
-	ws.roomsMux.RLock()
-	defer ws.roomsMux.RUnlock()
-
-	rooms := make([]RoomInfo, 0, len(ws.rooms))
-	for code, room := range ws.rooms {
-		rooms = append(rooms, RoomInfo{
-			Code:        maskRoomCode(code),
-			HasSender:   room.Sender != nil,
-			HasReceiver: room.Receiver != nil,
-			CreatedAt:   room.CreatedAt,
-			ExpiresAt:   room.ExpiresAt,
-		})
-	}
-	return rooms
 }

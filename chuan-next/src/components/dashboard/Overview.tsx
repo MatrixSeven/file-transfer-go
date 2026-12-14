@@ -1,168 +1,304 @@
 "use client";
+import { useCallback, useState } from "react";
+import Link from "next/link";
+import {
+  Activity,
+  Users,
+  ArrowUpRight,
+  Files,
+  Globe,
+  HardDriveDownload,
+} from "lucide-react";
+import { dashboardApi, Usage } from "@/lib/dashboard-api";
+import { bytes, Refresh, useLive } from "./DashboardData";
 
-import React, { useEffect, useState, useCallback } from "react";
-import { Clock, Users, Activity, Server } from "lucide-react";
-import { dashboardApi } from "@/lib/dashboard-api";
-
-interface Stats {
-  uptime: string;
-  uptime_seconds: number;
-  rooms: { total: number; active: number };
-  connection_quality: {
-    p2p_success: number;
-    p2p_failed: number;
-    ws_fallback_success: number;
-    p2p_success_rate: number;
-  };
-  ip_regions: Array<{ ip: string; count: number; region: string }>;
+const metrics = {
+  views: "访问量",
+  visitors: "访客数",
+  files: "完成文件",
+  file_bytes: "文件总量",
+  rtc_bytes: "WebRTC 文件流量",
+  ws_bytes: "WS 出站流量",
+};
+type Metric = keyof typeof metrics;
+function value(n: number, k: Metric) {
+  return k.endsWith("bytes") ? bytes(n) : n.toLocaleString("zh-CN");
 }
-
-export default function Overview() {
-  const [stats, setStats] = useState<Stats | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  const fetchStats = useCallback(async () => {
-    try {
-      const res = await dashboardApi.getStats();
-      if (res.success) {
-        setStats(res);
-      }
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchStats();
-    const interval = setInterval(fetchStats, 10000);
-    return () => clearInterval(interval);
-  }, [fetchStats]);
-
-  const formatUptime = (seconds: number): string => {
-    const d = Math.floor(seconds / 86400);
-    const h = Math.floor((seconds % 86400) / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    if (d > 0) return `${d}天 ${h}小时 ${m}分钟`;
-    if (h > 0) return `${h}小时 ${m}分钟`;
-    return `${m}分钟`;
-  };
-
-  if (loading) {
-    return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {[...Array(4)].map((_, i) => (
-          <div
-            key={i}
-            className="rounded-lg bg-gray-50 p-4 animate-pulse"
-          >
-            <div className="h-3 bg-gray-200 rounded w-20 mb-3" />
-            <div className="h-7 bg-gray-200 rounded w-16" />
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  const cards = [
-    {
-      label: "服务运行时间",
-      value: stats ? formatUptime(stats.uptime_seconds) : "-",
-      icon: <Clock className="w-5 h-5" />,
-      iconBg: "bg-blue-500",
-    },
-    {
-      label: "总房间数",
-      value: stats?.rooms.total ?? 0,
-      icon: <Server className="w-5 h-5" />,
-      iconBg: "bg-orange-500",
-    },
-    {
-      label: "活跃房间",
-      value: stats?.rooms.active ?? 0,
-      icon: <Activity className="w-5 h-5" />,
-      iconBg: "bg-violet-500",
-    },
-    {
-      label: "在线连接",
-      value: stats ? (stats.rooms.active * 2) : 0,
-      subtext: "估算值",
-      icon: <Users className="w-5 h-5" />,
-      iconBg: "bg-emerald-500",
-    },
-    {
-      label: "P2P 成功率",
-      value: stats ? `${stats.connection_quality?.p2p_success_rate ?? 0}%` : "0%",
-      subtext: `成功 ${stats?.connection_quality?.p2p_success ?? 0} / 失败 ${stats?.connection_quality?.p2p_failed ?? 0}`,
-      icon: <Activity className="w-5 h-5" />,
-      iconBg: "bg-orange-500",
-    },
-    {
-      label: "WS 降级成功",
-      value: stats?.connection_quality?.ws_fallback_success ?? 0,
-      subtext: "P2P 失败后的可用性保障",
-      icon: <Server className="w-5 h-5" />,
-      iconBg: "bg-slate-500",
-    },
-  ];
-
+function History({
+  rows,
+  days,
+  onDays,
+}: {
+  rows: Usage[];
+  days: number;
+  onDays: (n: number) => void;
+}) {
+  const [metric, select] = useState<Metric>("views");
+  const [focus, hover] = useState("");
+  const active = rows.find((row) => row.day === focus) || rows[rows.length - 1];
+  const top = Math.max(1, ...rows.map((row) => row[metric]));
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-gray-800">运行概览</h2>
-        <p className="mt-1 text-sm text-gray-500">核心运行指标每 10 秒自动更新，用于快速判断系统健康状态。</p>
-      </div>
-      {/* 统计卡片 */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {cards.map((card) => (
-          <div
-            key={card.label}
-            className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm"
-          >
-            <div className="flex items-center gap-4">
-              <div className={`w-11 h-11 rounded-xl ${card.iconBg} flex items-center justify-center text-white`}>
-                {card.icon}
-              </div>
-              <div>
-                <p className="text-sm text-gray-500">{card.label}</p>
-                <p className="text-xl font-bold text-gray-800">{card.value}</p>
-                {card.subtext && (
-                  <p className="text-xs text-gray-400 mt-0.5">{card.subtext}</p>
-                )}
-              </div>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* 系统信息 */}
-      <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-semibold text-gray-700 mb-4">
-          系统信息
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-0 text-sm">
-          <div className="flex items-center justify-between py-2 border-b border-gray-200">
-            <span className="text-gray-500 text-xs">服务状态</span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
-              <span className="text-green-600 text-xs font-medium">运行中</span>
-            </span>
-          </div>
-          <div className="flex items-center justify-between py-2 border-b border-gray-200">
-            <span className="text-gray-500 text-xs">协议</span>
-            <span className="text-gray-700 text-xs font-medium">WebRTC P2P</span>
-          </div>
-          <div className="flex items-center justify-between py-2 border-b border-gray-200">
-            <span className="text-gray-500 text-xs">信令服务</span>
-            <span className="text-gray-700 text-xs font-medium">WebSocket</span>
-          </div>
-          <div className="flex items-center justify-between py-2 border-b border-gray-200">
-            <span className="text-gray-500 text-xs">数据存储</span>
-            <span className="text-gray-700 text-xs font-medium">SQLite</span>
-          </div>
+    <section className="ops-panel min-w-0">
+      <div className="ops-heading">
+        <h3>历史趋势</h3>
+        <div className="ops-segment">
+          {[7, 30, 90].map((n) => (
+            <button key={n} aria-pressed={days === n} onClick={() => onDays(n)}>
+              {n} 天
+            </button>
+          ))}
         </div>
       </div>
+      <div className="ops-heading mt-5">
+        <select
+          className="ops-input !w-auto"
+          aria-label="趋势指标"
+          value={metric}
+          onChange={(e) => select(e.target.value as Metric)}
+        >
+          {Object.entries(metrics).map(([k, label]) => (
+            <option key={k} value={k}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <div className="text-xs text-slate-500">
+          {active.day}{" "}
+          <strong className="ml-2 text-base text-slate-900">
+            {value(active[metric], metric)}
+          </strong>
+        </div>
+      </div>
+      <div className="flex gap-3 mt-6 mb-6">
+        <div className="flex flex-col justify-between text-[11px] text-slate-500 text-right -my-2">
+          <span>{value(top, metric)}</span>
+          <span>{top > 1 ? value(Math.round(top / 2), metric) : ""}</span>
+          <span>0</span>
+        </div>
+        <div
+          className="relative min-w-0 flex-1 h-44 flex items-end border-y border-slate-200"
+          onMouseLeave={() => hover("")}
+        >
+          <div className="absolute inset-x-0 top-1/2 border-t border-dashed border-slate-200" />
+          {rows.map((d, i) => (
+            <button
+              key={d.day}
+              className="group relative flex-1 h-full flex items-end justify-center hover:bg-orange-50/60"
+              onMouseEnter={() => hover(d.day)}
+              onFocus={() => hover(d.day)}
+              onClick={() => hover(d.day)}
+              aria-label={
+                d.day + " " + metrics[metric] + " " + value(d[metric], metric)
+              }
+            >
+              <span
+                className={
+                  "w-[68%] max-w-10 rounded-t-sm " +
+                  (d === active ? "bg-[#dd532b]" : "bg-[#f6ac87]")
+                }
+                style={{
+                  height: Math.max(d[metric] ? 2 : 0, (174 * d[metric]) / top),
+                }}
+              />
+              {(i === 0 ||
+                i === rows.length - 1 ||
+                i === Math.floor(rows.length / 2)) && (
+                <span
+                  className={
+                    "absolute -bottom-6 text-[11px] text-slate-500 whitespace-nowrap " +
+                    (i === 0
+                      ? "left-0"
+                      : i === rows.length - 1
+                        ? "right-0"
+                        : "")
+                  }
+                >
+                  {d.day.slice(5)}
+                </span>
+              )}
+            </button>
+          ))}
+          {rows.every((d) => !d[metric]) && (
+            <span className="absolute inset-0 grid place-items-center text-slate-500 pointer-events-none text-sm">
+              <span className="bg-white px-3">所选时段暂无记录</span>
+            </span>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+export default function Overview() {
+  const [days, range] = useState(7);
+  const load = useCallback(() => dashboardApi.getStats(days), [days]);
+  const live = useLive(load, 5000);
+  const stats = live.data;
+  const u = stats?.usage;
+  const day = u?.history.at(-1);
+  const quality = stats?.connection_quality;
+  const cards =
+    stats && u && day
+      ? [
+          {
+            Icon: Users,
+            title: "当前在线",
+            main: u.online,
+            note: stats.rooms.online + " 个信令连接",
+          },
+          {
+            Icon: Globe,
+            title: "今日访问",
+            main: day.views,
+            note: day.visitors + " 位独立访客",
+          },
+          {
+            Icon: Files,
+            title: "今日完成文件",
+            main: day.files,
+            note: "文件总量 " + bytes(day.file_bytes),
+          },
+          {
+            Icon: HardDriveDownload,
+            title: "今日 WS 出站",
+            main: bytes(day.ws_bytes),
+            note: "近 5 秒 " + bytes(u.bps) + "/s",
+          },
+        ]
+      : [];
+  return (
+    <div className="ops-stack">
+      <div className="ops-heading">
+        <div className="text-sm text-slate-500">
+          {day?.day} · 北京时间 · 每 5 秒更新
+        </div>
+        <Refresh {...live} />
+      </div>
+      {stats && u && day && (
+        <>
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 lg:gap-4">
+            {cards.map(({ Icon, title, main, note }) => (
+              <div className="ops-panel" key={title}>
+                <div className="flex items-center gap-2 text-slate-500 text-sm">
+                  <Icon className="text-[#d6502a]" size={17} />
+                  {title}
+                </div>
+                <div className="text-[clamp(1.2rem,2.3vw,1.8rem)] tracking-tight font-semibold mt-3 mb-1">
+                  {main}
+                </div>
+                <div className="text-xs text-slate-500">{note}</div>
+              </div>
+            ))}
+          </div>
+          <div className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,1.9fr)_minmax(300px,1fr)]">
+            <History rows={u.history} days={days} onDays={range} />
+            <section className="ops-panel">
+              <div className="ops-heading">
+                <h3>
+                  <Activity size={17} />
+                  实时连接
+                </h3>
+                <Link className="ops-link" href="/dashboard/rooms/">
+                  查看房间
+                  <ArrowUpRight size={14} />
+                </Link>
+              </div>
+              <dl className="ops-list">
+                <div>
+                  <dt>活跃 / 现存房间</dt>
+                  <dd>
+                    {stats.rooms.active} / {stats.rooms.total}
+                  </dd>
+                </div>
+                <div>
+                  <dt>WS 中继房间</dt>
+                  <dd>
+                    {u.relays} / {u.limit || "不限"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>今日 WebRTC 文件流量</dt>
+                  <dd>{bytes(day.rtc_bytes)}</dd>
+                </div>
+                <div>
+                  <dt>WS 出站限速</dt>
+                  <dd>{u.rate ? bytes(u.rate) + "/s" : "不限"}</dd>
+                </div>
+                <div>
+                  <dt>今日 WS 用量</dt>
+                  <dd>
+                    {bytes(day.ws_bytes)} / {u.quota ? bytes(u.quota) : "不限"}
+                  </dd>
+                </div>
+              </dl>
+              {u.quota > 0 && (
+                <progress
+                  className="ops-progress"
+                  value={day.ws_bytes}
+                  max={u.quota}
+                />
+              )}
+              <Link href="/dashboard/policies/" className="ops-link mt-4">
+                调整流量策略 <ArrowUpRight size={14} />
+              </Link>
+            </section>
+          </div>
+          <section className="ops-panel">
+            <div className="ops-heading">
+              <h3>每日明细</h3>
+              <span className="text-xs text-slate-500">
+                最近 {u.history.length} 天 · 含今日
+              </span>
+            </div>
+            <div className="overflow-auto max-h-72 mt-4">
+              <table className="ops-table">
+                <thead>
+                  <tr>
+                    <th>日期</th>
+                    {Object.values(metrics).map((v) => (
+                      <th key={v}>{v}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...u.history].reverse().map((d) => (
+                    <tr key={d.day}>
+                      <td>{d.day}</td>
+                      {(Object.keys(metrics) as Metric[]).map((k) => (
+                        <td key={k}>{value(d[k], k)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="ops-note mt-4">
+              在线按传输首页最近 65
+              秒有心跳的浏览器去重，刷新计一次访问。完成次数以接收端确认的文件为准。WebRTC
+              统计客户端上报的文件字节，包含 TURN。WS
+              统计服务端实际转发的消息字节，两项不相加。无记录的日期按 0 显示。
+            </p>
+          </section>
+          <div className="ops-panel flex flex-wrap gap-x-8 gap-y-2 text-sm text-slate-600">
+            <span>
+              服务已运行 {Math.floor(stats.uptime_seconds / 3600)} 小时{" "}
+              {Math.floor(stats.uptime_seconds / 60) % 60} 分
+            </span>
+            <span>审计日志{stats.audit ? "已开启" : "已关闭"}</span>
+            {quality && (
+              <>
+                <span>
+                  历史 WebRTC 建连成功率{" "}
+                  {quality.p2p_failed + quality.p2p_success
+                    ? quality.p2p_success_rate + "%"
+                    : "—"}
+                  （按日志事件）
+                </span>
+                <span>历史 WS 接管 {quality.ws_fallback_success} 次</span>
+              </>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

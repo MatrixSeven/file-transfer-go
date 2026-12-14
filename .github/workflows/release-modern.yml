@@ -12,8 +12,8 @@ on:
         default: 'v1.0.0'
 
 env:
-  GO_VERSION: '1.21'
-  NODE_VERSION: '18'
+  GO_VERSION: '1.24'
+  NODE_VERSION: '22'
 
 jobs:
   build-and-release:
@@ -74,7 +74,12 @@ jobs:
 
     - name: Run tests
       run: |
-        go test -v ./...
+        go test -race ./...
+        go vet ./...
+        cd chuan-next
+        yarn test
+        yarn typecheck
+        yarn lint
 
     - name: Build application
       run: |

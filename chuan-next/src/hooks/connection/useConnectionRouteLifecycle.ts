@@ -29,7 +29,6 @@ export function useConnectionRouteLifecycle(
     relayWsRef,
     routeObserver,
     routePublicationAuthority,
-    routeUpgradeHandlerRef,
     signalingAttempts,
     wsRef,
   } = runtime;
@@ -57,7 +56,6 @@ export function useConnectionRouteLifecycle(
     if (nextState === currentState) return;
 
     stateManager.updateState(nextState);
-    routeUpgradeHandlerRef.current();
     const recommendation = nextState.routeRecommendation;
     if (!recommendation) return;
 
@@ -69,7 +67,7 @@ export function useConnectionRouteLifecycle(
     if (!logEntry) return;
     lastRouteShadowLogKeyRef.current = logEntry.key;
     console.info('[RouteShadow]', logEntry.details);
-  }, [lastRouteShadowLogKeyRef, routeUpgradeHandlerRef, stateManager]);
+  }, [lastRouteShadowLogKeyRef, stateManager]);
 
   const publishAuthorizedConnectionRoute = useCallback((
     attempt: ActiveSignalingAttempt | null,

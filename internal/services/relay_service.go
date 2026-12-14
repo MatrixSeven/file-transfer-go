@@ -3,6 +3,7 @@ package services
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -34,7 +35,10 @@ type RelayRoom struct {
 }
 
 // RelayClient 中继客户端
+var errRelayFull = errors.New("中继房间已达并发上限")
+
 type RelayClient struct {
+	closed          chan struct{}
 	ID              string
 	Role            string // "sender" or "receiver"
 	ProtocolVersion int
@@ -92,6 +96,9 @@ func (client *RelayClient) closeWith(code int, reason string) {
 		return
 	}
 	client.closeOnce.Do(func() {
+		if client.closed != nil {
+			close(client.closed)
+		}
 		client.mu.Lock()
 		deadline := time.Now().Add(relayWriteTimeout)
 		_ = client.Connection.SetWriteDeadline(deadline)
@@ -106,6 +113,9 @@ func (client *RelayClient) closeTransport() {
 		return
 	}
 	client.closeOnce.Do(func() {
+		if client.closed != nil {
+			close(client.closed)
+		}
 		_ = client.Connection.Close()
 	})
 }
@@ -119,6 +129,12 @@ func (rs *RelayService) insertRelayClient(code string, client *RelayClient) (*Re
 
 	room := rs.rooms[code]
 	if room == nil {
+		if rs.webrtcService != nil && rs.webrtcService.Ops != nil {
+			limit := rs.webrtcService.Ops.policy.Load().Rooms
+			if limit > 0 && int64(len(rs.rooms)) >= limit {
+				return nil, nil, nil, errRelayFull
+			}
+		}
 		room = &RelayRoom{Code: code, CreatedAt: time.Now()}
 		rs.rooms[code] = room
 	}
@@ -173,7 +189,7 @@ func (rs *RelayService) removeRelayClient(code string, room *RelayRoom, client *
 }
 
 func NewRelayService(webrtcService *WebRTCService) *RelayService {
-	return &RelayService{
+	rs := &RelayService{
 		rooms:              make(map[string]*RelayRoom),
 		roomsMux:           sync.RWMutex{},
 		webrtcService:      webrtcService,
@@ -186,6 +202,10 @@ func NewRelayService(webrtcService *WebRTCService) *RelayService {
 			WriteBufferSize: 64 * 1024,
 		},
 	}
+	if webrtcService != nil {
+		webrtcService.relay = rs
+	}
+	return rs
 }
 
 func loadRelayMaxFileBytes() int64 {
@@ -228,7 +248,7 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 	if rs.webrtcService != nil {
 		clientID = rs.webrtcService.generateClientID()
 	}
-	client := &RelayClient{
+	client := &RelayClient{closed: make(chan struct{}),
 		ID:              clientID,
 		Role:            role,
 		ProtocolVersion: relayProtocolVersion,
@@ -265,6 +285,10 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 
 	room, replaced, peer, err := rs.insertRelayClient(code, client)
 	if err != nil {
+		if errors.Is(err, errRelayFull) {
+			rs.rejectRelayClient(client, "relay-full", err.Error())
+			return
+		}
 		log.Printf("[Relay] 中继角色注册失败: code=%s, role=%s", code, role)
 		rs.rejectRelayClient(client, relayErrorRoleOccupied, "当前中继角色已由另一会话占用")
 		return
@@ -288,13 +312,16 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 	if replaced != nil && replaced != client {
 		replaced.closeWith(websocket.CloseGoingAway, "中继连接已被同一会话的新连接替换")
 	}
+	if !rs.webrtcService.ValidateRelayAccess(code, role, relayProtocolVersion, token) {
+		return
+	}
 	peerConnected := peer != nil
 
 	log.Printf("[Relay] 客户端加入中继房间: ID=%s, Role=%s, Room=%s, 对方是否在线=%v", client.ID, role, code, peerConnected)
 
 	// 运行日志记录
 	if database.IsAuditEnabled() {
-		clientIP := getClientIP(r)
+		clientIP := rs.webrtcService.ClientIP(r)
 		go database.InsertAuditLog(code, clientIP, role, "relay", "", 0, "", "connect")
 	}
 
@@ -395,7 +422,25 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 			continue
 		}
 
-		if err := peer.writeMessage(msgType, data); err != nil {
+		var finish func(bool)
+		if ops := rs.webrtcService.Ops; ops != nil {
+			if !ops.paceFrame(int64(dataLen), client.closed) {
+				return
+			}
+			if current, ok := activeRelayPeer(room, client); !ok || current != peer {
+				return
+			}
+			finish, err = ops.reserve(int64(dataLen))
+			if err != nil {
+				rs.rejectRelayClient(client, "relay-quota", "中继配额不足或计量不可用")
+				return
+			}
+		}
+		err = peer.writeMessage(msgType, data)
+		if finish != nil {
+			finish(err == nil)
+		}
+		if err != nil {
 			log.Printf("[Relay] ❌ 转发消息失败: Room=%s, %s→%s, err=%v", code, role, peerRole(role), err)
 			continue
 		}
