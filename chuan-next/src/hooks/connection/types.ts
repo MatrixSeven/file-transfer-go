@@ -67,7 +67,10 @@ export interface WebRTCConnection {
   disconnect(): void;
   retry(): Promise<void>;
   isConnectedToRoom(roomCode: string, role: 'sender' | 'receiver'): boolean;
+  reportProgress?(progress: { id: string; bytes: number; total: number; start: number; speed: number; done: boolean }): void;
   setTransferActivity(active: boolean): void;
+  /** Media-only rooms must not select WS even during initial connection setup. */
+  setRelayFallbackAllowed(allowed: boolean): void;
 
   // ── 数据通道（DataChannel / Relay 透明切换）──
   sendMessage(message: WebRTCMessage, channel?: string, expectedEpoch?: number): boolean;

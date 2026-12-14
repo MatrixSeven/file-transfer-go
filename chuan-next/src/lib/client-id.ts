@@ -3,6 +3,8 @@
  * 用于断点续传时识别同一客户端
  */
 
+import { randomUUID } from './transfer/browserCrypto';
+
 const CLIENT_ID_KEY = 'chuan-client-id';
 
 export function getOrCreateClientId(): string {
@@ -10,7 +12,7 @@ export function getOrCreateClientId(): string {
 
   let clientId = localStorage.getItem(CLIENT_ID_KEY);
   if (!clientId) {
-    clientId = `${Date.now().toString(36)}-${crypto.randomUUID()}`;
+    clientId = `${Date.now().toString(36)}-${randomUUID()}`;
     localStorage.setItem(CLIENT_ID_KEY, clientId);
   }
   return clientId;

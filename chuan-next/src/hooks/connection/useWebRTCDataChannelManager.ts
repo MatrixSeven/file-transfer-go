@@ -14,6 +14,7 @@ import {
 import { OrderedInboundQueue } from '../../lib/transfer/orderedInboundQueue';
 import { createIdentitySafeRegistry } from './subscriptionRegistry';
 import { parseBoundedControlMessage, serializeBoundedControlMessage } from '../../lib/transfer/controlMessage';
+import { maySelectRelay } from './transportSelectionPolicy';
 
 // Re-export types for backward compatibility
 export type { WebRTCMessage, MessageHandler, DataHandler };
@@ -25,6 +26,10 @@ export type { WebRTCMessage, MessageHandler, DataHandler };
 export interface WebRTCDataChannelManager {
   /** 当前应用数据传输世代，只能由通道生命周期推进 */
   readonly transportEpoch: number;
+  readonly hasEstablishedP2P: boolean;
+  canFallbackToRelay(): boolean;
+  resetTransportSelection(): void;
+  setRelayFallbackAllowed(allowed: boolean): void;
 
   // ── 通道生命周期 ──
 
@@ -41,7 +46,7 @@ export interface WebRTCDataChannelManager {
 
   // ── 消息收发 ──
 
-  /** 发送 JSON 消息（自动选择可用通道：P2P 优先，Relay 降级）*/
+  /** 通过已选定的通道发送 JSON 消息，不在发送时切换通道 */
   sendMessage: (message: WebRTCMessage, channel?: string, expectedEpoch?: number) => boolean;
   /** 发送二进制数据（自动选择可用通道）*/
   sendData: (data: ArrayBuffer, expectedEpoch?: number) => boolean;
@@ -70,7 +75,7 @@ export interface WebRTCDataChannelManager {
 
   // ── 降级回调 ──
 
-  /** 注册降级回调：DataChannel 错误/关闭时通知 ConnectionCore 触发中继降级 */
+  /** 通知 ConnectionCore 处理失败：仅首次建连可选 WS，已建立 P2P 只重连 */
   setFallbackCallback: (cb: ((reason: 'datachannel-error' | 'datachannel-close') => void) | null) => void;
   /** 标记是否正处于业务传输中，用于抑制主通道切换抖动 */
   setTransferActivity: (active: boolean) => void;
@@ -81,7 +86,7 @@ export interface WebRTCDataChannelManager {
  *
  * 核心职责：
  * 1. P2P DataChannel 创建（sender createDataChannel / receiver ondatachannel）
- * 2. Relay WebSocket 透明切换
+ * 2. Relay WebSocket 首次兜底接管，已选通道锁定
  * 3. 统一的消息 / 二进制分发（Map<channel, handler>）
  * 4. 背压控制（bufferedAmount + waitForBufferDrain）
  */
@@ -93,6 +98,17 @@ export function useWebRTCDataChannelManager(
   const relayMaxMessageBytesRef = useRef<number | null>(null);
   const relayLockedRef = useRef<boolean>(false);
   const activePeerConnectionRef = useRef<RTCPeerConnection | null>(null);
+  // Sticky across ICE/PeerConnection retries; reset only when leaving the room.
+  const p2pEstablishedRef = useRef(false);
+  const relayAllowedRef = useRef(true);
+  const resetTransportSelection = useCallback(() => { p2pEstablishedRef.current = false; }, []);
+  const setRelayFallbackAllowed = useCallback((allowed: boolean) => { relayAllowedRef.current = allowed; }, []);
+  const canFallbackToRelay = useCallback(() => maySelectRelay({
+    p2pEstablished: p2pEstablishedRef.current,
+    relayAllowed: relayAllowedRef.current,
+    transferActive: stateManager.getState().transferActive,
+    transportMode: stateManager.getState().transportMode,
+  }), [stateManager]);
   const transportEpochControllerRef = useRef<TransportEpochController | null>(null);
   if (transportEpochControllerRef.current === null) {
     transportEpochControllerRef.current = new TransportEpochController();
@@ -232,6 +248,7 @@ export function useWebRTCDataChannelManager(
       return;
     }
 
+    p2pEstablishedRef.current = true;
     transportEpochController.activate(dataChannel);
 
     stateManager.updateState({
@@ -321,13 +338,13 @@ export function useWebRTCDataChannelManager(
         isPeerConnected: false,
         canRetry: shouldRetry,
       });
-      // 通知 ConnectionCore 触发中继降级
+      // 通知 ConnectionCore 按当前房间的通道锁决定如何恢复
       if (shouldRetry) {
         if (fallbackCallbackRef.current) {
-          console.log('[DataChannel] 📡 DataChannel 错误，触发中继降级回调');
+          console.log('[DataChannel] 📡 DataChannel 错误，通知连接层处理');
           fallbackCallbackRef.current('datachannel-error');
         } else {
-          console.warn('[DataChannel] ⚠️ DataChannel 错误且需要降级，但降级回调未注册');
+          console.warn('[DataChannel] ⚠️ DataChannel 错误，但连接失败回调未注册');
         }
       }
     } else {
@@ -383,7 +400,7 @@ export function useWebRTCDataChannelManager(
         return;
       }
       if (!isRelayMode() && fallbackCallbackRef.current) {
-        console.log('[DataChannel] 📡 DataChannel 意外关闭，触发中继降级回调');
+        console.log('[DataChannel] 📡 DataChannel 意外关闭，通知连接层处理');
         fallbackCallbackRef.current('datachannel-close');
       }
     };
@@ -455,6 +472,10 @@ export function useWebRTCDataChannelManager(
     if (relayLockedRef.current && relayWsRef.current === relayWs) {
       return true;
     }
+    if (!canFallbackToRelay()) {
+      console.info('[DataChannel] 保持已选通道：传输中、已建立 P2P 或媒体房间不允许切换 WS');
+      return false;
+    }
     console.log('[DataChannel] 🔄 切换到 WS 中继模式');
     relayLockedRef.current = true;
     relayWsRef.current = relayWs;
@@ -465,7 +486,7 @@ export function useWebRTCDataChannelManager(
       : null;
     transportEpochController.activate(relayWs);
     return true;
-  }, [transportEpochController]);
+  }, [canFallbackToRelay, transportEpochController]);
 
   const closeRelay = useCallback((expectedRelay?: WebSocket) => {
     const activeRelay = relayWsRef.current;
@@ -513,7 +534,7 @@ export function useWebRTCDataChannelManager(
   }, [dispatchIncoming, transportEpochController]);
 
   // ────────────────────────────────────────
-  // 消息发送（P2P 优先，Relay 降级）
+  // 消息发送（遵循已选定的权威通道，不在发送时换路）
   // ────────────────────────────────────────
 
   const getActiveSendTransport = useCallback((): RTCDataChannel | WebSocket | null => {
@@ -675,6 +696,12 @@ export function useWebRTCDataChannelManager(
     get transportEpoch() {
       return transportEpochController.current;
     },
+    get hasEstablishedP2P() {
+      return p2pEstablishedRef.current;
+    },
+    canFallbackToRelay,
+    resetTransportSelection,
+    setRelayFallbackAllowed,
     createDataChannel,
     switchToRelay,
     closeRelay,
@@ -693,6 +720,9 @@ export function useWebRTCDataChannelManager(
     setFallbackCallback,
     setTransferActivity,
   }), [
+    canFallbackToRelay,
+    resetTransportSelection,
+    setRelayFallbackAllowed,
     cleanupChannel,
     closeRelay,
     createDataChannel,

@@ -99,7 +99,7 @@ func (h *Handler) CreateRoomHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 创建新房间
-	code := h.webrtcService.CreateNewRoom()
+	code := h.webrtcService.CreateTypedRoom(req.Type)
 	log.Printf("创建房间成功: %s", code)
 
 	// 构建响应
@@ -347,7 +347,7 @@ func (h *Handler) ReportAuditHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 提取客户端 IP
-	clientIP := extractClientIP(r)
+	clientIP := h.webrtcService.ClientIP(r)
 
 	go database.InsertAuditLog(
 		req.RoomCode, clientIP, req.Role, req.FeatureType,
@@ -355,22 +355,4 @@ func (h *Handler) ReportAuditHandler(w http.ResponseWriter, r *http.Request) {
 	)
 
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
-}
-
-// extractClientIP 从请求中提取客户端真实 IP
-func extractClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.SplitN(xff, ",", 2)
-		if ip := strings.TrimSpace(parts[0]); ip != "" {
-			return ip
-		}
-	}
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return xri
-	}
-	host := r.RemoteAddr
-	if idx := strings.LastIndex(host, ":"); idx != -1 {
-		return host[:idx]
-	}
-	return host
 }

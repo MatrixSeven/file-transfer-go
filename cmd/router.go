@@ -26,11 +26,17 @@ func (formatter redactingLogFormatter) NewLogEntry(r *http.Request) middleware.L
 
 func requestForLogging(r *http.Request) *http.Request {
 	query := r.URL.Query()
-	if _, ok := query["token"]; !ok {
+	changed := false
+	for _, key := range []string{"token", "keyword", "room_code", "client_ip"} {
+		if query.Has(key) {
+			query.Set(key, redactedQueryValue)
+			changed = true
+		}
+	}
+	if !changed {
 		return r
 	}
 
-	query.Set("token", redactedQueryValue)
 	urlCopy := *r.URL
 	urlCopy.RawQuery = query.Encode()
 	requestCopy := r.Clone(r.Context())
@@ -49,7 +55,7 @@ func requestLogger() func(http.Handler) http.Handler {
 }
 
 // setupRouter 设置路由和中间件
-func setupRouter() http.Handler {
+func setupRouter() (http.Handler, func()) {
 	// 初始化处理器
 	h := handlers.NewHandler()
 	dh := handlers.NewDashboardHandler(h.WebRTCService())
@@ -58,6 +64,12 @@ func setupRouter() http.Handler {
 
 	// 设置中间件
 	setupMiddleware(router)
+	ops, err := h.WebRTCService().EnableOperations()
+	if err != nil {
+		log.Fatalf("运营配置加载失败: %v", err)
+	}
+	router.Use(ops.Guard)
+	router.Post("/api/presence", ops.Presence)
 
 	// 设置API路由
 	setupAPIRoutes(router, h)
@@ -68,7 +80,7 @@ func setupRouter() http.Handler {
 	// 设置前端路由
 	router.Handle("/*", web.CreateFrontendHandler())
 
-	return router
+	return router, ops.Maintain()
 }
 
 // setupMiddleware 设置中间件
@@ -116,6 +128,7 @@ func setupAPIRoutes(r *chi.Mux, h *handlers.Handler) {
 // setupDashboardRoutes 设置管理后台路由
 func setupDashboardRoutes(r *chi.Mux, dh *handlers.DashboardHandler) {
 	// 公共接口：获取功能开关状态（无需认证）
+	r.Get("/api/appearance", dh.Appearance)
 	r.Get("/api/features", dh.GetPublicFeatures)
 
 	// 演示模式状态接口（公开）
@@ -140,9 +153,11 @@ func setupDashboardRoutes(r *chi.Mux, dh *handlers.DashboardHandler) {
 			r.Get("/features", dh.GetFeatures)
 			r.Put("/features/{key}", dh.UpdateFeature)
 			r.Get("/config", dh.GetSiteConfig)
+			r.Put("/appearance", dh.Appearance)
 			r.Put("/config", dh.UpdateSiteConfig)
 			r.Get("/stats", dh.GetStats)
 			r.Get("/rooms", dh.GetActiveRooms)
+			r.Delete("/rooms/{id}", dh.CloseRoom)
 			r.Get("/audit-logs", dh.GetAuditLogs)
 			r.Delete("/audit-logs", dh.ClearAuditLogs)
 		})

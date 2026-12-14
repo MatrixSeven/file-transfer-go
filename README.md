@@ -95,11 +95,18 @@
 # 使用 Docker Compose（最简单）
 git clone https://github.com/MatrixSeven/file-transfer-go.git
 cd file-transfer-go
-docker-compose up -d
+docker compose up -d --build
 
-# 或者直接使用 Docker 镜像
-docker run -d -p 8080:8080 --name file-transfer-go matrixseven/file-transfer-go:latest
+# 或者构建并运行当前工作目录的版本（不要用远程 latest 代替本次构建）
+docker build -t chuan:local .
+docker run -d -p 8080:8080 --name file-transfer-go -v chuan-data:/app/data chuan:local
 ```
+
+Compose 默认构建当前代码，并用命名卷保存 `/app/data`。升级已有部署前，先备份并迁移原数据目录；不要用空卷替代已有数据库，也不要执行 `docker compose down -v`。
+
+首次启动的管理员为 `admin`，不再使用固定密码。未设置 `CHUAN_ADMIN_PASSWORD` 时，随机密码保存到数据目录的 `initial-admin-password`（仅所有者可读），可在本机通过 `docker compose exec file-transfer-go cat /app/data/initial-admin-password` 查看。该文件不是密码重置入口；以后在后台改密，原文件不会更新。
+
+已有的非默认密码不会被覆盖。旧版 `admin/admin` 会在启动时更换并注销旧会话；新密码使用上述环境变量或随机密码文件。更多说明见 [部署与升级检查](docs/deployment.md)。
 
 ### 方式二：本地构建部署
 
@@ -107,7 +114,7 @@ docker run -d -p 8080:8080 --name file-transfer-go matrixseven/file-transfer-go:
 git clone https://github.com/MatrixSeven/file-transfer-go.git
 cd file-transfer-go
 ./build-fullstack.sh 
-./dist/file-transfer-go
+./dist/file-transfer-server-linux-amd64
 ```
 
 访问 http://localhost:8080 开始使用
@@ -132,9 +139,18 @@ make dev
 ### 部署配置说明
 
 #### 环境变量配置
+
 - `NODE_ENV`: 运行环境（development/production）
 - `PORT`: 服务端口（默认8080）
 - `GO_BACKEND_URL`: 后端服务地址
+- `CHUAN_DATA_DIR`: 数据库、配置、日志及初始密码目录（默认 `data`，容器为 `/app/data`）
+- `CHUAN_ADMIN_PASSWORD`: 首次启动或旧默认密码迁移时使用，12–72 字节；已有非默认密码不受影响
+
+#### 传输通道规则
+
+P2P 首次建连失败时，文件/文本可以按设置选择 WS 兜底。P2P 一旦建立，本房间会固定使用 P2P，断线后暂停并通过重连、断点续传恢复，不自动降级到 WS。WS 已接管后也不会被晚到的 P2P 连接替换；传输中不做双向自动切换。桌面共享仅使用 WebRTC 媒体通道。
+
+普通局域网 HTTP 支持安全随机 ID 和 SHA-256 文件校验；HTTPS 仍优先使用浏览器原生哈希。桌面共享、持久化文件句柄等浏览器能力仍要求 HTTPS/受信任的本地上下文，HTTP 兼容不会绕过这些限制。
 
 #### Docker 配置选项
 ```yaml
@@ -148,9 +164,8 @@ restart: unless-stopped
 ```
 
 #### 多架构支持
-项目支持多架构Docker镜像：
-- `linux/amd64` - x86_64 架构
-- `linux/arm64` - ARM 64位架构
+
+当前 Dockerfile 构建 `linux/amd64`；`build-fullstack.sh` 另提供 Linux/macOS/Windows 多平台二进制文件。
 
 #### 镜像版本
 - `latest` - 最新稳定版本

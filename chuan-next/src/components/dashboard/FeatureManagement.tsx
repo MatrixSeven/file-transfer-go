@@ -7,13 +7,15 @@ import {
   Upload,
   MessageSquare,
   Monitor,
-  Mic,
   RefreshCw,
   Wifi,
   Users,
   Save,
   Settings,
   Shield,
+  Eye,
+  EyeOff,
+  AlertCircle,
   Globe,
   Plus,
   Trash2,
@@ -29,14 +31,12 @@ const featureIcons: Record<string, React.ReactNode> = {
   file_transfer: <Upload className="w-5 h-5" />,
   text_transfer: <MessageSquare className="w-5 h-5" />,
   desktop_share: <Monitor className="w-5 h-5" />,
-  voice_chat: <Mic className="w-5 h-5" />,
 };
 
 const featureColors: Record<string, { bg: string; text: string }> = {
   file_transfer: { bg: "bg-orange-50", text: "text-[#e05d38]" },
   text_transfer: { bg: "bg-slate-100", text: "text-slate-700" },
   desktop_share: { bg: "bg-orange-50", text: "text-[#e05d38]" },
-  voice_chat: { bg: "bg-slate-100", text: "text-slate-700" },
 };
 
 // === Toggle 开关组件 ===
@@ -44,13 +44,19 @@ function Toggle({
   checked,
   onChange,
   disabled,
+  label,
 }: {
+  label?: string;
   checked: boolean;
   onChange: () => void;
   disabled?: boolean;
 }) {
   return (
     <button
+      type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={checked}
       onClick={onChange}
       disabled={disabled}
       className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors flex-shrink-0 ${
@@ -75,7 +81,8 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [configDirty, setConfigDirty] = useState(false);
+  const [savedConfig, setSavedConfig] = useState<Record<string, string>>({});
+  const configDirty = Object.keys(config).some((key) => config[key] !== savedConfig[key]);
 
   const fetchAll = useCallback(async () => {
     try {
@@ -88,6 +95,7 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
         const m: Record<string, string> = {};
         configRes.configs.forEach((c: { key: string; value: string }) => (m[c.key] = c.value));
         setConfig(m);
+        setSavedConfig(m);
       }
     } catch {
       // ignore
@@ -127,7 +135,6 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
 
   const updateConfig = (key: string, value: string) => {
     setConfig((prev) => ({ ...prev, [key]: value }));
-    setConfigDirty(true);
   };
 
   const toggleConfig = (key: string) => {
@@ -139,9 +146,9 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
     if (demoMode) { showToast("当前为演示环境，不允许修改配置", "info"); return; }
     setSaving(true);
     try {
-      const res = await dashboardApi.updateSiteConfig(config);
+      const res = await dashboardApi.updateSiteConfig(Object.fromEntries(Object.entries(config).filter(([key]) => /^(relay_(enabled|auto_fallback|max_file_size)$|ice_servers$|security_|wechat_)/.test(key))));
       if (res.success) {
-        setConfigDirty(false);
+        setSavedConfig(config);
         showToast("配置保存成功", "success");
       } else {
         showToast(res.message || "保存失败", "error");
@@ -190,16 +197,16 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
     <div className="space-y-4">
       <div>
         <h2 className="text-xl font-bold text-gray-800">功能与策略配置</h2>
-        <p className="mt-1 text-sm text-gray-500">集中管理传输功能、中继策略、ICE 服务器与安全设置，变更需点击保存后生效。</p>
+        <p className="mt-1 text-sm text-gray-500">功能开关即时保存，其他配置点击保存后生效。</p>
       </div>
       {/* 子标签导航 */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1 rounded-2xl border border-slate-200/80 bg-white p-1 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 rounded-2xl border border-slate-200/80 bg-white p-1 shadow-sm">
           {tabs.map((t) => (
             <button
               key={t.key}
               onClick={() => setTab(t.key)}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-md transition-all duration-200 ${
+              className={`inline-flex items-center gap-2 px-3 py-2 text-sm font-medium rounded-md transition-all duration-200 ${
                 tab === t.key
                   ? "bg-primary text-primary-foreground shadow-md"
                   : "text-slate-500 hover:text-slate-900 hover:bg-slate-100"
@@ -212,7 +219,7 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
         </div>
         <button
           onClick={fetchAll}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors"
+          className="ops-button"
         >
           <RefreshCw className="w-3.5 h-3.5" />
           刷新
@@ -279,7 +286,7 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
       {tab === "relay" && (
         <div className="space-y-4">
           <p className="text-sm text-slate-500">
-            配置 WebSocket 中继服务，当 WebRTC P2P 连接失败时自动降级
+            配置首次建连时的 WebSocket 兜底；已建立的 P2P 和传输中的通道不会自动切换
           </p>
 
           {/* 中继服务总开关 */}
@@ -325,7 +332,7 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
                     自动 WS 降级
                   </h3>
                   <p className="text-xs text-gray-500">
-                    文件/文本传输支持自动 WebSocket 降级
+                    文件/文本首次 P2P 建连失败时自动使用 WebSocket
                   </p>
                 </div>
               </div>
@@ -339,14 +346,14 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
             {config.relay_enabled === "true" && config.relay_auto_fallback !== "true" && (
               <div className="mt-3 ml-12 px-3 py-2 bg-amber-50 border border-amber-100 rounded-lg">
                 <p className="text-xs text-amber-700">
-                  关闭自动降级后，P2P 失败时前端会弹窗提示用户「将通过 WS 中转数据」，需要用户手动确认后才降级。
+                  关闭后，首次 P2P 建连失败时会提示「将通过 WS 中转数据」，需要手动确认。已建立的 P2P 断线后只重连、续传，不切换 WS。
                 </p>
               </div>
             )}
             {config.relay_enabled === "true" && config.relay_auto_fallback === "true" && (
               <div className="mt-3 ml-12 px-3 py-2 bg-green-50 border border-green-100 rounded-lg">
                 <p className="text-xs text-green-700">
-                  开启自动降级后，P2P 失败时前端将<strong>自动</strong>切换到 WS 中继传输，用户无感知。
+                  开启后，仅首次 P2P 建连失败时<strong>自动</strong>使用 WS。传输开始后固定通道，不在途中切换。
                 </p>
               </div>
             )}
@@ -387,15 +394,15 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
             <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">当前行为预览</h4>
             {config.relay_enabled !== "true" ? (
               <p className="text-sm text-gray-700">
-                P2P 失败时 → <strong className="text-red-600">完全阻止 WS 传输</strong>，提示用户检查网络或联系管理员
+                首次 P2P 建连失败 → <strong className="text-red-600">阻止 WS 兜底</strong>，提示用户检查网络或联系管理员
               </p>
             ) : config.relay_auto_fallback !== "true" ? (
               <p className="text-sm text-gray-700">
-                P2P 失败时 → <strong className="text-amber-600">弹窗确认</strong> 后通过 WS 中继传输
+                首次 P2P 建连失败 → <strong className="text-amber-600">弹窗确认</strong> 后通过 WS 中继传输
               </p>
             ) : (
               <p className="text-sm text-gray-700">
-                P2P 失败时 → <strong className="text-gray-900">自动切换</strong> WS 中继传输（用户无感知）
+                首次 P2P 建连失败 → <strong className="text-gray-900">使用 WS 兜底</strong>，已连通的 P2P 不降级
               </p>
             )}
           </div>
@@ -553,10 +560,10 @@ function SaveButton({
       <button
         onClick={onSave}
         disabled={saving || !dirty}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg transition-all ${
+            className={`inline-flex items-center gap-2 px-3 py-2 text-sm font-medium rounded-lg transition-all ${
           dirty
-            ? "bg-[#e05d38] text-white hover:bg-[#d4522e]"
-            : "bg-gray-200 text-gray-400 cursor-not-allowed"
+            ? "bg-[#cf481f] text-white hover:bg-[#b83e1a]"
+            : "bg-slate-100 text-slate-600 cursor-not-allowed"
         } ${saving ? "opacity-50 cursor-not-allowed" : ""}`}
       >
         <Save className="w-4 h-4" />
@@ -749,6 +756,44 @@ function IceServersPanel({
 
 // === 安全设置面板 ===
 
+const roomTypes = [
+  { key: "file_transfer", label: "文件传输", Icon: Upload },
+  { key: "text_transfer", label: "文本传输", Icon: MessageSquare },
+  { key: "desktop_share", label: "桌面共享", Icon: Monitor },
+];
+
+function RoomPasswordInput({
+  label, value, placeholder, onChange,
+}: {
+  label: string;
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="relative min-w-0">
+      <input
+        aria-label={label}
+        type={visible ? "text" : "password"}
+        autoComplete="new-password"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="ops-input !pr-11 placeholder:text-slate-500 disabled:!bg-slate-100 disabled:!text-slate-600 disabled:cursor-not-allowed disabled:opacity-100"
+      />
+      <button
+        type="button"
+        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-lg text-slate-600 enabled:hover:text-slate-900 disabled:text-slate-500"
+        aria-label={(visible ? "隐藏" : "显示") + label}
+        onClick={() => setVisible(!visible)}
+      >
+        {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+      </button>
+    </div>
+  );
+}
+
 function SecurityPanel({
   config,
   updateConfig,
@@ -766,175 +811,109 @@ function SecurityPanel({
 }) {
   const enabled = config.security_password_enabled === "true";
 
+  const globalPassword = config.security_password_global || "";
+  const protectedCount = roomTypes.filter(
+    ({ key }) => globalPassword || config[`security_password_${key}`]
+  ).length;
+
   return (
-    <div className="space-y-4">
-      <p className="text-sm text-gray-500">
-        管理房间创建的安全策略，启用后用户需要输入密码才能创建传输房间
-      </p>
-
-      <div className="rounded-lg bg-gray-50 p-4">
-        <p className="text-sm text-gray-700">
-          建议 NAS / 家庭网络等自用场景开启密码验证，避免公网暴露后被未授权创建房间或占用带宽。
-        </p>
-      </div>
-
-      {/* 总开关 */}
-      <div className="rounded-lg bg-gray-50 p-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center text-gray-600">
-              <Shield className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold text-gray-800">
-                密码验证
-              </h3>
-              <p className="text-xs text-gray-500">
-                创建房间时需要输入密码验证身份
-              </p>
-            </div>
-          </div>
-          <Toggle
-            checked={enabled}
-            onChange={() => toggleConfig("security_password_enabled")}
-          />
-        </div>
-        {!enabled && (
-          <div className="mt-3 ml-12 px-3 py-2 bg-green-50 border border-green-100 rounded-lg">
-            <p className="text-xs text-green-700">
-              当前未启用密码验证，任何人都可以自由创建传输房间。
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* 全局密码 */}
-      <div
-        className={`rounded-lg bg-gray-50 p-4 transition-opacity ${
-          !enabled ? "opacity-50 pointer-events-none" : ""
-        }`}
-      >
-        <div className="flex items-center gap-3 mb-3">
-          <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center text-gray-600">
-            <Shield className="w-5 h-5" />
+    <section className="ops-panel space-y-5">
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="hidden rounded-xl bg-orange-50 p-3 text-orange-700 sm:block">
+            <Shield size={20} />
           </div>
           <div>
-            <h3 className="text-sm font-semibold text-gray-800">全局密码</h3>
-            <p className="text-xs text-gray-500">
-              对所有类型的房间创建生效，各类型单独密码优先级更高
+            <div className="flex flex-wrap items-center gap-2">
+              <h3>创建房间时验证密码</h3>
+              <span className={`rounded-md px-2 py-1 text-xs font-medium ${
+                enabled ? "bg-orange-50 text-orange-800" : "bg-slate-100 text-slate-700"
+              }`}>
+                {enabled ? "已开启" : "已关闭"}
+              </span>
+            </div>
+            <p className="mt-1 text-sm leading-6 text-slate-600">
+              {enabled
+                ? "仅创建房间时验证，加入房间无需输入此密码。"
+                : "创建文件传输、文本传输和桌面共享房间均无需密码。"}
             </p>
           </div>
         </div>
-        <input
-          type="text"
-          value={config.security_password_global || ""}
-          onChange={(e) =>
-            updateConfig("security_password_global", e.target.value)
-          }
-          placeholder="留空则不限制"
-          disabled={!enabled}
-          autoComplete="off"
-          className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 focus:border-[#e05d38] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+        <Toggle
+          label="创建房间时验证密码"
+          checked={enabled}
+          disabled={saving}
+          onChange={() => toggleConfig("security_password_enabled")}
         />
       </div>
 
-      {/* 各类型单独密码 */}
-      <div
-        className={`space-y-3 transition-opacity ${
-          !enabled ? "opacity-50 pointer-events-none" : ""
-        }`}
+      <fieldset
+        key={enabled ? "enabled" : "disabled"}
+        disabled={!enabled || saving}
+        className="min-w-0 space-y-5 border-t border-slate-200 pt-5 disabled:text-slate-600"
       >
-        <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
-          按类型单独设置（留空则使用全局密码）
-        </h4>
-
-        {[
-          {
-            key: "security_password_file_transfer",
-            label: "文件传输",
-            icon: <Upload className="w-4 h-4" />,
-            color: "bg-slate-100 text-slate-700",
-          },
-          {
-            key: "security_password_text_transfer",
-            label: "文本传输",
-            icon: <MessageSquare className="w-4 h-4" />,
-            color: "bg-slate-100 text-slate-700",
-          },
-          {
-            key: "security_password_desktop_share",
-            label: "桌面共享",
-            icon: <Monitor className="w-4 h-4" />,
-            color: "bg-slate-100 text-slate-700",
-          },
-        ].map((item) => (
-          <div
-            key={item.key}
-            className="rounded-lg bg-gray-50 p-3"
-          >
-            <div className="flex items-center gap-3 mb-2">
-              <div
-                className="w-8 h-8 rounded-lg bg-gray-100 text-gray-600 flex items-center justify-center flex-shrink-0"
-              >
-                {item.icon}
-              </div>
-              <span className="text-sm font-medium text-gray-700">
-                {item.label}
-              </span>
-            </div>
-            <input
-              type="text"
-              value={config[item.key] || ""}
-              onChange={(e) => updateConfig(item.key, e.target.value)}
-              placeholder="留空则使用全局密码"
-              disabled={!enabled}
-              autoComplete="off"
-              className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#e05d38]/20 focus:border-[#e05d38] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+        <div className="grid gap-5 xl:grid-cols-[minmax(260px,1fr)_2fr] xl:gap-8">
+          <div className="space-y-3">
+            <h3>全局密码</h3>
+            <RoomPasswordInput
+              label="全局密码"
+              value={globalPassword}
+              placeholder="输入所有房间共用的密码"
+              onChange={(value) => updateConfig("security_password_global", value)}
             />
+            <p className="text-sm leading-6 text-slate-600">
+              未设置独立密码的房间使用全局密码。两项都留空时，该类房间无需密码。
+            </p>
           </div>
-        ))}
-      </div>
-
-      {/* 当前生效状态总结 */}
-      {enabled && (
-        <div className="rounded-lg bg-gray-50 p-4">
-          <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
-            当前策略预览
-          </h4>
-          <div className="space-y-1.5 text-sm text-slate-700">
-            {["file_transfer", "text_transfer", "desktop_share"].map((type) => {
-              const typeLabel =
-                type === "file_transfer"
-                  ? "文件传输"
-                  : type === "text_transfer"
-                  ? "文本传输"
-                  : "桌面共享";
-              const typePw = config[`security_password_${type}`];
-              const globalPw = config.security_password_global;
-              const hasPassword = typePw || globalPw;
-              return (
-                <p key={type}>
-                  {hasPassword ? "已保护" : "未保护"} · {typeLabel}：
-                  {typePw ? (
-                    <span className="text-amber-600 font-medium">
-                      使用独立密码
+          <div className="min-w-0 border-t border-slate-200 pt-5 xl:border-l xl:border-t-0 xl:pl-8 xl:pt-0">
+            <h3>按房间类型设置</h3>
+            <div className="mt-3 space-y-4">
+              {roomTypes.map(({ key, label, Icon }) => {
+                const field = `security_password_${key}`;
+                const password = config[field] || "";
+                return (
+                  <div key={field} className="grid grid-cols-[1fr_auto] items-center gap-2 sm:grid-cols-[7rem_1fr_7rem] sm:gap-4">
+                    <span className="flex items-center gap-2 text-sm font-medium text-slate-800">
+                      <Icon size={17} className="text-slate-600" />
+                      {label}
                     </span>
-                  ) : globalPw ? (
-                      <span className="text-slate-900 font-medium">
-                      使用全局密码
+                    <div className="col-span-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-2 sm:row-start-1">
+                      <RoomPasswordInput
+                        label={label + "独立密码"}
+                        value={password}
+                        placeholder="可选，输入独立密码"
+                        onChange={(value) => updateConfig(field, value)}
+                      />
+                    </div>
+                    <span className={`justify-self-end rounded-md px-2 py-1 text-xs font-medium ${
+                      !enabled ? "bg-slate-100 text-slate-600" :
+                      password ? "bg-blue-50 text-blue-800" : globalPassword
+                        ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900"
+                    }`}>
+                      {!enabled ? "无需密码" : password ? "使用独立密码" : globalPassword ? "使用全局密码" : "无需密码"}
                     </span>
-                  ) : (
-                    <span className="text-green-600 font-medium">无需密码</span>
-                  )}
-                </p>
-              );
-            })}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
-      )}
+        {enabled && protectedCount === 0 && (
+          <p role="status" className="flex items-start gap-2 rounded-lg bg-amber-50 px-4 py-3 text-sm leading-5 text-amber-900">
+            <AlertCircle size={17} className="mt-0.5 shrink-0" />
+            尚未设置密码。即使开启验证，所有房间仍可免密创建。
+          </p>
+        )}
+      </fieldset>
 
-      {/* 保存按钮 */}
-      <SaveButton saving={saving} dirty={configDirty} onSave={saveConfig} />
-    </div>
+      {configDirty && (
+        <div className="ops-heading border-t border-slate-200 pt-4">
+          <p className="text-sm font-medium text-slate-700" role="status">
+            有未保存的修改，保存后生效。
+          </p>
+          <SaveButton saving={saving} dirty={configDirty} onSave={saveConfig} />
+        </div>
+      )}
+    </section>
   );
 }

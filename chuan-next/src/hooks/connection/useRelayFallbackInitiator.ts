@@ -1,13 +1,13 @@
 import { useCallback } from 'react';
 import type { WebRTCStateManager } from '../ui/webRTCStore';
 import type { ConnectionCoreRuntime } from './connectionCoreRuntime';
-import type { RelayConnectionIntent } from './useRelayConnection';
 
 interface RelayFallbackInitiatorOptions {
   runtime: ConnectionCoreRuntime;
   stateManager: WebRTCStateManager;
   clearPendingRelayFallback(): void;
-  connectToRelay(intent?: RelayConnectionIntent): void;
+  connectToRelay(): void;
+  canFallbackToRelay(): boolean;
   reportConnectionAudit(action: string, featureType: string): void;
 }
 
@@ -17,6 +17,7 @@ export function useRelayFallbackInitiator({
   stateManager,
   clearPendingRelayFallback,
   connectToRelay,
+  canFallbackToRelay,
   reportConnectionAudit,
 }: RelayFallbackInitiatorOptions) {
   const {
@@ -29,18 +30,16 @@ export function useRelayFallbackInitiator({
     p2pFailureHandled,
     pcRef,
     relayFallbackInterceptorRef,
-    relayConnectionIntentRef,
     relayRequestSent,
     signalingAttempts,
     wsRef,
   } = runtime;
 
   const initiateRelayFallback = useCallback(() => {
-    const onlyProbingLanRelay = isRelayFallbackInProgress.current
-      && relayConnectionIntentRef.current === 'route-upgrade';
+    if (!canFallbackToRelay()) return;
     if (
       relayRequestSent.current
-      || (isRelayFallbackInProgress.current && !onlyProbingLanRelay)
+      || isRelayFallbackInProgress.current
       || p2pFailureHandled.current
     ) {
       console.log('[ConnectionCore] ⏭️ 中继降级已发起/进行中/已处理，跳过');
@@ -84,13 +83,15 @@ export function useRelayFallbackInitiator({
         || currentRoom.current !== fallbackRoom
         || isUserDisconnecting.current
       ) return;
+      relayRequestSent.current = false;
+      // An obsolete dialog must not affect a now-established data path,
+      // regardless of whether the user accepted or declined relay.
+      if (!canFallbackToRelay()) return;
       if (allowed) {
-        relayRequestSent.current = false;
         doRelayFallbackRef.current();
         return;
       }
 
-      relayRequestSent.current = false;
       p2pFailureHandled.current = true;
       if (fallbackScope.socket.readyState === WebSocket.OPEN) {
         fallbackScope.socket.send(JSON.stringify({
@@ -104,6 +105,7 @@ export function useRelayFallbackInitiator({
       }
     });
   }, [
+    canFallbackToRelay,
     clearPendingRelayFallback,
     currentRoom,
     doRelayFallbackRef,
@@ -112,7 +114,6 @@ export function useRelayFallbackInitiator({
     p2pFailureHandled,
     pcRef,
     relayFallbackInterceptorRef,
-    relayConnectionIntentRef,
     relayRequestSent,
     signalingAttempts,
     stateManager,
@@ -120,9 +121,7 @@ export function useRelayFallbackInitiator({
   ]);
 
   const doRelayFallback = useCallback(() => {
-    const onlyProbingLanRelay = isRelayFallbackInProgress.current
-      && relayConnectionIntentRef.current === 'route-upgrade';
-    if (relayRequestSent.current || (isRelayFallbackInProgress.current && !onlyProbingLanRelay)) {
+    if (!canFallbackToRelay() || relayRequestSent.current || isRelayFallbackInProgress.current) {
       return;
     }
 
@@ -140,14 +139,14 @@ export function useRelayFallbackInitiator({
         payload: { reason: 'P2P连接失败' },
       }));
     }
-    connectToRelay('fallback');
+    connectToRelay();
   }, [
+    canFallbackToRelay,
     clearPendingRelayFallback,
     connectToRelay,
     isRelayFallbackInProgress,
     p2pFailedReported,
     relayRequestSent,
-    relayConnectionIntentRef,
     reportConnectionAudit,
     wsRef,
   ]);

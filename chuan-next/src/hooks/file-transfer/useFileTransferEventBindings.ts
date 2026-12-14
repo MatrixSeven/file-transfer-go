@@ -171,8 +171,10 @@ export function useFileTransferEventBindings({
         failFolderDownload(failure.fileId);
       }),
       onFileProgress(progressInfo => {
-        if (connectionError) return;
+        const completed = progressInfo.progress >= 100;
+        if (connectionError && !completed) return;
         setCurrentTransferFile(previous => {
+          if (completed) return previous?.fileId === progressInfo.fileId ? null : previous;
           if (
             previous
             && previous.fileId === progressInfo.fileId
@@ -195,24 +197,25 @@ export function useFileTransferEventBindings({
         if (sendMode === 'folder' || receiveType === 'folder') {
           setFolderFileProgress(previous => {
             const existing = previous.get(progressInfo.fileId);
+            const speed = completed ? undefined : (progressInfo.speed ?? existing?.speed);
+            const eta = completed ? undefined : (progressInfo.eta ?? existing?.eta);
             if (
               existing
               && existing.fileName === progressInfo.fileName
               && existing.progress === progressInfo.progress
-              && (progressInfo.speed ?? existing.speed) === existing.speed
-              && (progressInfo.eta ?? existing.eta) === existing.eta
+              && speed === existing.speed
+              && eta === existing.eta
             ) return previous;
             const next = new Map(previous);
             next.set(progressInfo.fileId, {
               fileName: progressInfo.fileName,
               progress: progressInfo.progress,
-              speed: progressInfo.speed ?? existing?.speed,
-              eta: progressInfo.eta ?? existing?.eta,
+              speed,
+              eta,
             });
             return next;
           });
         }
-        if (progressInfo.progress >= 100 && mode === 'send') setCurrentTransferFile(null);
       }),
       onProgressUpdate(async (fileId, checkpoint, allowReset, generation, transition) => {
         if (mode !== 'receive') return;

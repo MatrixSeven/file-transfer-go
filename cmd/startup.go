@@ -16,6 +16,12 @@ const officialDocsURL = "https://transfer.52python.cn/official/"
 
 // getLocalIPs 获取所有本机可访问IP地址（排除回环、链路本地、down的网卡）
 func getLocalIPs() []net.IP {
+	if ip := net.ParseIP(os.Getenv("CHUAN_NETWORK_IP")); ip != nil {
+		if ip.IsLoopback() {
+			return nil
+		}
+		return []net.IP{ip}
+	}
 	var ips []net.IP
 	interfaces, err := net.Interfaces()
 	if err != nil {

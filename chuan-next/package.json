@@ -9,11 +9,12 @@
     "build:static": "./build-static.sh",
     "build:ssg": "yarn build:static",
     "start": "next start",
-    "test": "node --experimental-strip-types --test src/lib/transfer/*.test.ts src/hooks/connection/*.test.ts src/hooks/file-transfer/*.test.ts src/hooks/desktop-share/*.test.ts",
+    "test": "node --experimental-strip-types --test src/lib/transfer/*.test.ts src/hooks/connection/*.test.ts src/hooks/file-transfer/*.test.ts src/hooks/desktop-share/*.test.ts tests/*.test.cjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src"
   },
   "dependencies": {
+    "@noble/hashes": "2.4.0",
     "@microsoft/clarity": "^1.0.2",
     "@radix-ui/react-avatar": "^1.1.10",
     "@radix-ui/react-dialog": "^1.1.14",

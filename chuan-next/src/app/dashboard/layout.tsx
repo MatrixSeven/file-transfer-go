@@ -1,3 +1,4 @@
+import "./admin.css";
 import DashboardShell from "@/components/dashboard/DashboardShell";
 
 export default function DashboardLayout({

@@ -12,6 +12,7 @@ import {
   type FolderFileSelection,
 } from '@/lib/transfer/folderTraversal';
 import type { FolderSyncPayload } from '@/types';
+import { formatFolderProgress, getFolderTransferProgress } from '@/lib/transfer/folderProgress';
 
 interface FileProgress {
   fileName: string;
@@ -211,34 +212,10 @@ export function WebRTCFolderSend({
     });
   };
 
-  const totalProgress = useMemo(() => {
-    if (!fileProgress || fileProgress.size === 0) return null;
-    let totalBytes = 0;
-    let completedBytes = 0;
-    let latestSpeed = 0;
-    let latestEta = 0;
-    let hasActive = false;
-    let currentFileName = '';
-    payload.files.forEach(file => {
-      const prog = fileProgress.get(file.id);
-      if (prog) {
-        totalBytes += file.size;
-        completedBytes += (prog.progress / 100) * file.size;
-        if (prog.progress < 100) {
-          hasActive = true;
-          currentFileName = prog.fileName;
-          if (prog.speed) latestSpeed = prog.speed;
-          if (prog.eta) latestEta = prog.eta;
-        }
-      }
-    });
-    if (totalBytes === 0 || completedBytes === 0) return null;
-    const pct = (completedBytes / totalBytes) * 100;
-    // 平滑到 100KB 步长，避免显示疯狂抖动
-    const SMOOTH = 100 * 1024;
-    const smoothedCompleted = Math.round(completedBytes / SMOOTH) * SMOOTH;
-    return { pct, completedBytes: smoothedCompleted, totalBytes, speed: latestSpeed, eta: latestEta, hasActive, currentFileName };
-  }, [fileProgress, payload.files]);
+  const totalProgress = useMemo(
+    () => getFolderTransferProgress(payload.files, fileProgress),
+    [fileProgress, payload.files],
+  );
 
   const renderNodes = (nodes: TreeNode[], depth: number): React.ReactNode => {
     return nodes.map((node) => {
@@ -286,7 +263,7 @@ export function WebRTCFolderSend({
                         />
                       </div>
                       <span className={`text-[10px] tabular-nums font-mono ${isDone ? 'text-emerald-600' : 'text-blue-500'}`}>
-                        {isDone ? '✓' : `${prog.progress.toFixed(0)}%`}
+                        {isDone ? '✓' : formatFolderProgress(prog.progress)}
                       </span>
                     </div>
                   )}
@@ -389,7 +366,7 @@ export function WebRTCFolderSend({
                       <span className="text-slate-500">{formatETA(totalProgress.eta)}</span>
                     )}
                     <span className={`font-semibold ${totalProgress.hasActive ? 'text-blue-600' : 'text-emerald-600'}`}>
-                      {totalProgress.pct.toFixed(1)}%
+                      {formatFolderProgress(totalProgress.pct)}
                     </span>
                   </div>
                 </div>

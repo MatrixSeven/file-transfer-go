@@ -32,6 +32,9 @@ const nextConfig = {
     async rewrites() {
       const goBackend = process.env.GO_BACKEND_URL || 'http://localhost:8080';
       return [
+        { source: '/api/appearance', destination: `${goBackend}/api/appearance` },
+        { source: '/api/presence', destination: `${goBackend}/api/presence` },
+        { source: '/api/demo-mode', destination: `${goBackend}/api/demo-mode` },
         {
           source: '/api/dashboard/:path*',
           destination: `${goBackend}/api/dashboard/:path*`,
