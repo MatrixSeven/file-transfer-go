@@ -180,6 +180,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     isConnected,
     isDataChannelReady: getChannelState() === 'open',
     transportEpoch,
+    noteResumeProgress: connection.noteResumeProgress,
     onSendResumeRequest: requestResume,
     registerStreamWriter,
     unregisterStreamWriter,
@@ -370,6 +371,14 @@ export const WebRTCFileTransfer: React.FC = () => {
     folderFileMapRef.current = new Map();
     clearFolderDownloads();
   }, [clearFolderDownloads, setDownloadedFiles, setFileList, setSelectedFiles]);
+
+  useEffect(() => {
+    if (!pickupCode || connection.closedRoomCode !== pickupCode) return;
+    // Retain selected sources for a new invitation and keep unsaved local
+    // downloads accessible even after the server expires the room.
+    if (mode === 'send') setPickupCode('');
+    else if (!downloadedFiles.size) clearTransferState();
+  }, [clearTransferState, connection.closedRoomCode, downloadedFiles.size, mode, pickupCode]);
 
   const leaveCurrentRoom = useCallback(() => {
     disconnect();

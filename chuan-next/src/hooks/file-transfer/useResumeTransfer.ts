@@ -33,6 +33,7 @@ interface UseResumeTransferProps {
   isConnected: boolean;
   isDataChannelReady: boolean;  // DataChannel 是否就绪
   transportEpoch: number;
+  noteResumeProgress: (expectedEpoch: number) => void;
   onSendResumeRequest: (
     checkpoint: PersistedResumeIdentity,
     ownerGeneration: string,
@@ -61,12 +62,14 @@ async function calculateFileIntegrity(
   file: Blob,
   committedChunks: number,
   chunkSize: number,
+  onVerifiedChunk: () => void,
 ): Promise<string> {
   let integrityHash = '0'.repeat(64);
   for (let chunk = 0; chunk < committedChunks; chunk += 1) {
     const start = chunk * chunkSize;
     const bytes = await file.slice(start, Math.min(start + chunkSize, file.size)).arrayBuffer();
     integrityHash = await advanceIntegrityHash(integrityHash, await sha256Hex(bytes));
+    onVerifiedChunk();
   }
   return integrityHash;
 }
@@ -77,6 +80,7 @@ export function useResumeTransfer({
   isConnected,
   isDataChannelReady,
   transportEpoch,
+  noteResumeProgress,
   onSendResumeRequest,
   registerStreamWriter,
   unregisterStreamWriter,
@@ -412,6 +416,7 @@ export function useResumeTransfer({
           file,
           committedChunks,
           record.chunkSize,
+          () => { if (isCurrentAttempt()) noteResumeProgress(attemptEpoch); },
         ),
         persistReset: checkpoint => transferStorage.updateCheckpoint(
           record.id,
@@ -518,7 +523,7 @@ export function useResumeTransfer({
         if (mountedRef.current) setResumingTransfer(null);
       }
     }
-  }, [isDataChannelReady, onSendResumeRequest, registerStreamWriter, retainFailedStreamWriter, unregisterStreamWriter]);
+  }, [isDataChannelReady, noteResumeProgress, onSendResumeRequest, registerStreamWriter, retainFailedStreamWriter, unregisterStreamWriter]);
 
   // 跳过恢复
   const skipResume = useCallback(async (info: PendingTransferInfo) => {

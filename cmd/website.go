@@ -35,8 +35,9 @@ func setupWebsiteRoutes(r chi.Router) {
 		}
 		dest, _ := url.Parse(target)
 		redirect := func(w http.ResponseWriter, req *http.Request) {
-			// A reverse proxy may be missing its static-site location.
-			if strings.EqualFold(req.Host, dest.Host) && strings.TrimSuffix(dest.Path, "/") == path {
+			// A same-host static mount may only match the trailing-slash URL.
+			// Fall back only if the proxy sent that exact URL back to the app.
+			if strings.EqualFold(req.Host, dest.Host) && req.URL.Path == dest.Path {
 				http.Redirect(w, req, "https://github.com/MatrixSeven/file-transfer-go", http.StatusFound)
 				return
 			}

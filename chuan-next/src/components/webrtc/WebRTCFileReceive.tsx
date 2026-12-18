@@ -243,7 +243,7 @@ export function WebRTCFileReceive({
                     </div>
                     <Button
                       onClick={() => onDownloadFile(file.id)}
-                      disabled={!isConnected || isDownloading || (isCompleted && !canSaveLocally)}
+                      disabled={isDownloading || (!canSaveLocally && (!isConnected || isCompleted))}
                       className={`px-6 py-2 rounded-lg font-medium shadow-lg transition-all duration-200 hover:shadow-xl ${
                         canSaveLocally 
                           ? 'bg-gradient-to-r from-blue-500 to-indigo-500 hover:from-blue-600 hover:to-indigo-600 text-white'
@@ -380,7 +380,7 @@ export function WebRTCFileReceive({
       {/* 使用提示 */}
       <div className="mt-6 p-4 bg-gradient-to-r from-blue-50 to-indigo-50 rounded-xl border border-blue-200">
         <p className="text-sm text-slate-600 text-center">
-          💡 <span className="font-medium">提示：</span>取件码由发送方提供，有效期为24小时
+          💡 <span className="font-medium">提示：</span>只要发送方保持在线，断线后可随时用原取件码重新加入。
         </p>
       </div>
     </div>

@@ -1,3 +1,4 @@
+import type { MonitorReport } from '@/lib/transfer/monitorProgress';
 import type { TransportMode } from '../ui/webRTCStore';
 import type { RouteSnapshot, ServerNetworkHint } from './networkRoute';
 import type { RouteRecommendation } from './routePolicy';
@@ -7,6 +8,7 @@ export const WEBRTC_PROTOCOL_VERSION = 2 as const;
 export interface WebRTCSessionReadyPayload {
   protocolVersion: typeof WEBRTC_PROTOCOL_VERSION;
   relayToken: string;
+  resumeToken?: string;
   networkHint?: ServerNetworkHint;
 }
 
@@ -55,6 +57,7 @@ export interface WebRTCConnection {
   readonly isPeerConnected: boolean;
   readonly error: string | null;
   readonly canRetry: boolean;
+  readonly closedRoomCode: string | null;
   readonly transportMode: TransportMode;
   readonly transferActive: boolean;
   readonly currentRoom: { code: string; role: 'sender' | 'receiver' } | null;
@@ -67,8 +70,9 @@ export interface WebRTCConnection {
   disconnect(): void;
   retry(): Promise<void>;
   isConnectedToRoom(roomCode: string, role: 'sender' | 'receiver'): boolean;
-  reportProgress?(progress: { id: string; bytes: number; total: number; start: number; speed: number; done: boolean }): void;
+  reportProgress?(progress: MonitorReport): void;
   setTransferActivity(active: boolean): void;
+  noteResumeProgress(expectedEpoch: number): void;
   /** Media-only rooms must not select WS even during initial connection setup. */
   setRelayFallbackAllowed(allowed: boolean): void;
 

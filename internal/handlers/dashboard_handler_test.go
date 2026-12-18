@@ -8,11 +8,54 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"chuan/internal/database"
 
 	"github.com/gorilla/websocket"
 )
+
+func TestActiveRoomsMasksBothEndpoints(t *testing.T) {
+	t.Setenv("TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
+	if err := database.Init(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Close)
+	h := NewHandler()
+	h.WebRTCService().CreateRoom("123456")
+	server := httptest.NewServer(http.HandlerFunc(h.HandleWebRTCWebSocket))
+	t.Cleanup(server.Close)
+	for _, peer := range []struct{ role, ip string }{
+		{"sender", "192.0.2.30"},
+		{"receiver", "203.0.113.9"},
+	} {
+		url := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/ws/webrtc?code=123456&protocol=2&role=" + peer.role
+		conn, _, err := websocket.DefaultDialer.Dial(url, http.Header{"X-Forwarded-For": {peer.ip}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		var ready struct{ Type string }
+		if err := conn.ReadJSON(&ready); err != nil || ready.Type != "session-ready" {
+			t.Fatalf("connect %s: %s, %v", peer.role, ready.Type, err)
+		}
+	}
+	rec := httptest.NewRecorder()
+	NewDashboardHandler(h.WebRTCService()).GetActiveRooms(rec, httptest.NewRequest("GET", "/api/dashboard/rooms", nil))
+	var result struct {
+		Rooms []struct {
+			Sender   string `json:"sender_ip"`
+			Receiver string `json:"receiver_ip"`
+		}
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || len(result.Rooms) != 1 {
+		t.Fatalf("unexpected rooms response: %v", err)
+	}
+	if room := result.Rooms[0]; room.Sender != "192.*.*.30" || room.Receiver != "203.*.*.9" {
+		t.Fatalf("unexpected endpoint masks: %+v", room)
+	}
+}
 
 func TestGetPublicFeaturesReturnsOnlyNonSecretConfig(t *testing.T) {
 	if err := database.Init(t.TempDir()); err != nil {

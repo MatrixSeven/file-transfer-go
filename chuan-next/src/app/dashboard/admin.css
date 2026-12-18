@@ -169,14 +169,18 @@
   border: none;
   border-radius: 8px;
   overflow: hidden;
-  accent-color: #df592d;
+  accent-color: var(--progress-color, #df592d);
   background: #edf0f5;
 }
+.ops-progress[data-status="paused"] { --progress-color: #64748b; }
+.ops-progress[data-status="reconnecting"] { --progress-color: #2563eb; }
+.ops-progress[data-status="failed"] { --progress-color: #dc2626; }
+.ops-progress[data-status="completed"] { --progress-color: #059669; }
 .ops-progress::-webkit-progress-bar {
   background: #edf0f5;
 }
 .ops-progress::-webkit-progress-value {
-  background: #df592d;
+  background: var(--progress-color, #df592d);
   border-radius: 8px;
 }
 @media (max-width: 640px) {

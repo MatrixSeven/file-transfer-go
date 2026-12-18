@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"chuan/internal/database"
@@ -27,12 +28,19 @@ type WebRTCService struct {
 type WebRTCRoom struct {
 	monitorID, kind, route string
 	progress               map[string]Progress
+	retiredAttempts        map[string]struct{}
+	completedFiles         int
+	lastActivity, lastData time.Time
+	receiverLeft           bool
+	senderToken            string
+	lastRelay              atomic.Int64
+	relayInFlight          atomic.Int32
 	Code                   string
 	Sender                 *WebRTCClient
 	Receiver               *WebRTCClient
 	ProtocolVersion        int
 	CreatedAt              time.Time
-	ExpiresAt              time.Time // 添加过期时间
+	ExpiresAt              time.Time // Zero while the sender is connected.
 	// signalingMux pins room membership and readiness while the paired
 	// signaling handshake is written. Acquire it before roomsMux when both
 	// locks are needed so blocked socket writes never block unrelated rooms.
@@ -45,6 +53,7 @@ type WebRTCClient struct {
 	Role            string // "sender" or "receiver"
 	ProtocolVersion int
 	RelayToken      string
+	resumeToken     string
 	Connection      *websocket.Conn
 	Room            string
 	Network         networkObservation
@@ -154,6 +163,17 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 		Network:         network,
 	}
 
+	// Credentials travel in the first frame, never in the URL or access log.
+	if r.URL.Query().Get("resume") == "1" {
+		var hello struct{ Type, Token string }
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if role != "sender" || conn.ReadJSON(&hello) != nil || hello.Type != "sender-resume" || hello.Token == "" {
+			writeSignalingError(conn, invalidResume())
+			return
+		}
+		client.resumeToken = hello.Token
+	}
+
 	log.Printf("WebRTC客户端已创建: ID=%s, Role=%s, Room=%s", clientID, role, code)
 
 	_, registrationErr := ws.registerClient(code, client)
@@ -162,16 +182,15 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 		writeSignalingError(conn, registrationErr)
 		return
 	}
-	if err := client.writeJSON(serverControlMessage("session-ready", map[string]interface{}{
-		"payload": map[string]interface{}{
-			"protocolVersion": protocolVersion,
-			"relayToken":      relayToken,
-			"networkHint": serverNetworkHint{
-				RelayScope: relayNetworkScopeUnknown,
-				Confidence: networkConfidenceUnknown,
-			},
-		},
-	})); err != nil {
+	payload := map[string]interface{}{
+		"protocolVersion": protocolVersion,
+		"relayToken":      relayToken,
+		"networkHint":     serverNetworkHint{RelayScope: relayNetworkScopeUnknown, Confidence: networkConfidenceUnknown},
+	}
+	if role == "sender" {
+		payload["resumeToken"] = client.resumeToken
+	}
+	if err := client.writeJSON(serverControlMessage("session-ready", map[string]interface{}{"payload": payload})); err != nil {
 		log.Printf("发送WebRTC会话凭据失败: room=%s, role=%s, err=%v", code, role, err)
 		ws.removeClientFromRoom(code, clientID)
 		return
@@ -193,15 +212,12 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 
 	// 连接关闭时清理
 	defer func() {
-		ws.markClientNotReady(code, clientID)
-		// 通知房间内其他客户端对方已断开连接
-		ws.notifyRoomDisconnection(code, clientID, client.Role)
-
 		ws.removeClientFromRoom(code, clientID)
 		log.Printf("WebRTC客户端断开连接: %s (房间: %s)", clientID, code)
 	}()
 
 	// 处理消息
+	defer startHeartbeat(conn, socketPingInterval, socketTimeout)()
 	for {
 		var msg WebRTCMessage
 		err := conn.ReadJSON(&msg)
@@ -210,6 +226,16 @@ func (ws *WebRTCService) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 			break
 		}
 
+		if msg.Type == "room-close" {
+			if role == "sender" {
+				ws.CloseSenderRoom(code, client.resumeToken)
+				return
+			}
+			continue
+		}
+		if msg.Type == "sender-resume" {
+			continue
+		}
 		if msg.Type == "transfer-monitor" {
 			ws.monitor(client, msg.Payload)
 			continue
@@ -240,54 +266,53 @@ func (ws *WebRTCService) removeClientFromRoom(code string, clientID string) {
 		return
 	}
 
-	senderLeft := false
-	if room.Sender != nil && room.Sender.ID == clientID {
-		senderLeft = true
-	}
-
-	if room.Sender != nil && room.Sender.ID == clientID {
+	now := time.Now()
+	var peer *WebRTCClient
+	var role string
+	switch {
+	case room.Sender != nil && room.Sender.ID == clientID:
+		role, peer = "sender", room.Receiver
 		room.Sender = nil
-	}
-	if room.Receiver != nil && room.Receiver.ID == clientID {
+		room.ExpiresAt = now.Add(senderReconnectTimeout)
+	case room.Receiver != nil && room.Receiver.ID == clientID:
+		role, peer = "receiver", room.Sender
 		room.Receiver = nil
-		room.route = ""
+		room.receiverLeft = true
+		room.ExpiresAt = time.Time{}
+	default:
+		ws.roomsMux.Unlock()
+		return
+	}
+	if peer == nil {
+		delete(ws.rooms, code)
+	} else {
+		room.lastActivity, room.lastData, room.route = now, time.Time{}, ""
 		for id, v := range room.progress {
-			if !v.Done {
-				delete(room.progress, id)
+			if v.Status == "transferring" && now.Sub(v.Updated) <= monitorIdle {
+				v.Status, v.Speed, v.Updated = "reconnecting", 0, now
+				room.progress[id] = v
 			}
 		}
 	}
-
-	var receiverConnToClose *websocket.Conn
-	if senderLeft {
-		// 策略：发送方退出即清空房间
-		if room.Receiver != nil {
-			receiverConnToClose = room.Receiver.Connection
-			room.Receiver = nil
-		}
-		delete(ws.rooms, code)
-		ws.roomsMux.Unlock()
-		if ws.relay != nil {
-			ws.relay.disconnectRoom(code)
-		}
-		if receiverConnToClose != nil {
-			if err := receiverConnToClose.Close(); err != nil {
-				log.Printf("关闭接收方连接失败: room=%s, err=%v", code, err)
-			}
-		}
-		log.Printf("发送方已退出，立即清理WebRTC房间: %s", code)
-		return
-	}
-
-	// 如果房间为空，删除房间
-	if room.Sender == nil && room.Receiver == nil {
-		delete(ws.rooms, code)
-		ws.roomsMux.Unlock()
-		log.Printf("清理WebRTC房间: %s", code)
-		return
-	}
-
 	ws.roomsMux.Unlock()
+
+	// Keep the room lock until stale relay slots and notifications are
+	// settled, so a fast rejoin cannot receive an old disconnect event.
+	if ws.relay != nil {
+		if peer == nil || role == "sender" {
+			ws.relay.disconnectRoom(code)
+		} else {
+			ws.relay.detachReceiver(code)
+		}
+	}
+	if peer != nil && peer.ready {
+		if err := peer.writeJSON(serverControlMessage("disconnection", map[string]interface{}{
+			"from":    clientID,
+			"payload": map[string]interface{}{"role": role, "reconnecting": true},
+		})); err != nil {
+			log.Printf("通知%s断开连接失败: %v", peer.Role, err)
+		}
+	}
 }
 
 // 转发信令消息
@@ -338,10 +363,11 @@ func (ws *WebRTCService) CreateRoom(code string) {
 	defer ws.roomsMux.Unlock()
 
 	if _, exists := ws.rooms[code]; !exists {
+		now := time.Now()
 		ws.rooms[code] = &WebRTCRoom{monitorID: newMonitorID(), kind: "file_transfer", progress: map[string]Progress{},
 			Code:      code,
-			CreatedAt: time.Now(),
-			ExpiresAt: time.Now().Add(time.Hour), // 1小时后过期
+			CreatedAt: now,
+			ExpiresAt: now.Add(initialJoinTimeout),
 		}
 		log.Printf("创建WebRTC房间: %s", code)
 	}
@@ -361,7 +387,7 @@ func (ws *WebRTCService) CreateTypedRoom(kind string) string {
 			continue
 		}
 		now := time.Now()
-		ws.rooms[code] = &WebRTCRoom{Code: code, monitorID: newMonitorID(), kind: kind, progress: map[string]Progress{}, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+		ws.rooms[code] = &WebRTCRoom{Code: code, monitorID: newMonitorID(), kind: kind, progress: map[string]Progress{}, CreatedAt: now, ExpiresAt: now.Add(initialJoinTimeout)}
 		return code
 	}
 }
@@ -380,106 +406,9 @@ func (ws *WebRTCService) generatePickupCode() string {
 	return string(result)
 }
 
-// cleanupExpiredRooms 定期清理过期房间
-func (ws *WebRTCService) cleanupExpiredRooms() {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-
-	for range ticker.C {
-		now := time.Now()
-		ws.roomsMux.RLock()
-		rooms := make(map[string]*WebRTCRoom, len(ws.rooms))
-		for code, room := range ws.rooms {
-			rooms[code] = room
-		}
-		ws.roomsMux.RUnlock()
-		for code, room := range rooms {
-			room.signalingMux.Lock()
-			ws.roomsMux.Lock()
-			if ws.rooms[code] != room {
-				ws.roomsMux.Unlock()
-				room.signalingMux.Unlock()
-				continue
-			}
-			// 策略：发送方在线时房间不过期
-			if room.Sender != nil {
-				ws.roomsMux.Unlock()
-				room.signalingMux.Unlock()
-				continue
-			}
-
-			// 无发送方时按 TTL 清理；空房间也清理
-			if now.After(room.ExpiresAt) || (room.Sender == nil && room.Receiver == nil) {
-				delete(ws.rooms, code)
-				log.Printf("清理过期WebRTC房间: %s", code)
-			}
-			ws.roomsMux.Unlock()
-			room.signalingMux.Unlock()
-		}
-	}
-}
-
 // generateClientID 生成客户端ID
 func (ws *WebRTCService) generateClientID() string {
 	return fmt.Sprintf("webrtc_client_%d", rand.Int63())
-}
-
-// 通知房间内客户端有人断开连接
-func (ws *WebRTCService) notifyRoomDisconnection(roomCode string, disconnectedClientID string, disconnectedRole string) {
-	room := ws.roomByCode(roomCode)
-	if room == nil {
-		return
-	}
-	room.signalingMux.Lock()
-	ws.roomsMux.RLock()
-	if ws.rooms[roomCode] != room {
-		ws.roomsMux.RUnlock()
-		room.signalingMux.Unlock()
-		return
-	}
-
-	// 如果该角色的位置已经被新客户端占据（快速重连场景），
-	// 不再发送 disconnection 通知，避免干扰新建连接。
-	if disconnectedRole == "sender" && room.Sender != nil && room.Sender.ID != disconnectedClientID {
-		log.Printf("发送方已被新客户端替换，跳过 disconnection 通知: room=%s", roomCode)
-		ws.roomsMux.RUnlock()
-		room.signalingMux.Unlock()
-		return
-	}
-	if disconnectedRole == "receiver" && room.Receiver != nil && room.Receiver.ID != disconnectedClientID {
-		log.Printf("接收方已被新客户端替换，跳过 disconnection 通知: room=%s", roomCode)
-		ws.roomsMux.RUnlock()
-		room.signalingMux.Unlock()
-		return
-	}
-
-	var targets []*WebRTCClient
-	if room.Sender != nil && room.Sender.ready && room.Sender.ID != disconnectedClientID {
-		targets = append(targets, room.Sender)
-	}
-	if room.Receiver != nil && room.Receiver.ready && room.Receiver.ID != disconnectedClientID {
-		targets = append(targets, room.Receiver)
-	}
-	ws.roomsMux.RUnlock()
-	room.signalingMux.Unlock()
-
-	// 构建断开连接通知消息
-	disconnectionMsg := serverControlMessage("disconnection", map[string]interface{}{
-		"from": disconnectedClientID,
-		"payload": map[string]interface{}{
-			"role":    disconnectedRole,
-			"message": "对方已停止传输",
-		},
-	})
-
-	for _, target := range targets {
-		err := target.writeJSON(disconnectionMsg)
-		if err != nil {
-			log.Printf("通知%s断开连接失败: %v", target.Role, err)
-		} else {
-			log.Printf("已通知%s: 对方已断开连接", target.Role)
-		}
-	}
 }
 
 func writeSignalingError(conn *websocket.Conn, signalingErr *signalingError) {
@@ -501,7 +430,7 @@ func (ws *WebRTCService) GetRoomStatus(code string) map[string]interface{} {
 	defer ws.roomsMux.RUnlock()
 
 	room := ws.rooms[code]
-	if room == nil {
+	if room == nil || room.expired(time.Now()) {
 		return map[string]interface{}{
 			"success": false,
 			"exists":  false,
@@ -524,18 +453,20 @@ func (ws *WebRTCService) GetRoomStatus(code string) map[string]interface{} {
 
 // RoomInfo 房间信息（用于 Dashboard 展示）
 type RoomInfo struct {
-	ID          string     `json:"id"`
-	Kind        string     `json:"kind"`
-	Route       string     `json:"route"`
-	SenderIP    string     `json:"sender_ip"`
-	ReceiverIP  string     `json:"receiver_ip"`
-	Transfers   []Progress `json:"transfers"`
-	Completed   int        `json:"completed"`
-	Code        string     `json:"code"`
-	HasSender   bool       `json:"has_sender"`
-	HasReceiver bool       `json:"has_receiver"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ExpiresAt   time.Time  `json:"expires_at"`
+	ID           string     `json:"id"`
+	Kind         string     `json:"kind"`
+	Route        string     `json:"route"`
+	SenderIP     string     `json:"sender_ip"`
+	ReceiverIP   string     `json:"receiver_ip"`
+	Transfers    []Progress `json:"transfers"`
+	Completed    int        `json:"completed"`
+	Code         string     `json:"code"`
+	HasSender    bool       `json:"has_sender"`
+	HasReceiver  bool       `json:"has_receiver"`
+	CreatedAt    time.Time  `json:"created_at"`
+	Status       string     `json:"status"`
+	LastActivity time.Time  `json:"last_activity"`
+	ExpiresAt    *time.Time `json:"expires_at"`
 }
 
 func maskRoomCode(code string) string {
@@ -560,6 +491,7 @@ func (ws *WebRTCService) GetActiveRoomStats() map[string]interface{} {
 	total := len(ws.rooms)
 	online := 0
 	active := 0
+	now := time.Now()
 	for _, room := range ws.rooms {
 		if room.Sender != nil {
 			online++
@@ -567,7 +499,7 @@ func (ws *WebRTCService) GetActiveRoomStats() map[string]interface{} {
 		if room.Receiver != nil {
 			online++
 		}
-		if room.Sender != nil || room.Receiver != nil {
+		if room.status(now) == "transferring" {
 			active++
 		}
 	}

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"chuan/internal/database"
@@ -33,11 +35,139 @@ func newMonitorID() string {
 
 type Progress struct {
 	ID      string    `json:"id"`
+	Name    string    `json:"name,omitempty"`
+	Status  string    `json:"status"`
+	Resumes int       `json:"resumes"`
 	Bytes   int64     `json:"bytes"`
 	Total   int64     `json:"total"`
 	Speed   int64     `json:"speed"`
 	Done    bool      `json:"done"`
 	Updated time.Time `json:"updated"`
+
+	attempt string // Wire ID (file:generation), never exposed to the dashboard.
+}
+
+type monitorReport struct {
+	Active bool   `json:"active"`
+	Route  string `json:"route"`
+	ID     string `json:"id"`
+	Name   string `json:"maskedName"`
+	Status string `json:"status"`
+	Resume *bool  `json:"resume"`
+	Start  int64  `json:"start"`
+	Bytes  int64  `json:"bytes"`
+	Total  int64  `json:"total"`
+	Speed  int64  `json:"speed"`
+	Done   bool   `json:"done"`
+}
+
+var monitorIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}(:[a-zA-Z0-9_-]{1,128})?$`)
+var maskedNamePattern = regexp.MustCompile(`^[^*/\\\p{C}]{0,2}\*{1,4}[^*/\\\p{C}]{0,2}(\.[a-zA-Z0-9]{1,8})?$`)
+
+const monitorIdle = 8 * time.Second
+
+// A host/host UDP pair alone is only a hint (e.g. public IPv6). Require
+// independent local observations from both peers to claim a LAN connection.
+func (room *WebRTCRoom) monitorRoute(route string) string {
+	switch route {
+	case "p2p-lan":
+		if !isDirectLocalObservation(room.Sender.Network) || !isDirectLocalObservation(room.Receiver.Network) {
+			return "p2p-direct"
+		}
+	case "p2p-direct", "p2p-turn", "webrtc", "relay-lan", "relay-wan", "relay", "unknown":
+	default:
+		return ""
+	}
+	return route
+}
+
+// Each file owns a single row. Keep retired attempt IDs so a late progress
+// report or completion cannot replace a newer attempt or inflate usage.
+func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.Usage {
+	var usage database.Usage
+	if room.kind != "file_transfer" || !monitorIDPattern.MatchString(v.ID) {
+		return usage
+	}
+	fileID, _, _ := strings.Cut(v.ID, ":")
+	p, exists := room.progress[fileID]
+	if v.Status == "failed" || v.Status == "reconnecting" {
+		if exists && !p.Done && p.Status != "failed" && p.Status != v.Status && p.attempt == v.ID {
+			room.lastActivity = now
+			p.Status, p.Speed, p.Updated = v.Status, 0, now
+			room.progress[fileID] = p
+		}
+		return usage
+	}
+	if v.Status != "" || v.Total > 1<<50 || v.Start < 0 || v.Bytes < v.Start || v.Bytes > v.Total || v.Speed < 0 || v.Done && v.Bytes != v.Total {
+		return usage
+	}
+	if _, retired := room.retiredAttempts[v.ID]; retired || exists && p.Total != v.Total {
+		return usage
+	}
+
+	offset := v.Start
+	if p.attempt == v.ID {
+		if p.Done || p.Status == "failed" || v.Bytes < p.Bytes || (v.Bytes == p.Bytes && !v.Done) {
+			return usage
+		}
+		offset = max(offset, p.Bytes)
+	} else {
+		if len(room.progress)+len(room.retiredAttempts) >= 8192 {
+			return usage
+		}
+		if exists {
+			// A completed file can be downloaded again, but a replayed
+			// completion or a completion-only resume must not count twice.
+			if p.Done && (v.Resume == nil || *v.Resume || v.Bytes != 0 || v.Done) {
+				return usage
+			}
+			if room.retiredAttempts == nil {
+				room.retiredAttempts = make(map[string]struct{})
+			}
+			room.retiredAttempts[p.attempt] = struct{}{}
+		}
+		if !exists || p.Done {
+			p = Progress{ID: newMonitorID(), Total: v.Total}
+			if v.Start > 0 || v.Resume != nil && *v.Resume {
+				p.Resumes = 1
+			}
+		} else {
+			p.Resumes++
+		}
+		p.attempt = v.ID
+	}
+	if maskedNamePattern.MatchString(v.Name) {
+		p.Name = v.Name
+	}
+	room.lastActivity = now
+	p.Bytes, p.Speed, p.Done, p.Updated = v.Bytes, v.Speed, v.Done, now
+	p.Status = "transferring"
+	usage.Day = database.Day(now)
+	if v.Done {
+		room.completedFiles++
+		p.Status, p.Speed = "completed", 0
+		usage.Files, usage.FileBytes = 1, v.Total
+	}
+	room.route = v.Route
+	if !strings.HasPrefix(v.Route, "relay") {
+		usage.RTCBytes = v.Bytes - offset
+	}
+	room.progress[fileID] = p
+	return usage
+}
+
+func (p Progress) visibleAt(now time.Time) (Progress, bool) {
+	age := now.Sub(p.Updated)
+	switch p.Status {
+	case "completed":
+		return p, age < 12*time.Second
+	case "failed":
+		return p, age < time.Minute
+	}
+	if age > monitorIdle {
+		p.Status, p.Speed = "paused", 0
+	}
+	return p, age < time.Minute
 }
 
 func (ws *WebRTCService) monitor(client *WebRTCClient, payload any) {
@@ -45,48 +175,36 @@ func (ws *WebRTCService) monitor(client *WebRTCClient, payload any) {
 	if err != nil || len(data) > 1024 {
 		return
 	}
-	var v struct {
-		Progress
-		Route string `json:"route"`
-		Start int64  `json:"start"`
-	}
+	var v monitorReport
 	if json.Unmarshal(data, &v) != nil {
 		return
 	}
 	ws.roomsMux.Lock()
 	room := ws.rooms[client.Room]
-	if room == nil || room.Receiver != client || room.Sender == nil {
+	if room == nil || room.Receiver == nil || room.Sender == nil ||
+		(room.Receiver != client && (room.Sender != client || v.ID != "")) {
 		ws.roomsMux.Unlock()
 		return
 	}
-	switch v.Route {
-	case "p2p-lan", "p2p-direct", "p2p-turn", "webrtc", "relay-lan", "relay-wan", "relay", "unknown":
-		room.route = v.Route
-	default:
+	v.Route = room.monitorRoute(v.Route)
+	if v.Route == "" {
 		ws.roomsMux.Unlock()
 		return
 	}
-	if v.ID == "" || len(v.ID) > 256 || v.Total > 1<<50 || v.Start < 0 || v.Bytes < v.Start || v.Bytes > v.Total || v.Speed < 0 || v.Done && v.Bytes != v.Total || room.kind != "file_transfer" {
+	if v.ID == "" {
+		// Data-channel sends and live screen tracks update dashboard activity only.
+		// Neither these nor route heartbeats can advance file progress.
+		if v.Active {
+			room.lastActivity = time.Now()
+			room.lastData = room.lastActivity
+		}
+		if room.Receiver == client {
+			room.route = v.Route
+		}
 		ws.roomsMux.Unlock()
 		return
 	}
-	prev, exists := room.progress[v.ID]
-	if exists && (prev.Done || prev.Bytes > v.Bytes || prev.Total != v.Total) || !exists && len(room.progress) >= 8192 {
-		ws.roomsMux.Unlock()
-		return
-	}
-	now := time.Now()
-	u := database.Usage{Day: database.Day(now)}
-	if v.Done {
-		u.Files = 1
-		u.FileBytes = v.Total
-		v.Speed = 0
-	}
-	if room.route != "relay" && room.route != "relay-lan" && room.route != "relay-wan" {
-		u.RTCBytes = v.Bytes - max(prev.Bytes, v.Start)
-	}
-	v.Updated = now
-	room.progress[v.ID] = v.Progress
+	u := room.recordProgress(v, time.Now())
 	ws.roomsMux.Unlock()
 	if u.Files+u.RTCBytes > 0 && ws.Ops != nil {
 		if err := database.AddUsage(ws.Ops.db, u); err != nil {
@@ -110,16 +228,20 @@ func (ws *WebRTCService) CloseRoom(id string) bool {
 	}
 	delete(ws.rooms, room.Code)
 	ws.roomsMux.Unlock()
+	ws.closeRoomConnections(room, 4003, "管理员已关闭房间")
+	return true
+}
+
+func (ws *WebRTCService) closeRoomConnections(room *WebRTCRoom, code int, reason string) {
 	if ws.relay != nil {
 		ws.relay.disconnectRoom(room.Code)
 	}
 	for _, c := range []*WebRTCClient{room.Sender, room.Receiver} {
 		if c != nil && c.Connection != nil {
-			_ = c.Connection.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4003, "管理员已关闭房间"), time.Now().Add(time.Second))
+			_ = c.Connection.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
 			_ = c.Connection.Close()
 		}
 	}
-	return true
 }
 
 func (rs *RelayService) disconnectRoom(code string) {
@@ -151,12 +273,19 @@ func (ws *WebRTCService) RelayCount() int {
 
 func (ws *WebRTCService) GetActiveRoomList() []RoomInfo {
 	ws.roomsMux.RLock()
+	now := time.Now()
 	rooms := make([]RoomInfo, 0, len(ws.rooms))
 	for _, room := range ws.rooms {
+		last := room.activityAt()
 		row := RoomInfo{
 			ID: room.monitorID, Code: maskRoomCode(room.Code), Kind: room.kind, Route: room.route,
 			HasSender: room.Sender != nil, HasReceiver: room.Receiver != nil,
-			CreatedAt: room.CreatedAt, ExpiresAt: room.ExpiresAt,
+			CreatedAt: room.CreatedAt,
+			Status:    room.status(now), LastActivity: last,
+		}
+		if !room.ExpiresAt.IsZero() {
+			deadline := room.ExpiresAt
+			row.ExpiresAt = &deadline
 		}
 		if room.Sender != nil {
 			row.SenderIP = room.Sender.IP
@@ -164,15 +293,10 @@ func (ws *WebRTCService) GetActiveRoomList() []RoomInfo {
 		if room.Receiver != nil {
 			row.ReceiverIP = room.Receiver.IP
 		}
+		row.Completed = room.completedFiles
 		for _, progress := range room.progress {
-			if progress.Done {
-				row.Completed++
-			}
-			if time.Since(progress.Updated) > 5*time.Second {
-				progress.Speed = 0
-			}
-			if !progress.Done || time.Since(progress.Updated) < 12*time.Second {
-				row.Transfers = append(row.Transfers, progress)
+			if visible, ok := progress.visibleAt(now); ok {
+				row.Transfers = append(row.Transfers, visible)
 			}
 		}
 		rooms = append(rooms, row)

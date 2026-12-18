@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import type { WebRTCConnection, WebRTCMessage } from '../connection/types';
 import type { FileInfo, FolderSyncPayload } from '@/types';
+import { monitorProgress } from '@/lib/transfer/monitorProgress';
 import { reportAudit } from '@/lib/audit-report';
 import {
   FileChunkDecodeError,
@@ -351,11 +352,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           clearRecoveredFileFailure(fileId, completedState.generation, 'completion-ack');
         }
 
-        connectionRef.current.reportProgress?.({
-          id: fileId + ':' + completedState.generation, bytes: completedState.committedBytes,
-          total: fileInfo.metadata.size, speed: 0, done: true,
-          start: Math.min(fileInfo.metadata.size, fileInfo.metadata.startChunk * fileInfo.metadata.chunkSize),
-        });
+        connectionRef.current.reportProgress?.(monitorProgress(completedState, 0, true));
         console.log('文件接收完成:', fileInfo.metadata.name, streamed ? '(流式写入磁盘)' : '(内存模式)');
         const room = connectionRef.current.currentRoom;
         if (room) {
@@ -402,6 +399,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       console.error('文件接收失败:', fileInfo.metadata.name, error);
       if (!isCurrentOwner()) return;
       fileInfo.completionPending = false;
+      connectionRef.current.reportProgress?.({ id: fileId + ':' + ownerScope.generation, status: 'failed' });
       sendReceiveFailure(
         fileId,
         reason,
@@ -662,6 +660,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             lastProgressEmitProgress: initialProgress,
           });
 
+          connectionRef.current.reportProgress?.(monitorProgress(protocolState, 0));
           runtimeRef.current!.activeReceiveFile = metadata.id;
           updateState({ isTransferring: true, progress: initialProgress, error: null });
         } catch (error) {
@@ -860,7 +859,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         const generation = typeof message.payload?.generation === 'string' ? message.payload.generation : '';
         if (fileId && generation) {
           const receive = runtimeRef.current!.receivingFiles.get(fileId);
-          if (receive && receive.protocolState.generation === generation && receive.streamHandle) {
+          if (!receive || receive.protocolState.generation !== generation) break;
+          const id = fileId + ':' + generation;
+          if (receive.streamHandle) {
+            connectionRef.current.reportProgress?.({ id, status: 'reconnecting' });
             const handle = receive.streamHandle;
             const expected: PersistedResumeIdentity = {
               fileId: receive.metadata.id,
@@ -870,7 +872,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
               checkpointGeneration: receive.protocolState.generation,
               ...receive.durableCheckpoint,
             };
-            await runAbortRecovery({
+            const recovery = await runAbortRecovery({
               isCurrent: () => (
                 runtimeRef.current!.receivingFiles.get(fileId) === receive
                 && receive.protocolState.generation === generation
@@ -910,7 +912,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
                 origin: 'abort-recovery',
               }),
             });
-          } else if (receive?.protocolState.generation === generation) {
+            if (recovery === 'failed') connectionRef.current.reportProgress?.({ id, status: 'failed' });
+          } else {
+            connectionRef.current.reportProgress?.({ id, status: 'failed' });
             await disposeReceiveFile(fileId, generation, new Error('发送方已中止旧传输代次'));
             await emitFileFailure({
               fileId,
@@ -1083,6 +1087,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           },
           disposeOwner: unregisterPendingWriter,
           afterDispose: async request => {
+            const previous = request.checkpoint.checkpointGeneration;
+            if (previous) {
+              connectionRef.current.reportProgress?.({ id: rejectPayload.fileId + ':' + previous, status: 'failed' });
+            }
             if (request.origin !== 'manual') {
               await emitFileFailure({
                 fileId: rejectPayload.fileId,
@@ -1273,11 +1281,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       }
       if (reportSpeed) {
         progressInfo.lastSpeedReportTime = now;
-        connectionRef.current.reportProgress?.({
-          id: fileId + ':' + ownerScope.generation, bytes: nextProtocolState.committedBytes,
-          total: fileInfo.metadata.size, speed: Math.round(progressInfo.lastReportedSpeed), done: false,
-          start: Math.min(fileInfo.metadata.size, fileInfo.metadata.startChunk * fileInfo.metadata.chunkSize),
-        });
+        connectionRef.current.reportProgress?.(monitorProgress(nextProtocolState, progressInfo.lastReportedSpeed));
       }
       if (emitProgress) {
         progressInfo.lastProgressEmitTime = now;
@@ -1313,6 +1317,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         )) return;
         updateState({ error: `文件数据校验失败: ${receiveError.message}`, isTransferring: false });
         fileInfo.writeError = receiveError;
+        connectionRef.current.reportProgress?.({ id: scopedFileId + ':' + ownerScope.generation, status: 'failed' });
         const errorSent = connectionRef.current.sendMessage({
           type: 'file-error',
           payload: {
@@ -1375,12 +1380,14 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
     chunkSize: number,
     cache: IntegrityCheckpointCache,
   ) => {
+    const epoch = connectionRef.current.transportEpoch;
     const nearest = cache.nearest(chunkSize, endChunk);
     let integrityHash = nearest.integrityHash;
     for (let chunkIndex = nearest.chunkIndex; chunkIndex < endChunk; chunkIndex++) {
       const start = chunkIndex * chunkSize;
       const bytes = await file.slice(start, Math.min(start + chunkSize, file.size)).arrayBuffer();
       integrityHash = await advanceIntegrityHash(integrityHash, await sha256Hex(bytes));
+      connectionRef.current.noteResumeProgress(epoch);
     }
     cache.record(chunkSize, endChunk, integrityHash);
     return integrityHash;

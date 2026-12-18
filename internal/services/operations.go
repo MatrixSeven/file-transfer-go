@@ -71,7 +71,7 @@ type Operations struct {
 	policy                  atomic.Pointer[Policy]
 	network                 networkScopeConfig
 	mu                      sync.Mutex
-	seen                    map[string]time.Time
+	seen                    map[string]map[string]presencePage
 	windows                 map[netip.Addr]requestWindow
 	traffic                 sync.Mutex
 	day                     string
@@ -91,7 +91,7 @@ func NewOperations(db *sql.DB, network networkScopeConfig) (*Operations, error) 
 	if err != nil {
 		return nil, err
 	}
-	o := &Operations{db: db, network: network, seen: map[string]time.Time{}, windows: map[netip.Addr]requestWindow{}}
+	o := &Operations{db: db, network: network, seen: map[string]map[string]presencePage{}, windows: map[netip.Addr]requestWindow{}}
 	o.policy.Store(&p)
 	if err = o.rollover(time.Now()); err != nil {
 		return nil, err
@@ -142,11 +142,50 @@ func (o *Operations) Maintain() func() {
 	return func() { close(stop); <-done }
 }
 
-func (o *Operations) prune(now time.Time) int {
+type presencePage struct {
+	at           time.Time
+	seq          uint64
+	hidden, left bool
+}
+
+type presenceCounts struct {
+	foreground, background, unknown int
+}
+
+func (c presenceCounts) total() int { return c.foreground + c.background + c.unknown }
+
+func (o *Operations) prune(now time.Time) presenceCounts {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for id, t := range o.seen {
-		if now.Sub(t) > 65*time.Second {
+	var counts presenceCounts
+	for id, pages := range o.seen {
+		var visible, hidden, legacy bool
+		for tab, page := range pages {
+			if now.Sub(page.at) > 65*time.Second {
+				delete(pages, tab)
+				continue
+			}
+			if page.left {
+				continue
+			}
+			switch {
+			case tab == "":
+				legacy = true
+			case page.hidden:
+				hidden = true
+			default:
+				visible = true
+			}
+		}
+		switch {
+		case visible:
+			counts.foreground++
+		case hidden:
+			counts.background++
+		case legacy:
+			counts.unknown++
+		}
+		if len(pages) == 0 {
 			delete(o.seen, id)
 		}
 	}
@@ -155,7 +194,7 @@ func (o *Operations) prune(now time.Time) int {
 			delete(o.windows, ip)
 		}
 	}
-	return len(o.seen)
+	return counts
 }
 
 func requestAddress(r *http.Request, cfg networkScopeConfig) netip.Addr {
@@ -233,19 +272,30 @@ var visitorID = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
 
 func (o *Operations) Presence(w http.ResponseWriter, r *http.Request) {
 	var v struct {
-		ID   string
-		View bool
+		ID, Tab             string
+		View, Hidden, Leave bool
+		Seq                 uint64
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 256)).Decode(&v) != nil || !visitorID.MatchString(v.ID) {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 512)).Decode(&v) != nil || !visitorID.MatchString(v.ID) ||
+		(v.Tab != "" && (!visitorID.MatchString(v.Tab) || v.Seq == 0)) {
 		w.WriteHeader(400)
 		return
 	}
 	now := time.Now()
 	o.mu.Lock()
-	prev := o.seen[v.ID]
-	o.seen[v.ID] = now
+	pages := o.seen[v.ID]
+	if pages == nil {
+		pages = make(map[string]presencePage)
+		o.seen[v.ID] = pages
+	}
+	prev := pages[v.Tab]
+	// Keep pagehide as a short-lived tombstone. A slow request from the
+	// previous tab state must not put a closed page back online.
+	if v.Tab == "" || v.Seq > prev.seq {
+		pages[v.Tab] = presencePage{at: now, seq: v.Seq, hidden: v.Hidden, left: v.Leave}
+	}
 	o.mu.Unlock()
-	if v.View || prev.IsZero() || database.Day(prev) != database.Day(now) {
+	if !v.Leave && (v.View || prev.at.IsZero() || database.Day(prev.at) != database.Day(now)) {
 		if err := database.RecordVisit(o.db, database.Day(now), v.ID, v.View); err != nil {
 			w.WriteHeader(500)
 			return
@@ -392,5 +442,6 @@ func (o *Operations) Snapshot(days int) (map[string]any, error) {
 		}
 	}
 	p := o.policy.Load()
-	return map[string]any{"online": online, "history": rows, "bps": b / 5, "quota": p.Quota, "rate": p.Rate, "limit": p.Rooms}, nil
+	return map[string]any{"online": online.total(), "foreground": online.foreground, "background": online.background, "unknown": online.unknown,
+		"history": rows, "bps": b / 5, "quota": p.Quota, "rate": p.Rate, "limit": p.Rooms}, nil
 }
