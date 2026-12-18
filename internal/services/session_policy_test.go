@@ -686,6 +686,7 @@ type signalingTestMessage struct {
 }
 
 type signalingTestPayload struct {
+	ResumeToken     string            `json:"resumeToken"`
 	ProtocolVersion int               `json:"protocolVersion"`
 	RelayToken      string            `json:"relayToken"`
 	Role            string            `json:"role"`

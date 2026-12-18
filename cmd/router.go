@@ -113,6 +113,7 @@ func setupAPIRoutes(r *chi.Mux, h *handlers.Handler) {
 
 	// WebRTC房间API
 	r.Post("/api/create-room", h.CreateRoomHandler)
+	r.Post("/api/close-room", h.CloseRoomHandler)
 	r.Get("/api/room-info", h.WebRTCRoomStatusHandler)
 	r.Get("/api/webrtc-room-status", h.WebRTCRoomStatusHandler)
 

@@ -13,6 +13,7 @@ export interface WebRTCState {
   isPeerConnected: boolean;
   error: string | null;
   canRetry: boolean;
+  closedRoomCode: string | null;
   currentRoom: { code: string; role: 'sender' | 'receiver' } | null;
   // 传输模式：p2p 直连 | relay 服务器中继
   transportMode: TransportMode;
@@ -48,6 +49,7 @@ const initialState: WebRTCState = Object.freeze({
   isPeerConnected: false,
   error: null,
   canRetry: false,
+  closedRoomCode: null,
   currentRoom: null,
   transportMode: 'p2p',
   transferActive: false,
@@ -65,6 +67,7 @@ export const useWebRTCStore = create<WebRTCStore>((set) => ({
   setCurrentRoom: (room) => set((state) => ({
     ...state,
     currentRoom: room,
+    closedRoomCode: null,
   })),
   
   reset: () => set(initialState),

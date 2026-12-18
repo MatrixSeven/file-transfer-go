@@ -42,6 +42,7 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
         isPeerConnected: state.isPeerConnected,
         error: state.error,
         canRetry: state.canRetry,
+        closedRoomCode: state.closedRoomCode,
         currentRoom: state.currentRoom,
         transportMode: state.transportMode,
         transferActive: state.transferActive,
@@ -73,15 +74,20 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
   const reportProgress = useCallback((progress?: Parameters<NonNullable<WebRTCConnection['reportProgress']>>[0]) => {
     const state = stateManager.getState();
     const socket = connectionCore.getWebSocket();
-    if (state.currentRoom?.role !== 'receiver' || socket?.readyState !== WebSocket.OPEN) return;
+    const role = state.currentRoom?.role;
+    if (!role || socket?.readyState !== WebSocket.OPEN || (progress && role !== 'receiver')) return;
+    // A connected but idle channel or stale transfer flag must not keep a room alive.
+    const active = !progress && (dataChannelManager.takeRoomActivity() ||
+      connectionCore.getPeerConnection()?.getSenders().some(({ track }) => track?.readyState === 'live'));
+    if (role === 'sender' && !active) return;
     const kind = state.routeSnapshot.kind;
     const route = state.transportMode === 'relay'
       ? (kind.startsWith('relay-') ? kind : 'relay')
       : (kind.startsWith('p2p-') ? kind : 'webrtc');
     try {
-      socket.send(JSON.stringify({ type: 'transfer-monitor', payload: { route, ...progress } }));
+      socket.send(JSON.stringify({ type: 'transfer-monitor', payload: { route, active, ...progress } }));
     } catch { /* Monitoring must never interrupt delivery. */ }
-  }, [connectionCore, stateManager]);
+  }, [connectionCore, dataChannelManager, stateManager]);
 
   useEffect(() => {
     if (!routeLifecycleState.isPeerConnected) return;
@@ -131,6 +137,7 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
     retry: connectionCore.retry,
     isConnectedToRoom: stateManager.isConnectedToRoom,
     setTransferActivity: dataChannelManager.setTransferActivity,
+    noteResumeProgress: dataChannelManager.noteResumeProgress,
     setRelayFallbackAllowed: dataChannelManager.setRelayFallbackAllowed,
 
     sendMessage: dataChannelManager.sendMessage,
@@ -176,6 +183,7 @@ export function useSharedWebRTCManager(): WebRTCConnection {
     isPeerConnected: current.isPeerConnected,
     error: current.error,
     canRetry: current.canRetry,
+    closedRoomCode: current.closedRoomCode,
     transportMode: current.transportMode,
     transferActive: current.transferActive,
     currentRoom: current.currentRoom,

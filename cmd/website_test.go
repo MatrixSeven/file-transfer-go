@@ -30,6 +30,22 @@ func TestWebsiteRedirects(t *testing.T) {
 	}
 }
 
+func TestSameHostStaticMount(t *testing.T) {
+	t.Setenv("CHUAN_WEBSITE_URL", "https://app.example.org/official/")
+	router := chi.NewRouter()
+	setupWebsiteRoutes(router)
+	for _, path := range []string{"/official", "/official/help"} {
+		for _, method := range []string{"GET", "HEAD"} {
+			rec := httptest.NewRecorder()
+			url := "https://app.example.org" + path
+			router.ServeHTTP(rec, httptest.NewRequest(method, url+"?token=ignored", nil))
+			if rec.Code != http.StatusFound || rec.Header().Get("Location") != url+"/" {
+				t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Header().Get("Location"))
+			}
+		}
+	}
+}
+
 func TestInvalidWebsiteAndRedirectLoop(t *testing.T) {
 	t.Setenv("CHUAN_WEBSITE_URL", "javascript:alert(1)")
 	if websiteURL() != defaultWebsite {

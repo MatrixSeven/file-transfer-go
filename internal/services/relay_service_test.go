@@ -399,7 +399,6 @@ func startRelayWebSocketTestServer(t *testing.T, code, senderToken, receiverToke
 				Code:            code,
 				ProtocolVersion: 2,
 				CreatedAt:       time.Now(),
-				ExpiresAt:       time.Now().Add(time.Hour),
 				Sender: &WebRTCClient{
 					ID:              "signaling-sender",
 					Role:            "sender",

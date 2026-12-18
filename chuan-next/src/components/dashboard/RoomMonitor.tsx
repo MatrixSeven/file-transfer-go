@@ -1,13 +1,21 @@
 "use client";
 import { useState } from "react";
 import { Monitor, Unplug, ArrowRightLeft } from "lucide-react";
-import { dashboardApi, RoomInfo } from "@/lib/dashboard-api";
+import { dashboardApi, RoomInfo, RoomTransfer } from "@/lib/dashboard-api";
 import { bytes, Refresh, useLive } from "./DashboardData";
 
 const kinds: Record<string, string> = {
   file_transfer: "文件 / 目录",
   desktop_share: "桌面共享",
   text_transfer: "图文聊天",
+};
+const roomStates = {
+  pending: "等待首次连接",
+  reconnecting: "等待发送方重连",
+  transferring: "传输中",
+  waiting: "等待接收",
+  idle: "空闲",
+  disconnected: "接收方已断开",
 };
 const routes: Record<string, string> = {
   "p2p-lan": "局域网直连",
@@ -18,6 +26,49 @@ const routes: Record<string, string> = {
   relay: "WS 中继",
   webrtc: "WebRTC",
 };
+const states = {
+  transferring: { label: "传输中", color: "text-orange-700" },
+  reconnecting: { label: "重连中", color: "text-blue-700" },
+  paused: { label: "进度未更新", color: "text-slate-600" },
+  failed: { label: "传输失败", color: "text-red-700" },
+  completed: { label: "已完成", color: "text-emerald-700" },
+};
+
+function TransferRow({ file }: { file: RoomTransfer }) {
+  const status = file.status ?? (file.done ? "completed" : "transferring");
+  const { label, color } = states[status];
+  const percent = file.done ? 100 : Math.min(99, (100 * file.bytes) / (file.total || 1));
+  const name = file.name || "文件 " + file.id.slice(0, 6);
+  return (
+    <div className="min-w-0 space-y-1.5">
+      <div className="flex items-center gap-2">
+        <span className="truncate font-medium" title={name}>{name}</span>
+        {file.resumes > 0 && (
+          <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
+            续传 {file.resumes} 次
+          </span>
+        )}
+        <span className={"ml-auto shrink-0 text-xs font-semibold " + color}>{label}</span>
+      </div>
+      <div className="flex items-center gap-3">
+        <progress
+          className="ops-progress min-w-0"
+          data-status={status}
+          aria-label={name + " " + label}
+          value={percent}
+          max={100}
+        />
+        <span className="text-xs tabular-nums">{Math.floor(percent)}%</span>
+      </div>
+      <div className="flex flex-wrap justify-between gap-1 text-xs tabular-nums text-slate-600">
+        <span>{bytes(file.bytes)} / {bytes(file.total)}</span>
+        {status === "transferring" && file.speed > 0 && <strong>{bytes(file.speed)}/s</strong>}
+        {status === "paused" && <span>超过 8 秒无进度上报</span>}
+      </div>
+    </div>
+  );
+}
+
 function Endpoint({
   label,
   ip,
@@ -51,15 +102,20 @@ export default function RoomMonitor() {
   const live = useLive(dashboardApi.getActiveRooms, 2000);
   const [query, search] = useState("");
   const [filter, setFilter] = useState("");
+  const [status, setStatus] = useState("");
   const [closing, setClosing] = useState("");
   const [message, notify] = useState("");
   const rooms = live.data?.rooms || [];
+  const keyword = query.trim().toLowerCase();
   const matches = rooms.filter(
     (r) =>
       (!filter || r.kind === filter) &&
-      [r.code, r.sender_ip, r.receiver_ip, routes[r.route] || ""].some((s) =>
-        s.toLowerCase().includes(query.trim().toLowerCase()),
-      ),
+      (!status || r.status === status) &&
+      (!keyword ||
+        [r.code, r.sender_ip, r.receiver_ip, routes[r.route] || ""].some((s) =>
+          s.toLowerCase().includes(keyword),
+        ) ||
+        r.transfers?.some((file) => file.name?.toLowerCase().includes(keyword))),
   );
   async function close(r: RoomInfo) {
     if (
@@ -83,14 +139,14 @@ export default function RoomMonitor() {
     <div className="ops-stack">
       <div className="ops-heading">
         <p className="text-sm text-slate-500">
-          {rooms.length} 个房间 · 每 2 秒更新
+          {rooms.length} 个房间 · 文件名和 IP 已打码 · 每 2 秒更新
         </p>
         <Refresh {...live} />
       </div>
       <div className="flex gap-3 flex-wrap">
         <input
           className="ops-input flex-1 min-w-44"
-          placeholder="搜索脱敏房间号、IP 或传输方式"
+          placeholder="搜索房间号、文件名、IP 或传输方式"
           aria-label="搜索房间"
           value={query}
           onChange={(e) => search(e.target.value)}
@@ -106,6 +162,17 @@ export default function RoomMonitor() {
             <option key={k} value={k}>
               {v}
             </option>
+          ))}
+        </select>
+        <select
+          className="ops-input !w-auto"
+          aria-label="房间状态"
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+        >
+          <option value="">全部状态</option>
+          {Object.entries(roomStates).map(([key, label]) => (
+            <option key={key} value={key}>{label}</option>
           ))}
         </select>
       </div>
@@ -131,7 +198,8 @@ export default function RoomMonitor() {
                 {r.code}
               </span>
               <span className="text-sm">{kinds[r.kind]}</span>
-              <span className="ops-tag">{routes[r.route] || "等待建连"}</span>
+              <span className="ops-tag">{roomStates[r.status]}</span>
+              {r.route && <span className="ops-note">{routes[r.route] || r.route}</span>}
             </div>
             <button
               className="ops-button !text-red-700"
@@ -152,61 +220,32 @@ export default function RoomMonitor() {
                 online={r.has_receiver}
               />
             </div>
-            <div className="my-auto max-h-56 overflow-auto space-y-3">
+            <div className="my-auto min-w-0 max-h-64 overflow-auto space-y-4">
               {!r.transfers?.length && (
                 <p className="ops-note">
                   {r.kind === "file_transfer"
-                    ? "暂未收到文件进度"
+                    ? "暂无活跃传输"
                     : "实时会话无需文件进度"}
                 </p>
               )}
-              {r.transfers?.map((t) => (
-                <div key={t.id}>
-                  <div className="ops-heading">
-                    <span>
-                      {bytes(t.bytes)} / {bytes(t.total)}
-                    </span>
-                    <strong>
-                      {t.done
-                        ? "已完成"
-                        : Date.now() - Date.parse(t.updated) > 8000
-                          ? "等待更新"
-                          : bytes(t.speed) + "/s"}
-                    </strong>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <progress
-                      className="ops-progress min-w-0"
-                      max={t.total || 1}
-                      value={t.done ? t.total || 1 : t.bytes}
-                    />
-                    <span className="text-xs whitespace-nowrap shrink-0">
-                      {t.done
-                        ? 100
-                        : Math.min(
-                            99,
-                            Math.floor((100 * t.bytes) / (t.total || 1)),
-                          )}
-                      %
-                    </span>
-                  </div>
-                </div>
+              {r.transfers?.map((file) => (
+                <TransferRow key={file.id} file={file} />
               ))}
             </div>
           </div>
           <p className="ops-note">
             创建于 {new Date(r.created_at).toLocaleString("zh-CN")} ·{" "}
-            {r.has_sender
-              ? "发送方在线期间保留"
-              : "到期时间 " +
-                new Date(r.expires_at).toLocaleString("zh-CN")}{" "}
+            最后活动 {new Date(r.last_activity).toLocaleString("zh-CN")}{" "}
             · 已完成 {r.completed} 个文件
+            {r.expires_at && (
+              <> · 若未连接，将于 {new Date(r.expires_at).toLocaleString("zh-CN")} 释放</>
+            )}
           </p>
         </section>
       ))}
       <p className="ops-note">
-        连接状态来自信令服务。传输方式、进度和速度由接收端上报。关闭房间将终止服务端会话，并通知双方浏览器断开
-        WebRTC。
+        在线以信令心跳为准。首次连接限时 60 秒。只要发送方在线，接收方可随时重新加入。仅发送方断线时保留 2 分钟。
+        双方均离线或主动关闭房间时立即释放。
       </p>
     </div>
   );

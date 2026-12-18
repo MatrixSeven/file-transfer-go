@@ -25,14 +25,36 @@ export default function HomePage() {
   useEffect(() => {
     let id: string;
     try { id = getOrCreateClientId(); } catch { id = randomUUID(); }
-    const ping = (view: boolean) => {
+    const tab = randomUUID();
+    let seq = 0;
+    let left = false;
+    const ping = (view = false, leave = false) => {
+      if (left) return;
+      left = leave;
       void fetch('/api/presence', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, view }), keepalive: true }).catch(() => {});
+        body: JSON.stringify({ id, tab, seq: ++seq, view, hidden: document.hidden, leave }), keepalive: true }).catch(() => {});
+    };
+    const visibility = () => ping();
+    const pageHide = () => ping(false, true);
+    const pageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      left = false;
+      ping();
     };
     // A delayed first ping also avoids double counting React development remounts.
     const initial = window.setTimeout(() => ping(true), 0);
-    const heartbeat = window.setInterval(() => ping(false), 25_000);
-    return () => { clearTimeout(initial); clearInterval(heartbeat); };
+    const heartbeat = window.setInterval(visibility, 25_000);
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('pagehide', pageHide);
+    window.addEventListener('pageshow', pageShow);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(heartbeat);
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', pageHide);
+      window.removeEventListener('pageshow', pageShow);
+      if (seq) pageHide();
+    };
   }, []);
   // WebRTC配置同步
   useWebRTCConfigSync();

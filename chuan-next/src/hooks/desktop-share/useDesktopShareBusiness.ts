@@ -64,6 +64,17 @@ export function useDesktopShareBusiness() {
     setState(prev => ({ ...prev, ...updates }));
   }, []);
 
+  useEffect(() => {
+    if (!webRTC.closedRoomCode || (!state.isViewing && webRTC.closedRoomCode !== state.connectionCode)) return;
+    clearTrackEndedListeners();
+    localStreamRef.current?.getTracks().forEach(track => track.stop());
+    localStreamRef.current = null;
+    updateState({
+      connectionCode: '', isWaitingForPeer: false, isViewing: false, isSharing: false,
+      localStream: null, remoteStream: null, error: webRTCError,
+    });
+  }, [clearTrackEndedListeners, state.connectionCode, state.isViewing, updateState, webRTC.closedRoomCode, webRTCError]);
+
   // 处理远程流
   const handleRemoteStream = useCallback((stream: MediaStream) => {
     console.log('[DesktopShare] 收到远程流:', stream.getTracks().length, '个轨道');

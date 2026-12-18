@@ -39,6 +39,20 @@ func (h *Handler) HandleWebRTCWebSocket(w http.ResponseWriter, r *http.Request) 
 	h.webrtcService.HandleWebSocket(w, r)
 }
 
+// CloseRoomHandler lets the original sender cancel during a signaling outage.
+func (h *Handler) CloseRoomHandler(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Code, ResumeToken string }
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if !h.webrtcService.CloseSenderRoom(req.Code, req.ResumeToken) {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // CreateRoomHandler 创建房间API - 支持密码验证
 func (h *Handler) CreateRoomHandler(w http.ResponseWriter, r *http.Request) {
 	// 设置响应为JSON格式

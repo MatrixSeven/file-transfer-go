@@ -184,6 +184,12 @@ export const WebRTCChat: React.FC = () => {
   } = useChatBusiness(connection);
   const { connect, disconnect, isConnecting, isPeerConnected } = connection;
 
+  useEffect(() => {
+    if (!roomCode || connection.closedRoomCode !== roomCode) return;
+    setRoomCode('');
+    showToast(connection.error || '房间已关闭', 'error');
+  }, [connection.closedRoomCode, connection.error, roomCode, showToast]);
+
   // 站点功能配置
   const { features, config } = useSiteFeatures();
 

@@ -141,9 +141,10 @@ export default function Overview() {
       ? [
           {
             Icon: Users,
-            title: "当前在线",
+            title: "在线浏览器",
             main: u.online,
-            note: stats.rooms.online + " 个信令连接",
+            note: "前台可见 " + u.foreground + " · 后台驻留 " + u.background +
+              (u.unknown ? " · 状态未知 " + u.unknown : ""),
           },
           {
             Icon: Globe,
@@ -204,7 +205,11 @@ export default function Overview() {
               </div>
               <dl className="ops-list">
                 <div>
-                  <dt>活跃 / 现存房间</dt>
+                  <dt>信令连接</dt>
+                  <dd>{stats.rooms.online}</dd>
+                </div>
+                <div>
+                  <dt>传输中 / 现存房间</dt>
                   <dd>
                     {stats.rooms.active} / {stats.rooms.total}
                   </dd>

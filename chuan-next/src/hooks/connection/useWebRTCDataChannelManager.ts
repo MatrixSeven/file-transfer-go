@@ -27,6 +27,8 @@ export interface WebRTCDataChannelManager {
   /** 当前应用数据传输世代，只能由通道生命周期推进 */
   readonly transportEpoch: number;
   readonly hasEstablishedP2P: boolean;
+  takeRoomActivity(): boolean;
+  noteResumeProgress(expectedEpoch: number): void;
   canFallbackToRelay(): boolean;
   resetTransportSelection(): void;
   setRelayFallbackAllowed(allowed: boolean): void;
@@ -93,6 +95,8 @@ export interface WebRTCDataChannelManager {
 export function useWebRTCDataChannelManager(
   stateManager: WebRTCStateManager
 ): WebRTCDataChannelManager {
+  // Coalesce sends and local checkpoint verification without a timer or extra signaling per chunk.
+  const activityEpoch = useRef<number | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const relayWsRef = useRef<WebSocket | null>(null);
   const relayMaxMessageBytesRef = useRef<number | null>(null);
@@ -570,6 +574,7 @@ export function useWebRTCDataChannelManager(
       // accidentally make an earlier admission decision stale.
       transportEpochController.assertUsable(transport, expectedEpoch);
       transport.send(jsonStr);
+      activityEpoch.current = transportEpochController.current;
       return true;
     } catch (error) {
       if (error instanceof TransportError || isSendQueueFullError(error)) return false;
@@ -591,6 +596,7 @@ export function useWebRTCDataChannelManager(
       // is intentionally immediately adjacent to the browser send operation.
       transportEpochController.assertUsable(transport, expectedEpoch);
       transport.send(data);
+      activityEpoch.current = transportEpochController.current;
       return true;
     } catch (error) {
       if (error instanceof TransportError || isSendQueueFullError(error)) return false;
@@ -695,6 +701,14 @@ export function useWebRTCDataChannelManager(
   return useMemo(() => ({
     get transportEpoch() {
       return transportEpochController.current;
+    },
+    noteResumeProgress(expectedEpoch: number) {
+      if (expectedEpoch === transportEpochController.current) activityEpoch.current = expectedEpoch;
+    },
+    takeRoomActivity() {
+      const active = activityEpoch.current === transportEpochController.current;
+      activityEpoch.current = null;
+      return active;
     },
     get hasEstablishedP2P() {
       return p2pEstablishedRef.current;

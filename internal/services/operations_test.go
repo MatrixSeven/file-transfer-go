@@ -38,7 +38,7 @@ func TestUsagePresenceExpiryAndLogRetention(t *testing.T) {
 	if err != nil || len(rows) != 30 || rows[29].Views != 2 || rows[29].Visitors != 1 {
 		t.Fatal(rows, err)
 	}
-	if o.prune(now) != 1 || o.prune(now.Add(time.Minute*2)) != 0 {
+	if o.prune(now).unknown != 1 || o.prune(now.Add(time.Minute*2)).total() != 0 {
 		t.Fatal("bad online count")
 	}
 	for _, d := range []int{0, 5} {

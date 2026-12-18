@@ -52,6 +52,27 @@ func generateRelayToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(randomBytes), nil
 }
 
+func invalidResume() *signalingError {
+	return &signalingError{Code: "invalid-resume", Message: "发送方会话已失效，请重新创建房间"}
+}
+
+func (room *WebRTCRoom) ownsSender(token string) bool {
+	return token != "" && subtle.ConstantTimeCompare([]byte(room.senderToken), []byte(token)) == 1
+}
+
+func (ws *WebRTCService) CloseSenderRoom(code, token string) bool {
+	ws.roomsMux.Lock()
+	room := ws.rooms[code]
+	if room == nil || !room.ownsSender(token) {
+		ws.roomsMux.Unlock()
+		return false
+	}
+	delete(ws.rooms, code)
+	ws.roomsMux.Unlock()
+	ws.closeRoomConnections(room, 4005, "发送方已关闭房间")
+	return true
+}
+
 func (ws *WebRTCService) registerClient(code string, client *WebRTCClient) (*WebRTCClient, *signalingError) {
 	room := ws.roomByCode(code)
 	if room == nil {
@@ -64,7 +85,7 @@ func (ws *WebRTCService) registerClient(code string, client *WebRTCClient) (*Web
 	if ws.rooms[code] != room {
 		return nil, &signalingError{Code: signalingErrorRoomNotFound, Message: "房间不存在或已过期"}
 	}
-	if !room.ExpiresAt.IsZero() && time.Now().After(room.ExpiresAt) && room.Sender == nil {
+	if room.expired(time.Now()) {
 		return nil, &signalingError{Code: signalingErrorRoomExpired, Message: "房间已过期"}
 	}
 	if client.Role != "sender" && client.Role != "receiver" {
@@ -92,14 +113,32 @@ func (ws *WebRTCService) registerClient(code string, client *WebRTCClient) (*Web
 		}
 	}
 
+	if client.Role == "sender" {
+		if room.senderToken == "" && client.resumeToken == "" {
+			token, err := generateRelayToken()
+			if err != nil {
+				return nil, &signalingError{Code: "credential-generation-failed", Message: "连接初始化失败，请重试"}
+			}
+			room.senderToken = token
+		} else if !room.ownsSender(client.resumeToken) {
+			return nil, invalidResume()
+		}
+		client.resumeToken = room.senderToken
+	}
 	if room.ProtocolVersion == 0 {
 		room.ProtocolVersion = client.ProtocolVersion
 	}
+	room.lastActivity = time.Now()
+	room.ExpiresAt = time.Time{}
 	client.ready = false
 	if client.Role == "sender" {
 		room.Sender = client
 	} else {
+		room.receiverLeft = false
 		room.Receiver = client
+		if room.Sender == nil {
+			room.ExpiresAt = room.lastActivity.Add(senderReconnectTimeout)
+		}
 	}
 	return peer, nil
 }
@@ -118,7 +157,7 @@ func (ws *WebRTCService) AuthorizeRelay(code, role string, protocol int, token s
 	defer ws.roomsMux.RUnlock()
 
 	room := ws.rooms[code]
-	if room == nil || room.ProtocolVersion != protocol {
+	if room == nil || room.expired(time.Now()) || room.ProtocolVersion != protocol {
 		return serverNetworkHint{}, false
 	}
 
@@ -227,6 +266,14 @@ func (ws *WebRTCService) completeClientRegistration(code string, client *WebRTCC
 		if err := peer.writeJSON(peerJoinedMsg); err != nil {
 			log.Printf("通知WebRTC对方加入失败: room=%s, role=%s, err=%v", code, peer.Role, err)
 		}
+		// The sender initiates negotiation, even when it rejoins second.
+		if client.Role == "sender" {
+			if err := client.writeJSON(serverControlMessage("peer-joined", map[string]interface{}{
+				"from": peer.ID, "payload": map[string]interface{}{"role": peer.Role},
+			})); err != nil {
+				log.Printf("通知重连发送方失败: room=%s, err=%v", code, err)
+			}
+		}
 		networkHintMessage := serverControlMessage("network-hint", map[string]interface{}{
 			"payload": networkHint,
 		})
@@ -258,26 +305,6 @@ func (ws *WebRTCService) completeClientRegistration(code string, client *WebRTCC
 		return true
 	}
 	return false
-}
-
-func (ws *WebRTCService) markClientNotReady(code, clientID string) {
-	room := ws.roomByCode(code)
-	if room == nil {
-		return
-	}
-	room.signalingMux.Lock()
-	defer room.signalingMux.Unlock()
-	ws.roomsMux.Lock()
-	defer ws.roomsMux.Unlock()
-	if ws.rooms[code] != room {
-		return
-	}
-	if room.Sender != nil && room.Sender.ID == clientID {
-		room.Sender.ready = false
-	}
-	if room.Receiver != nil && room.Receiver.ID == clientID {
-		room.Receiver.ready = false
-	}
 }
 
 func (ws *WebRTCService) roomByCode(code string) *WebRTCRoom {

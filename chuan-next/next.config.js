@@ -41,6 +41,7 @@ const nextConfig = {
       const goBackend = process.env.GO_BACKEND_URL || 'http://localhost:8080';
       return [
         { source: '/api/appearance', destination: `${goBackend}/api/appearance` },
+        { source: '/api/close-room', destination: `${goBackend}/api/close-room` },
         { source: '/api/presence', destination: `${goBackend}/api/presence` },
         { source: '/api/demo-mode', destination: `${goBackend}/api/demo-mode` },
         {

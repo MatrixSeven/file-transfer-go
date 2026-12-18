@@ -188,6 +188,22 @@ func (rs *RelayService) removeRelayClient(code string, room *RelayRoom, client *
 	return peer, removed
 }
 
+func (rs *RelayService) detachReceiver(code string) {
+	rs.roomsMux.RLock()
+	room := rs.rooms[code]
+	var receiver *RelayClient
+	if room != nil {
+		room.mu.Lock()
+		receiver = room.Receiver
+		room.mu.Unlock()
+	}
+	rs.roomsMux.RUnlock()
+	if receiver != nil {
+		rs.removeRelayClient(code, room, receiver)
+		receiver.closeTransport()
+	}
+}
+
 func NewRelayService(webrtcService *WebRTCService) *RelayService {
 	rs := &RelayService{
 		rooms:              make(map[string]*RelayRoom),
@@ -312,7 +328,8 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 	if replaced != nil && replaced != client {
 		replaced.closeWith(websocket.CloseGoingAway, "中继连接已被同一会话的新连接替换")
 	}
-	if !rs.webrtcService.ValidateRelayAccess(code, role, relayProtocolVersion, token) {
+	signalRoom := rs.webrtcService.roomByCode(code)
+	if signalRoom == nil || !rs.webrtcService.ValidateRelayAccess(code, role, relayProtocolVersion, token) {
 		return
 	}
 	peerConnected := peer != nil
@@ -353,7 +370,15 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 
 	log.Printf("[Relay] ▶ 开始消息转发: Room=%s, Role=%s", code, role)
 
+	defer startHeartbeat(conn, socketPingInterval, socketTimeout)()
+	lastRead := time.Now()
 	for {
+		// A paced frame can block this reader longer than the pong deadline.
+		// Give a busy reader time to consume queued control frames on return.
+		if time.Since(lastRead) >= socketPingInterval {
+			lastRead = time.Now()
+			_ = conn.SetReadDeadline(lastRead.Add(socketTimeout))
+		}
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
@@ -382,6 +407,7 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 			}
 		}
 
+		business := true
 		// 统计消息类型
 		if msgType == websocket.TextMessage {
 			textMsgCount++
@@ -393,6 +419,7 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 				Channel string `json:"channel"`
 			}
 			if json.Unmarshal(data, &peek) == nil {
+				business = peek.Type != "relay-ping" && peek.Type != "relay-pong" && peek.Type != "ping" && peek.Type != "pong"
 				log.Printf("[Relay] 📨 转发文本消息: Room=%s, %s→%s, type=%s, channel=%s, size=%d bytes",
 					code, role, peerRole(role), peek.Type, peek.Channel, dataLen)
 			} else {
@@ -422,27 +449,8 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 			continue
 		}
 
-		var finish func(bool)
-		if ops := rs.webrtcService.Ops; ops != nil {
-			if !ops.paceFrame(int64(dataLen), client.closed) {
-				return
-			}
-			if current, ok := activeRelayPeer(room, client); !ok || current != peer {
-				return
-			}
-			finish, err = ops.reserve(int64(dataLen))
-			if err != nil {
-				rs.rejectRelayClient(client, "relay-quota", "中继配额不足或计量不可用")
-				return
-			}
-		}
-		err = peer.writeMessage(msgType, data)
-		if finish != nil {
-			finish(err == nil)
-		}
-		if err != nil {
-			log.Printf("[Relay] ❌ 转发消息失败: Room=%s, %s→%s, err=%v", code, role, peerRole(role), err)
-			continue
+		if !rs.forwardFrame(signalRoom, room, client, peer, msgType, data, business) {
+			return
 		}
 	}
 
@@ -451,6 +459,43 @@ func (rs *RelayService) HandleRelayWebSocket(w http.ResponseWriter, r *http.Requ
 		code, role, elapsed.Round(time.Second),
 		textMsgCount, formatBytes(totalTextBytes),
 		binaryMsgCount, formatBytes(totalBinaryBytes))
+}
+
+// Keep the room alive while a validated frame waits for its share of the
+// global rate limit. Never hold a room lock while pacing or writing.
+func (rs *RelayService) forwardFrame(signal *WebRTCRoom, room *RelayRoom, client, peer *RelayClient, msgType int, data []byte, business bool) bool {
+	if business {
+		signal.relayInFlight.Add(1)
+		defer signal.relayInFlight.Add(-1)
+	}
+	var err error
+	dataLen := len(data)
+	var finish func(bool)
+	if ops := rs.webrtcService.Ops; ops != nil {
+		if !ops.paceFrame(int64(dataLen), client.closed) {
+			return false
+		}
+		if current, ok := activeRelayPeer(room, client); !ok || current != peer {
+			return false
+		}
+		finish, err = ops.reserve(int64(dataLen))
+		if err != nil {
+			rs.rejectRelayClient(client, "relay-quota", "中继配额不足或计量不可用")
+			return false
+		}
+	}
+	err = peer.writeMessage(msgType, data)
+	if finish != nil {
+		finish(err == nil)
+	}
+	if err != nil {
+		log.Printf("[Relay] ❌ 转发消息失败: Room=%s, %s→%s, err=%v", room.Code, client.Role, peerRole(client.Role), err)
+		return true
+	}
+	if business {
+		signal.lastRelay.Store(time.Now().UnixNano())
+	}
+	return true
 }
 
 func (rs *RelayService) rejectRelayClient(client *RelayClient, code, message string) {

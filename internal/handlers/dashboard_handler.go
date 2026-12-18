@@ -389,6 +389,10 @@ func (dh *DashboardHandler) GetActiveRooms(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", "application/json")
 
 	rooms := dh.webrtcService.GetActiveRoomList()
+	for i := range rooms {
+		rooms[i].SenderIP = maskIP(rooms[i].SenderIP)
+		rooms[i].ReceiverIP = maskIP(rooms[i].ReceiverIP)
+	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"rooms":   rooms,

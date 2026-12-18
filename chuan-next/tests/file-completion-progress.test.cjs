@@ -59,11 +59,13 @@ function harness() {
 function fixture({ size = 729.5 * 1024 * 1024, streamed = true, close = async () => {}, persist = async () => {} } = {}) {
   const h = harness();
   const wire = [];
+  const reports = [];
   let messageHandler;
   const connection = {
     transportEpoch: 1, isConnected: true, isPeerConnected: true, error: null,
     currentRoom: { code: 'test', role: 'receiver' },
     getChannelState: () => 'open', setTransferActivity() {},
+    reportProgress: report => reports.push(report),
     sendMessage: message => { wire.push(message); return true; },
     registerMessageHandler: (_, handler) => { messageHandler = handler; return () => {}; },
     registerDataHandler: () => () => {},
@@ -114,7 +116,7 @@ function fixture({ size = 729.5 * 1024 * 1024, streamed = true, close = async ()
     size, totalChunks: metadata.totalChunks, integrityHash: protocolState.integrityHash, ...overrides,
   } });
   return {
-    ...h, metadata, complete, progress, queueCompletions, wire,
+    ...h, metadata, complete, progress, queueCompletions, wire, reports,
     get folderProgress() { return folderProgress; }, get currentFile() { return currentFile; },
   };
 }
@@ -135,6 +137,10 @@ test('directory completion publishes 100 only after writer close and checkpoint 
   assert.equal(f.folderProgress.get('archive').eta, undefined);
   assert.equal(f.currentFile, null);
   assert.deepEqual(f.queueCompletions, [100]);
+  assert.equal(f.reports.length, 1);
+  assert.equal(f.reports[0].maskedName, 'dr**er.zip');
+  assert.equal(f.reports[0].done, true);
+  assert(!JSON.stringify(f.reports).includes('driver.zip'));
   await f.complete();
   assert.equal(f.progress.filter(value => value.progress === 100).length, 1, 'Duplicate completion replayed UI completion');
 });
@@ -145,6 +151,8 @@ for (const failure of ['integrity', 'close', 'persistence']) test(`${failure} fa
   await f.complete(failure === 'integrity' ? { integrityHash: 'b'.repeat(64) } : {});
   assert.equal(f.progress.some(value => value.progress === 100), false);
   assert.equal(f.queueCompletions.length, 0);
+  assert.equal(f.reports.at(-1).status, 'failed');
+  assert.equal(f.reports.at(-1).id, 'archive:generation-a');
   assert(f.wire.some(message => message.type === 'file-complete-ack' && message.payload.success === false));
 });
 
@@ -153,6 +161,10 @@ for (const size of [0, 3]) test(`memory-mode completion (${size} bytes) also pub
   await f.complete();
   assert.equal(f.folderProgress.get('archive').progress, 100);
   assert.deepEqual(f.queueCompletions, [100]);
+  assert.equal(f.reports.length, 1);
+  assert.equal(f.reports[0].maskedName, 'dr**er.zip');
+  assert.equal(f.reports[0].done, true);
+  assert(!JSON.stringify(f.reports).includes('driver.zip'));
 });
 
 for (const side of ['Receive', 'Send']) test(`folder ${side} renders pending progress honestly and exact completed byte totals`, () => {

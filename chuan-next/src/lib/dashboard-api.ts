@@ -66,6 +66,18 @@ export interface Feature {
   sort_order: number;
 }
 
+export interface RoomTransfer {
+  id: string;
+  name?: string;
+  status: "transferring" | "paused" | "reconnecting" | "failed" | "completed";
+  resumes: number;
+  bytes: number;
+  total: number;
+  speed: number;
+  done: boolean;
+  updated: string;
+}
+
 export interface RoomInfo {
   id: string;
   kind: string;
@@ -73,12 +85,14 @@ export interface RoomInfo {
   sender_ip: string;
   receiver_ip: string;
   completed: number;
-  transfers: {id: string; bytes: number; total: number; speed: number; done: boolean; updated: string}[] | null;
+  transfers: RoomTransfer[] | null;
   code: string;
   has_sender: boolean;
   has_receiver: boolean;
   created_at: string;
-  expires_at: string;
+  expires_at: string | null;
+  last_activity: string;
+  status: 'pending' | 'reconnecting' | 'transferring' | 'waiting' | 'idle' | 'disconnected';
 }
 
 interface ApiResponse {
@@ -120,7 +134,7 @@ export interface Usage {
 
 export interface StatsResponse extends ApiResponse {
   audit: boolean;
-  usage: {online: number; history: Usage[]; bps: number; rate: number; quota: number; relays: number; limit: number};
+  usage: {online: number; foreground: number; background: number; unknown: number; history: Usage[]; bps: number; rate: number; quota: number; relays: number; limit: number};
   uptime: string;
   uptime_seconds: number;
   rooms: { total: number; active: number; online: number };

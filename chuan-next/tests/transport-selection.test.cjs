@@ -24,14 +24,20 @@ class Channel {
   send(data) { this.sent.push(data); queueMicrotask(() => this.peer?.onmessage?.({ data })); }
   close() { this.readyState = 'closed'; this.onclose?.(); }
 }
-function loader() {
+function loader(timers, posts) {
   const root = path.resolve(__dirname, '../src');
   const cache = new Map();
   const context = vm.createContext({
     console: { log() {}, info() {}, warn() {}, error() {} },
     WebSocket: Socket, URLSearchParams, TextEncoder, TextDecoder, ArrayBuffer,
     Uint8Array, Blob, DOMException, queueMicrotask,
-    setTimeout: callback => ({ callback }), clearTimeout: timer => { if (timer) timer.cancelled = true; },
+    setTimeout(callback, delay) {
+      const timer = { callback, delay };
+      timers.push(timer);
+      return timer;
+    },
+    fetch: async (url, options) => { posts.push({ url, options }); },
+    clearTimeout: timer => { if (timer) timer.cancelled = true; },
   });
   function load(file) {
     if (!path.extname(file)) file += '.ts';
@@ -58,7 +64,8 @@ function loader() {
 }
 
 function endpoint(role = 'sender') {
-  const load = loader();
+  const timers = [], posts = [];
+  const load = loader(timers, posts);
   const state = { transportMode: 'p2p', transferActive: false, isPeerConnected: false, error: null };
   const stateManager = {
     getState: () => state, updateState: update => Object.assign(state, update),
@@ -100,7 +107,7 @@ function endpoint(role = 'sender') {
   });
   const received = [];
   manager.registerMessageHandler('file-transfer', message => received.push(message));
-  return { load, state, stateManager, manager, runtime, channel, controller, received };
+  return { load, state, stateManager, manager, runtime, channel, controller, received, timers, posts };
 }
 function admitRelay(e) {
   e.controller.connectToRelay();
@@ -230,4 +237,118 @@ test('actual core retry keeps the room P2P lock; only explicit disconnect resets
   core.disconnect();
   assert.equal(e.manager.hasEstablishedP2P, false);
   assert.equal(e.manager.canFallbackToRelay(), true);
+});
+
+test('room activity requires sends or resume work in the current transport epoch', () => {
+  const e = endpoint();
+  e.state.transferActive = true;
+  assert.equal(e.manager.sendData(new ArrayBuffer(1)), false);
+  assert.equal(e.manager.takeRoomActivity(), false);
+  e.channel.open();
+  assert.equal(e.manager.takeRoomActivity(), false);
+  assert.equal(e.manager.sendMessage({ type: 'chat-text', payload: {} }, 'text-transfer'), true);
+  assert.equal(e.manager.takeRoomActivity(), true);
+  assert.equal(e.manager.takeRoomActivity(), false);
+  assert.equal(e.manager.sendData(new ArrayBuffer(8)), true);
+  assert.equal(e.manager.takeRoomActivity(), true);
+  const epoch = e.manager.transportEpoch;
+  e.manager.noteResumeProgress(epoch);
+  assert.equal(e.manager.takeRoomActivity(), true);
+  e.manager.sendData(new ArrayBuffer(8));
+  e.manager.cleanupChannel();
+  e.manager.noteResumeProgress(epoch);
+  assert.equal(e.manager.takeRoomActivity(), false);
+});
+
+test('reconnect timeout retires only the current room and cannot kill a later connection', async () => {
+  const e = endpoint();
+  const core = e.load('hooks/connection/useWebRTCConnectionCore').useWebRTCConnectionCore(
+    e.stateManager, e.manager, { setPeerConnection() {}, setWebSocket() {} }, e.state,
+  );
+  const open = async code => {
+    const pending = core.connect(code, 'sender');
+    const ws = core.getWebSocket();
+    ws.readyState = Socket.OPEN;
+    ws.onopen();
+    await pending;
+    return ws;
+  };
+  const oldClose = (await open('first')).onclose;
+  const current = await open('second');
+  oldClose({ code: 4004 });
+  assert.equal(core.getWebSocket(), current);
+  current.onclose({ code: 4004 });
+  assert.equal(core.getWebSocket(), null);
+  assert.equal(e.state.closedRoomCode, 'second');
+  assert.equal(e.state.canRetry, false);
+  assert.match(e.state.error, /重连超时/);
+});
+
+async function connectedSender() {
+  const e = endpoint();
+  const core = e.load('hooks/connection/useWebRTCConnectionCore').useWebRTCConnectionCore(
+    e.stateManager, e.manager, { setPeerConnection() {}, setWebSocket() {} }, e.state,
+  );
+  const open = () => {
+    const ws = core.getWebSocket();
+    ws.readyState = Socket.OPEN;
+    ws.onopen();
+    return ws;
+  };
+  const message = (ws, data) => ws.onmessage({
+    data: JSON.stringify({ origin: 'chuan-server-control-v1', ...data }),
+  });
+  const accept = ws => message(ws, {
+    type: 'session-ready', payload: { protocolVersion: 2, relayToken: 'relay', resumeToken: 'private-token' },
+  });
+  const pending = core.connect('room', 'sender');
+  const first = open();
+  await pending;
+  await accept(first);
+  return { ...e, core, first, open, accept, message };
+}
+
+test('sender authenticates automatic retries and waits for registration before publishing online', async () => {
+  const e = await connectedSender();
+  e.first.onclose({ code: 1006 });
+  assert.equal(e.state.isConnected, false);
+  assert.equal(e.timers.at(-1).delay, 1000);
+  e.timers.at(-1).callback();
+  const retry = e.open();
+  assert.match(retry.url, /resume=1/);
+  assert.doesNotMatch(retry.url, /private-token/);
+  assert.deepEqual(JSON.parse(retry.sent[0]), { type: 'sender-resume', token: 'private-token' });
+  assert.equal(e.state.isConnected, false);
+  await e.message(retry, { type: 'error', code: 'role-occupied' });
+  assert.equal(e.timers.at(-1).delay, 2000);
+  e.timers.at(-1).callback();
+  const current = e.open();
+  await e.accept(current);
+  assert.equal(e.state.isConnected, true);
+  e.core.disconnect(true);
+  assert.equal(JSON.parse(current.sent.at(-1)).type, 'room-close');
+  assert.equal(e.posts.length, 0);
+});
+
+test('sender cancellation during retry retires the timer and closes only its own room', async () => {
+  const e = await connectedSender();
+  e.first.onclose({ code: 1006 });
+  const timer = e.timers.at(-1);
+  e.core.disconnect(true);
+  assert.equal(timer.cancelled, true);
+  timer.callback();
+  assert.equal(e.core.getWebSocket(), null);
+  assert.equal(e.posts.length, 1);
+  assert.equal(e.posts[0].url, '/api/close-room');
+  assert.deepEqual(JSON.parse(e.posts[0].options.body), { code: 'room', resumeToken: 'private-token' });
+});
+
+test('a released room ends automatic retries', async () => {
+  const e = await connectedSender();
+  e.first.onclose({ code: 1006 });
+  e.timers.at(-1).callback();
+  await e.message(e.open(), { type: 'error', code: 'room-not-found', error: '房间不存在或已过期' });
+  assert.equal(e.core.getCurrentRoom(), null);
+  assert.equal(e.state.closedRoomCode, 'room');
+  assert.equal(e.state.canRetry, false);
 });
