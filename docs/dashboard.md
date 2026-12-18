@@ -25,7 +25,7 @@
 
 ## 站点外观
 
-在 `/dashboard/appearance/` 配置 Logo、页脚和三色渐变。渐变用于传输首页标题、分隔线和浅色背景，以及官网和帮助页顶部的站名。可选预设或分别编辑三个色值，点击「恢复默认配色」只重置颜色。Logo 支持 HTTP(S) 地址、站内绝对路径或上传不超过 512 KiB 的 PNG、JPEG、WebP 图片。页脚文字最多 200 个字符，留空显示默认页脚。保存后刷新前台即可生效。外观保存在当前数据库的 `ui_configs` 中，可公开读取，请勿填写私密信息。
+在 `/dashboard/appearance/` 配置 Logo、页脚和三色渐变。渐变用于传输首页标题、分隔线和浅色背景。[独立官网和帮助页](https://github.com/MatrixSeven/file-transfer-go-website) 仅在构建时设置 `NEXT_PUBLIC_SYNC_APPEARANCE=true` 后同步外观。可选预设或分别编辑三个色值，点击「恢复默认配色」只重置颜色。Logo 支持 HTTP(S) 地址、站内绝对路径或上传不超过 512 KiB 的 PNG、JPEG、WebP 图片。页脚文字最多 200 个字符，留空显示默认页脚。保存后刷新前台即可生效。外观保存在当前数据库的 `ui_configs` 中，可公开读取，请勿填写私密信息。
 
 ## 运行日志与存储
 

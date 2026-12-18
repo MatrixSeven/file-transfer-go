@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// 官方文档地址
-const officialDocsURL = "https://transfer.52python.cn/official/"
-
 // getLocalIPs 获取所有本机可访问IP地址（排除回环、链路本地、down的网卡）
 func getLocalIPs() []net.IP {
 	if ip := net.ParseIP(os.Getenv("CHUAN_NETWORK_IP")); ip != nil {
@@ -86,7 +83,7 @@ func printStartupBanner(port int) {
 	}
 	fmt.Println()
 	fmt.Println("  ➜  press h + enter to show help")
-	fmt.Printf("  📖 官方文档: %s\n", officialDocsURL)
+	fmt.Printf("  📖 官方文档: %s\n", websiteURL()+"help/")
 	fmt.Println()
 }
 

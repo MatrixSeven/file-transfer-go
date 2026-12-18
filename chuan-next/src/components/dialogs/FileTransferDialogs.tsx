@@ -77,7 +77,7 @@ export function FileTransferDialogs({
         cancelText="关闭"
         type="danger"
         hideConfirm
-        linkHref="/official/help"
+        linkHref="/official/help#p2p-fail"
         linkText="查看更多"
       />
 

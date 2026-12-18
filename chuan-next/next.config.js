@@ -29,6 +29,14 @@ const nextConfig = {
 
   // 重写规则 - 仅在非静态导出模式下启用
   ...(!process.env.NEXT_EXPORT && {
+    async redirects() {
+      const site = (process.env.CHUAN_WEBSITE_URL || 'http://localhost:3001').replace(/\/+$/, '');
+      return [
+        { source: '/official', destination: site + '/', permanent: false },
+        { source: '/official/help', destination: site + '/help/', permanent: false },
+        { source: '/help', destination: site + '/help/', permanent: false },
+      ];
+    },
     async rewrites() {
       const goBackend = process.env.GO_BACKEND_URL || 'http://localhost:8080';
       return [

@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useCallback } from 'react';
-import Link from 'next/link';
 import { useURLHandler } from '@/hooks/ui';
 import { Button } from '@/components/ui/button';
 import { Share, Monitor, AlertTriangle, ExternalLink } from 'lucide-react';
@@ -84,13 +83,14 @@ export default function DesktopShare({
             <div className="flex-1">
               <h3 className="font-semibold text-amber-900 mb-1">{warningInfo.title}</h3>
               <p className="text-amber-800 text-sm mb-3">{warningInfo.message}</p>
-              <Link
-                href="/help#desktop-share"
+              <a
+                href="/official/help#desktop-fail"
+                target="_blank" rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 text-sm text-amber-700 hover:text-amber-900 underline"
               >
                 <ExternalLink className="w-4 h-4" />
                 查看详细解决方案
-              </Link>
+              </a>
             </div>
           </div>
         </div>

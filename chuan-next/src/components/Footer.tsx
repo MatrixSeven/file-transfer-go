@@ -2,7 +2,6 @@
 
 import React from 'react';
 import { Github, HelpCircle, MessageCircle, Bug, Globe } from 'lucide-react';
-import Link from 'next/link';
 
 export default function Footer() {
   return (
@@ -13,21 +12,23 @@ export default function Footer() {
         
         {/* 链接区域 */}
         <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 text-sm">
-          <Link 
+          <a
             href="/official"
+            target="_blank" rel="noopener noreferrer"
             className="text-slate-500 hover:text-emerald-600 transition-colors duration-200 flex items-center gap-1"
           >
             <Globe className="w-3.5 h-3.5" />
             官网
-          </Link>
+          </a>
 
-          <Link 
+          <a
             href="/official/help"
+            target="_blank" rel="noopener noreferrer"
             className="text-slate-500 hover:text-blue-500 transition-colors duration-200 flex items-center gap-1"
           >
             <HelpCircle className="w-3.5 h-3.5" />
             帮助
-          </Link>
+          </a>
           
           <a 
             href="https://github.com/MatrixSeven/file-transfer-go" 
