@@ -65,6 +65,7 @@ func showHelp() {
 	fmt.Println("    .chuan.env             - 自动加载的配置文件")
 	fmt.Println("  环境变量:")
 	fmt.Println("    PORT=8080              - 服务器监听端口")
+	fmt.Println("    CHUAN_WEBSITE_URL       - 独立官网根地址，帮助页位于其 help/ 目录")
 	fmt.Println("    FRONTEND_DIR=/path     - 外部前端文件目录 (可选)")
 	fmt.Println("    CHUAN_DATA_DIR=./data   - 数据库和初始密码保存目录")
 	fmt.Println("    CHUAN_ADMIN_PASSWORD   - 首次启动/旧默认密码迁移时使用，12–72 字节；未设置则生成随机密码")

@@ -3,9 +3,11 @@
 
 **安全、快速、简单的点对点文件传输解决方案 - 无需注册，即传即用**
 
-## [在线体验](https://transfer.52python.cn) •  [关注我](https://x.com/_MatrixSeven) • [帮助文档](https://transfer.52python.cn/help)
+## [在线体验](https://transfer.52python.cn) •  [关注我](https://x.com/_MatrixSeven) • [官网](https://transfer.52python.cn/official/) • [帮助文档](https://transfer.52python.cn/official/help/)
 
 ![项目演示](img.png)
+
+传输应用和管理后台位于 [chuan-next](chuan-next/)。[官网与帮助文档](https://github.com/MatrixSeven/file-transfer-go-website) 独立构建和部署，使用 Go 二进制或 Docker 自建传输服务时无需构建官网。
 
 
 

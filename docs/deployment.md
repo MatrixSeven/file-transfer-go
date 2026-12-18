@@ -45,3 +45,7 @@ docker compose logs --tail=50 file-transfer-go
 - LAN HTTP 可以生成文件 ID、执行 SHA-256/链式完整性校验。浏览器对桌面共享、直接落盘、剪贴板等安全上下文的限制仍然存在；对外部署及大文件持久化接收推荐 HTTPS。
 
 正式发布前至少验证：小文件/文件夹/文本收发、P2P 中途断线并重连续传、初始 P2P 不可用时 WS 收发、容器重建后配置和密码保留。
+
+## 官网与帮助文档
+
+应用发布包仅内嵌传输页和管理后台。官网与帮助单独部署，详见[静态站点说明](https://github.com/MatrixSeven/file-transfer-go-website)。自建官网时，在 Go 服务或 Compose 环境中设置 `CHUAN_WEBSITE_URL` 指向官网根地址。仅修改该地址时，重启服务或重建容器即可，无需重新编译前端。

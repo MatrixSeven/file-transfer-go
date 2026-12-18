@@ -3,7 +3,6 @@
 import { SiteLogo, SiteTitle, gradientStyles, useAppearance } from './SiteAppearance';
 import React from 'react';
 import { Github, Globe } from 'lucide-react';
-import Link from 'next/link';
 
 export default function Hero() {
   const { site } = useAppearance();
@@ -29,13 +28,14 @@ export default function Hero() {
           <span className="font-medium">开源地址</span>
         </a>
 
-        <Link
+        <a
           href="/official"
+          target="_blank" rel="noopener noreferrer"
           className="inline-flex items-center gap-1 px-3 py-1.5 text-xs sm:text-sm text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-full transition-colors duration-200 border border-slate-200 hover:border-slate-300"
         >
           <Globe className="w-3 h-3 sm:w-4 sm:h-4" />
           <span className="font-medium">官方教程</span>
-        </Link>
+        </a>
       </div>
       
       {/* 分割线 */}

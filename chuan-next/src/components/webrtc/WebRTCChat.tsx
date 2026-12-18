@@ -775,7 +775,7 @@ export const WebRTCChat: React.FC = () => {
         cancelText="关闭"
         type="danger"
         hideConfirm
-        linkHref="/official/help"
+        linkHref="/official/help#p2p-fail"
         linkText="查看更多"
       />
 

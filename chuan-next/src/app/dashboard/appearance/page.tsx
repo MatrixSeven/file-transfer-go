@@ -141,7 +141,7 @@ function GradientEditor({
         </div>
       </div>
       <p className="ops-note">
-        渐变用于首页标题、分隔线和浅色背景，官网与帮助页顶部的站名也会同步。
+        渐变用于首页标题、分隔线和浅色背景。
       </p>
     </section>
   );
@@ -202,7 +202,7 @@ export default function AppearancePage() {
     >
       <div className="ops-heading">
         <p className="ops-note">
-          保存后刷新页面，即可在首页、官网和帮助页查看效果。
+          保存后刷新首页即可查看效果。独立官网和帮助页可在部署时开启外观同步。
         </p>
         <button
           type="button"

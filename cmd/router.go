@@ -76,6 +76,7 @@ func setupRouter() (http.Handler, func()) {
 
 	// 设置Dashboard路由
 	setupDashboardRoutes(router, dh)
+	setupWebsiteRoutes(router)
 
 	// 设置前端路由
 	router.Handle("/*", web.CreateFrontendHandler())
