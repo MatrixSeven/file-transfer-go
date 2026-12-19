@@ -22,6 +22,7 @@ export interface RouteSnapshot {
   readonly localCandidateType?: 'host' | 'srflx' | 'prflx' | 'relay';
   readonly remoteCandidateType?: 'host' | 'srflx' | 'prflx' | 'relay';
   readonly currentRttMs?: number;
+  readonly privatePair?: true;
   readonly applicationThroughputBps?: number;
   readonly receiverLagBytes?: number;
   readonly observedAt: number;
@@ -128,8 +129,11 @@ export function classifySelectedCandidatePair(
   if (classification === undefined) return unknownRouteSnapshot(epoch, now);
 
   const currentRttMs = readCurrentRttMs(selectedPair);
+  const privatePair = localCandidateType === 'host' && remoteCandidateType === 'host'
+    && isPrivateHost(localCandidate) && isPrivateHost(remoteCandidate);
   return {
     kind: classification.kind,
+    ...(privatePair ? { privatePair: true as const } : {}),
     confidence: classification.confidence,
     transportEpoch: epoch,
     ...(candidateProtocol === undefined ? {} : { candidateProtocol }),
@@ -209,6 +213,16 @@ function readProtocol(
 
   const protocol = report.protocol;
   return protocol === 'udp' || protocol === 'tcp' ? protocol : 'invalid';
+}
+
+// Keep only a boolean. A hidden address or mDNS name is not evidence of a private IP.
+function isPrivateHost(candidate: Record<string, unknown> | undefined): boolean {
+  const address = readString(candidate, 'address') ?? readString(candidate, 'ip') ?? '';
+  if (/^f[cd][a-f0-9]{2}:[a-f0-9:]+$/i.test(address)) return true;
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) return false;
+  const [a, b, c, d] = address.split('.').map(Number);
+  return Math.max(a, b, c, d) <= 255 &&
+    (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168));
 }
 
 function readCurrentRttMs(report: Record<string, unknown>): number | undefined {

@@ -1,3 +1,4 @@
+import type { ConnectionPhase } from '../connection/connectionCoreTypes';
 import { create } from 'zustand';
 import { INITIAL_CONNECTION_ROUTE_STATE } from '../connection/connectionRouteState';
 import type { RouteSnapshot, ServerNetworkHint } from '../connection/networkRoute';
@@ -7,6 +8,7 @@ import type { RouteRecommendation } from '../connection/routePolicy';
 export type TransportMode = 'p2p' | 'relay';
 
 export interface WebRTCState {
+  connectionPhase: ConnectionPhase;
   isConnected: boolean;
   isConnecting: boolean;
   isWebSocketConnected: boolean;
@@ -43,6 +45,7 @@ interface WebRTCStore extends WebRTCState {
 }
 
 const initialState: WebRTCState = Object.freeze({
+  connectionPhase: 'idle',
   isConnected: false,
   isConnecting: false,
   isWebSocketConnected: false,

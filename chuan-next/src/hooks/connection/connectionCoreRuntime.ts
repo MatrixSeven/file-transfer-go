@@ -8,7 +8,6 @@ import { createRouteObserver } from './routeObserver';
 import { RoutePublicationAuthority } from './connectionRouteState';
 import type {
   ActiveSignalingAttempt,
-  ConnectionPhase,
   FallbackReason,
   RelayFallbackInterceptor,
 } from './connectionCoreTypes';
@@ -61,7 +60,6 @@ export function createConnectionCoreRuntime() {
     p2pSuccessReported: ref(false),
     p2pFailedReported: ref(false),
     wsFallbackSuccessReported: ref(false),
-    phaseRef: ref<ConnectionPhase>('idle'),
     fallbackGraceTimeoutRef: ref<ReturnType<typeof setTimeout> | null>(null),
     relayConnectTimeoutRef: ref<ReturnType<typeof setTimeout> | null>(null),
     pendingFallbackReasonRef: ref<FallbackReason | null>(null),

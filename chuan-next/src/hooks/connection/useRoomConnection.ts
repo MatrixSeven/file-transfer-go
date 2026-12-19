@@ -43,7 +43,6 @@ export const useRoomConnection = ({ connect, isConnecting, isConnected }: UseRoo
       
       console.log('房间状态检查通过，开始连接...');
       await connect(code.trim(), 'receiver');
-      showToast(`正在连接到房间: ${code.trim()}`, "success");
       
     } catch (error) {
       console.error('检查房间状态失败:', error);

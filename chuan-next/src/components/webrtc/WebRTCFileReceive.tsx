@@ -132,52 +132,12 @@ export function WebRTCFileReceive({
   // 如果已经连接但没有文件，显示等待界面
   if ((isConnected || isConnecting) && files.length === 0) {
     return (
-      <div>
-        {/* 功能标题和状态 */}
-          <div className="flex items-center justify-between mb-4 sm:mb-6">
-            <div className="flex items-center space-x-3">
-              <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-cyan-500 rounded-xl flex items-center justify-center">
-                <Download className="w-5 h-5 text-white" />
-              </div>
-              <div>
-                <h3 className="text-lg font-semibold text-slate-800">文件接收中</h3>
-                <p className="text-sm text-slate-600">取件码: {displayPickupCode}</p>
-              </div>
-            </div>
-            
-            <div className="flex items-center space-x-4">
-              <ConnectionStatus 
-                currentRoom={displayPickupCode ? { code: displayPickupCode, role: 'receiver' } : null}
-              />
-            </div>
-          </div>        <div className="text-center">
-          {/* 连接状态指示器 */}
-          <div className="flex items-center justify-center space-x-4 mb-6">
-            <div className="flex items-center">
-              <div className={`w-3 h-3 rounded-full mr-2 ${isConnected ? 'bg-emerald-500 animate-pulse' : 'bg-orange-500 animate-spin'}`}></div>
-              <span className={`text-sm font-medium ${isConnected ? 'text-emerald-600' : 'text-orange-600'}`}>
-                {isConnected ? '连接已建立' : '连接中...'}
-              </span>
-            </div>
-          </div>
-
-          {/* 等待动画 */}
-          <div className="flex justify-center space-x-1 mb-6">
-            {[...Array(3)].map((_, i) => (
-              <div
-                key={i}
-                className="w-2 h-2 bg-blue-500 rounded-full animate-bounce"
-                style={{ animationDelay: `${i * 0.1}s` }}
-              ></div>
-            ))}
-          </div>
-
-          <div className="p-4 bg-gradient-to-r from-blue-50 to-indigo-50 rounded-xl border border-blue-200">
-            <p className="text-xs sm:text-sm text-slate-600 text-center">
-              💡 <span className="font-medium">提示：</span>房间已连接，发送方清空文件列表后您会看到此界面，等待对方重新选择文件
-            </p>
-          </div>
+      <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 p-4">
+        <div className="min-w-0">
+          <h3 className="text-base font-semibold text-slate-800">等待文件列表</h3>
+          {displayPickupCode && <p className="text-sm text-slate-600">取件码 {displayPickupCode}</p>}
         </div>
+        <ConnectionStatus currentRoom={displayPickupCode ? { code: displayPickupCode, role: 'receiver' } : null} />
       </div>
     );
   }

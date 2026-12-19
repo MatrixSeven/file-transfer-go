@@ -1,40 +1,39 @@
 <div align="center">
+  <img src="docs/images/swift.svg" width="112" alt="文件快传 · 折纸雨燕">
 
-# 文件快传 · File Transfer Go
+# 文件快传 File&nbsp;Transfer&nbsp;Go
+
+**手机和电脑互传文件，双方只需浏览器。**
+
+无需注册，优先直连。把服务部署在自己的 NAS 上，直连失败时还可用它中转。
+
+[**在线体验**](https://transfer.52python.cn/) · [下载](https://github.com/MatrixSeven/file-transfer-go/releases) · [官网](https://transfer.52python.cn/official/) · [帮助](https://transfer.52python.cn/official/help/) · [反馈](https://github.com/MatrixSeven/file-transfer-go/issues)
 
 **简体中文** · [English](README.en.md)
 
-**打开浏览器，在手机、电脑之间传文件、发文字、共享屏幕。**
-
-无需注册或安装客户端。优先 WebRTC 直连，也可以用自己的 NAS 做 WS 中转。
-
-[在线体验](https://transfer.52python.cn/) · [官网](https://transfer.52python.cn/official/) · [帮助文档](https://transfer.52python.cn/official/help/) · [版本下载](https://github.com/MatrixSeven/file-transfer-go/releases) · [反馈问题](https://github.com/MatrixSeven/file-transfer-go/issues)
-
+<img src="docs/images/receiving.png" width="760" alt="接收方通过 P2P 直连传输文件，页面显示连接状态和实时进度">
 </div>
 
-[功能特性](#功能特性) · [NAS 私有部署](#nas-私有部署) · [内网地址自动匹配](#内网地址自动匹配) · [直连与中转](#直连与中转) · [管理后台](#管理后台) · [本地开发](#本地开发)
+## 第一次传文件
 
-| 发送与接收 | 管理后台 |
-|:---:|:---:|
-| [![文件快传首页，选择文件或文件夹](docs/images/transfer.png)](docs/images/transfer.png) | [![管理后台，访问趋势与实时连接](docs/images/dashboard.png)](docs/images/dashboard.png) |
+1. **发送方**打开[文件快传](https://transfer.52python.cn/)，[拖入文件或选择文件夹](docs/images/transfer.png)，点击「生成取件码」。
+2. **接收方**扫码或打开分享链接。也可以在同一站点选择「接收文件」，输入 6 位取件码。
+3. **接收方**选择需要的文件并开始传输。保存完成前，双方都要保持页面打开。
 
-## 功能特性
+> 文件由接收方保存。即使使用中转，服务端也不留存供离线下载的副本。启用审计后，数据库可能记录文件名、大小和 IP 等信息。
 
-| 使用场景 | 支持的功能 |
+| 你想做什么 | 如何使用 |
 | --- | --- |
-| 手机与电脑互传 | 选择多个文件或整个文件夹，保留目录结构。用 6 位取件码、链接或二维码连接两端。 |
-| 传输大文件 | 分块发送，逐块校验 SHA-256，接收端确认完成。支持直接写入磁盘的浏览器可从已落盘的检查点续传。 |
-| 临时分享 | 双向发送文字、粘贴图片，或通过 WebRTC 共享屏幕。 |
-| 家庭 NAS 与办公室内网 | 单个 Go 程序内嵌传输页和管理后台，SQLite 保存设置。同一内网的设备可以直接访问，无需做公网端口转发。 |
-| 多人共用服务 | 可分别开关各项功能、按房间类型设置创建密码，并限制 WS 中转的带宽、每日流量和并发房间数。 |
+| 在家里或办公室搭一个快传站 | [在 NAS 上部署](#nas-私有部署)。一个 Go 程序内嵌传输页和后台，设置保存在 SQLite。 |
+| 跨网络发送一整个文件夹 | [查看传输路径](#直连与中转)。保留目录结构，首次直连失败时可按策略中转。 |
+| 传到一半断网了 | [从检查点续传](#大文件与断点续传)。接收端需要支持直接写盘。 |
+| 控制公网服务器费用 | 在[管理后台](#管理后台)限制 WS 中转的带宽、每日流量和并发房间数。 |
 
-**第一次传文件**
-
-发送端选择「文件传输 → 发送文件」，添加文件并生成取件码。接收端扫码打开链接，或在同一个站点选择「接收文件」并输入取件码。两端都保持页面打开，直到接收完成。
-
-> 文件由接收端保存。即使启用 WS 中转，服务端也不会留存一份供离线下载的文件。启用审计后，数据库可能记录文件名、大小和 IP 等信息。
+还可以双向发送文字、粘贴图片，或通过 WebRTC 共享屏幕。
 
 ## NAS 私有部署
+
+在同一局域网内互传文件，无需向公网开放端口。x86-64 NAS 可以用 Docker Compose，ARM64 NAS 可直接运行单文件程序。
 
 ### Docker Compose · x86-64
 
@@ -45,7 +44,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-默认端口为 `8080`。假设 NAS 地址是 `192.168.1.10`，在同一局域网的手机或电脑上打开：
+默认端口为 `8080`。假设 NAS 地址是 `192.168.1.10`，在同一局域网的手机或电脑上打开以下地址。
 
 | 入口 | 地址 |
 | --- | --- |
@@ -60,7 +59,8 @@ docker compose exec file-transfer-go cat /app/data/initial-admin-password
 
 **升级前先备份。** Compose 使用命名卷 `chuan-data` 挂载到 `/app/data`。请停止服务后备份整个数据目录，保留账号、策略及日志。`docker compose down -v` 会删除数据卷。详见[部署与升级检查](docs/deployment.md)。
 
-### 单文件部署 · ARM64 NAS 等平台
+<details>
+<summary>单文件部署 · ARM64 NAS 等平台</summary>
 
 仓库的 [Dockerfile](Dockerfile) 当前编译 Linux AMD64 程序。ARM64 NAS 请使用对应的 Linux ARM64 二进制。可从[发布页](https://github.com/MatrixSeven/file-transfer-go/releases)选择对应版本，或按[本地开发](#本地开发)从源码构建。旧版本功能可能有所不同。
 
@@ -71,7 +71,10 @@ CHUAN_OPEN_BROWSER=false ./file-transfer-server-linux-arm64 -port 8080
 
 程序启动时会列出可用的本机和局域网地址。默认数据目录为工作目录下的 `data/`，随机初始密码位于 `data/initial-admin-password`。可用 `CHUAN_DATA_DIR` 指定持久化目录，更多选项见 [环境变量示例](.chuan.env.example)。
 
-## 内网地址自动匹配
+</details>
+
+<details>
+<summary>内网地址自动匹配、反向代理与扫码排查</summary>
 
 生产环境默认沿用浏览器访问的协议、主机名和端口。换 NAS、改映射端口或接入 HTTPS 域名时，通常无需重新编译前端。
 
@@ -86,11 +89,19 @@ CHUAN_OPEN_BROWSER=false ./file-transfer-server-linux-arm64 -port 8080
 
 - **手机扫码打不开**时，先检查分享地址。`localhost` 指向扫码设备自己，容器内部地址通常也无法从手机访问。请从 NAS 局域网地址重新生成链接。外部端口建议避开开发环境使用的 `3000`、`3001`。
 - **使用反向代理**时，建议将服务挂在域名根路径 `/`，保留 `/s/` 和 `/api/`，为上表两个 WebSocket 路径启用 Upgrade。HTTPS 页面会自动使用 `wss://`。
-- **大文件和桌面共享**建议使用 HTTPS。内网 HTTP 可执行文件校验，但浏览器可能限制直接写盘、剪贴板和屏幕捕获。仅使用内存接收时，单个文件上限为 **256 MiB**。
+
+</details>
 
 ## 直连与中转
 
-浏览器通过 ICE 协商 WebRTC 连接。应用结合实际选中的 ICE 候选对和服务端网络信息判断传输路径。两台设备即使共用一个公网出口，也可能经过中继。
+两端通过 Go 服务交换连接信息。下图展示文件数据可能经过的三条路径，每次传输使用其中一条。
+
+```mermaid
+flowchart LR
+    A[发送设备] -->|WebRTC 直连| B[接收设备]
+    A -->|WebRTC| C[TURN 服务器] -->|WebRTC| B
+    A -->|WS| D[自建 Go 服务] -->|WS| B
+```
 
 | 通道 | 何时使用 | 谁承担文件流量 |
 | --- | --- | --- |
@@ -100,11 +111,24 @@ CHUAN_OPEN_BROWSER=false ./file-transfer-server-linux-arm64 -port 8080
 
 在「功能管理 → 中继设置」中，可以选择自动回退到 WS、先询问用户或关闭中转。关闭数据中转后，WebRTC 建连仍需要 WebSocket 信令。桌面共享只走 WebRTC。
 
-**传输中断后会怎样？** 已建立的 WebRTC 会话断线后会暂停并尝试重连，不会在传输途中自动转到 WS。已使用 WS 的会话也不会被稍后建立的 WebRTC 接管。续传依赖接收端的写盘权限和已确认的检查点，关闭或刷新页面后无法保证恢复。
+浏览器通过 ICE 协商 WebRTC 连接。应用结合实际选中的 ICE 候选对和服务端网络信息判断传输路径。两台设备即使共用一个公网出口，也可能经过中继。
+
+## 大文件与断点续传
+
+- **传输前**，建议通过 HTTPS 打开页面。若浏览器支持直接写盘，请选择保存位置。仅用内存接收时，单个文件上限为 **256 MiB**。
+- **传输时**，文件按块发送并逐块校验 SHA-256，完成后由接收端确认。内网 HTTP 也能校验文件，但浏览器可能限制写盘、剪贴板和屏幕捕获。
+- **断线后**，保持发送页打开。接收方重新加入原房间，写盘权限仍有效时可从已确认的落盘检查点继续。关闭或刷新页面后无法保证恢复。
+
+已建立的 WebRTC 传输中断后会尝试重连，途中不会自动切换到 WS。已使用 WS 的会话也不会被稍后建立的 WebRTC 接管。
 
 ## 管理后台
 
 从站点的 `/dashboard/` 进入。家庭自用可以只开启文件传输，并为创建文件房间设置密码。对外提供服务时，还可以单独限制 WS 出站流量。
+
+![管理后台的数据概览、历史趋势与实时连接](docs/images/dashboard.png)
+
+<details>
+<summary>查看后台各菜单和统计口径</summary>
 
 | 菜单 | 可查看或配置的内容 |
 | --- | --- |
@@ -117,6 +141,8 @@ CHUAN_OPEN_BROWSER=false ./file-transfer-server-linux-arm64 -port 8080
 | 站点外观 | 更换 Logo、自定义三色渐变和页脚。 |
 
 WS 配额按北京时间零点重置，不计算直连或 TURN 流量。SQLite 容量目标仅用于清理旧审计记录，其他数据仍会占用空间。详见[后台配置与统计口径](docs/dashboard.md)。
+
+</details>
 
 ## 本地开发
 
@@ -145,4 +171,4 @@ go vet ./...
 
 ---
 
-[MIT 许可证](LICENSE) · [更新记录](https://github.com/MatrixSeven/file-transfer-go/releases) · [关注作者](https://x.com/_MatrixSeven)
+[MIT 许可证](LICENSE) · [更新记录](https://github.com/MatrixSeven/file-transfer-go/releases) · [关注作者](https://x.com/_MatrixSeven) · [Logo SVG](docs/images/swift.svg) · [PNG](docs/images/swift.png)

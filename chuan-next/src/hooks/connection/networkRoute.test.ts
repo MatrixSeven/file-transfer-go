@@ -290,3 +290,16 @@ test('maps relay hint scope without inventing confidence', () => {
   assert.equal(wan.confidence, 'confirmed');
   assert.deepEqual(unknown, unknownRouteSnapshot(8, 1_100));
 });
+
+test('recognizes two private host addresses without publishing them or mistaking mDNS for private IP', () => {
+  const pair = selectedPairReports({ local: 'host', remote: 'host', protocol: 'udp' });
+  pair[2].address = '192.168.1.2';
+  pair[3].address = '192.168.1.3';
+  const sample = classifySelectedCandidatePair(pair, 1, 1000);
+  assert.equal(sample.privatePair, true);
+  assert.ok(!JSON.stringify(sample).includes('192.168.'));
+  for (const address of ['unknown.local', '172.32.1.1', '2001:db8::1', undefined]) {
+    pair[3].address = address;
+    assert.equal(classifySelectedCandidatePair(pair, 1, 1000).privatePair, undefined);
+  }
+});

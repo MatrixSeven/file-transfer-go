@@ -20,10 +20,12 @@ const roomStates = {
 const routes: Record<string, string> = {
   "p2p-lan": "局域网直连",
   "p2p-direct": "P2P 直连",
-  "p2p-turn": "TURN 中继",
-  "relay-lan": "局域网 WS",
-  "relay-wan": "公网 WS",
-  relay: "WS 中继",
+  "p2p-likely-lan": "P2P · 疑似局域网直连",
+  "p2p-possible-hairpin": "P2P · 疑似 NAT 回环",
+  "p2p-turn": "TURN 中转",
+  "relay-lan": "局域网 WS 中转",
+  "relay-wan": "公网 WS 中转",
+  relay: "WS 中转",
   webrtc: "WebRTC",
 };
 const states = {
@@ -58,7 +60,7 @@ function TransferRow({ file }: { file: RoomTransfer }) {
           value={percent}
           max={100}
         />
-        <span className="text-xs tabular-nums">{Math.floor(percent)}%</span>
+        <span className="shrink-0 whitespace-nowrap text-xs tabular-nums">{Math.floor(percent)}%</span>
       </div>
       <div className="flex flex-wrap justify-between gap-1 text-xs tabular-nums text-slate-600">
         <span>{bytes(file.bytes)} / {bytes(file.total)}</span>
@@ -98,6 +100,29 @@ function Endpoint({
     </div>
   );
 }
+const egressLabels = { same: "同一公网出口", different: "公网出口不同", unknown: "出口未知" };
+
+function RouteDetails({ room }: { room: RoomInfo }) {
+  const { ice, egress, route } = room;
+  if (!route && !egress && !ice) return null;
+  return (
+    <div className="col-span-3 space-y-1.5 pt-3 border-t border-slate-200 text-xs text-slate-600">
+      <div className="flex flex-wrap justify-between gap-x-3 gap-y-1">
+        {route && <span className="font-medium text-slate-800">{routes[route] || route}</span>}
+        {egress && <span>{egressLabels[egress]}</span>}
+      </div>
+      {ice && (
+        <div className="flex flex-wrap justify-between gap-x-3 gap-y-1">
+          <span className="font-mono" title="发送方与接收方选中的 ICE 候选类型（接收方视角）">
+            ICE · {ice.remote} ↔ {ice.local} {ice.protocol?.toUpperCase()}
+          </span>
+          {ice.rttMs != null && <span className="tabular-nums">RTT {ice.rttMs} ms</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function RoomMonitor() {
   const live = useLive(dashboardApi.getActiveRooms, 2000);
   const [query, search] = useState("");
@@ -112,9 +137,10 @@ export default function RoomMonitor() {
       (!filter || r.kind === filter) &&
       (!status || r.status === status) &&
       (!keyword ||
-        [r.code, r.sender_ip, r.receiver_ip, routes[r.route] || ""].some((s) =>
-          s.toLowerCase().includes(keyword),
-        ) ||
+        [
+          r.code, r.sender_ip, r.receiver_ip, routes[r.route],
+          r.egress && egressLabels[r.egress], r.ice?.remote, r.ice?.local, r.ice?.protocol,
+        ].some((s) => s?.toLowerCase().includes(keyword)) ||
         r.transfers?.some((file) => file.name?.toLowerCase().includes(keyword))),
   );
   async function close(r: RoomInfo) {
@@ -143,9 +169,9 @@ export default function RoomMonitor() {
         </p>
         <Refresh {...live} />
       </div>
-      <div className="flex gap-3 flex-wrap">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
         <input
-          className="ops-input flex-1 min-w-44"
+          className="ops-input col-span-2 sm:col-span-1"
           placeholder="搜索房间号、文件名、IP 或传输方式"
           aria-label="搜索房间"
           value={query}
@@ -199,7 +225,6 @@ export default function RoomMonitor() {
               </span>
               <span className="text-sm">{kinds[r.kind]}</span>
               <span className="ops-tag">{roomStates[r.status]}</span>
-              {r.route && <span className="ops-note">{routes[r.route] || r.route}</span>}
             </div>
             <button
               className="ops-button !text-red-700"
@@ -219,6 +244,7 @@ export default function RoomMonitor() {
                 ip={r.receiver_ip}
                 online={r.has_receiver}
               />
+              <RouteDetails room={r} />
             </div>
             <div className="my-auto min-w-0 max-h-64 overflow-auto space-y-4">
               {!r.transfers?.length && (

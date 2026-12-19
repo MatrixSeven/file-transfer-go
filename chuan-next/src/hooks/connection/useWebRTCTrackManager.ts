@@ -21,7 +21,7 @@ export interface WebRTCTrackManager {
   registerTrackHandler: (key: string, handler: TrackHandler) => Unsubscribe;
   
   // 创建并发送 SDP Offer（用于初始连接）
-  createOffer: (pc: RTCPeerConnection, ws: WebSocket) => Promise<void>;
+  createOffer: (pc: RTCPeerConnection, ws: WebSocket, trickleOnly?: boolean) => Promise<void>;
   
   // 立即创建 Offer（用于媒体轨道变更后的重新协商）
   createOfferNow: (pc: RTCPeerConnection, ws: WebSocket) => Promise<boolean>;
@@ -69,7 +69,7 @@ export function useWebRTCTrackManager(
   }, []);
 
   // ── SDP Offer 创建 ──
-  const createOffer = useCallback(async (pc: RTCPeerConnection, ws: WebSocket) => {
+  const createOffer = useCallback(async (pc: RTCPeerConnection, ws: WebSocket, trickleOnly = false) => {
     try {
       if (pcRef.current !== pc || wsRef.current !== ws) return;
       console.log('[TrackManager] 🎬 开始创建 Offer，当前轨道数:', pc.getSenders().length);
@@ -83,7 +83,8 @@ export function useWebRTCTrackManager(
       console.log('[TrackManager] ✅ 本地描述设置完成，ICE 收集中:', pc.iceGatheringState);
 
       if (ws.readyState === WebSocket.OPEN && pc.localDescription) {
-        ws.send(JSON.stringify({ type: 'offer', payload: pc.localDescription }));
+        // localDescription can already contain gathered candidates and bypass the host-first window.
+        ws.send(JSON.stringify({ type: 'offer', payload: trickleOnly ? offer : pc.localDescription }));
         console.log('[TrackManager] 📤 发送 Offer (trickle ICE)');
       }
     } catch (error) {

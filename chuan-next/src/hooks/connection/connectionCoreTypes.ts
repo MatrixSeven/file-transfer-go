@@ -6,13 +6,16 @@ export type ConnectionPhase =
   | 'idle'
   | 'signaling'
   | 'waiting-peer'
+  | 'recovering'
   | 'negotiating'
   | 'ice-checking'
+  | 'opening-data'
   | 'p2p-ready'
   | 'relay-connecting'
   | 'relay-ready';
 
 export type SignalingMessage = WebRTCMessage & {
+  preferHost?: boolean;
   code?: string;
   error?: string;
 };

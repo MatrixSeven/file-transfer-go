@@ -2,6 +2,7 @@ package services
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -143,5 +144,134 @@ func TestMonitorLANRequiresLocalEvidenceFromBothPeers(t *testing.T) {
 		if room.monitorRoute(route) != route {
 			t.Fatal(route)
 		}
+	}
+}
+
+func TestLongLivedMonitorKeepsCountingAndProtectsSlowTransfer(t *testing.T) {
+	ws := &WebRTCService{rooms: make(map[string]*WebRTCRoom)}
+	code := ws.CreateNewRoom()
+	r := ws.rooms[code]
+	r.ExpiresAt = time.Time{}
+	now := time.Now()
+	slow := monitorReport{ID: "large:first", Total: 64 << 30, Bytes: 1 << 30}
+	r.recordProgress(slow, now)
+	first := r.progress["large"].ID
+	var last monitorReport
+	for i := 1; i <= 20000; i++ {
+		last = monitorReport{ID: fmt.Sprintf("file%d:one", i), Total: 100, Bytes: 100, Done: true}
+		if u := r.recordProgress(last, now); u.Files != 1 || u.RTCBytes != 100 || u.FileBytes != 100 {
+			t.Fatalf("missing usage at file %d: %+v", i, u)
+		}
+	}
+	ws.cleanupRooms(now.Add(2 * time.Minute))
+	if len(r.finishedFiles.index) != monitorHistoryLimit {
+		t.Fatal("completion history is not bounded")
+	}
+	if len(r.progress) != 0 || r.completedFiles != 20000 {
+		t.Fatalf("rows=%d completed=%d", len(r.progress), r.completedFiles)
+	}
+	if u := r.recordProgress(last, now.Add(time.Hour)); u.Files != 0 || u.RTCBytes != 0 {
+		t.Fatal("late completion was billed again")
+	}
+	last.ID = "file20000:resume"
+	resume := true
+	last.Resume = &resume
+	if u := r.recordProgress(last, now.Add(time.Hour)); u.Files != 0 {
+		t.Fatal("completion-only resume counted twice")
+	}
+	resume, last.Done, last.Bytes = false, false, 0
+	r.recordProgress(last, now.Add(time.Hour))
+	last.Done, last.Bytes = true, 100
+	if u := r.recordProgress(last, now.Add(time.Hour)); u.Files != 1 {
+		t.Fatal("new download not counted")
+	}
+	slow.Bytes += 1024
+	if u := r.recordProgress(slow, now.Add(time.Hour)); u.RTCBytes != 1024 || r.progress["large"].ID != first {
+		t.Fatal("lost slow transfer high-water mark", u)
+	}
+	ws.cleanupRooms(now.Add(26 * time.Hour))
+	if len(r.finishedFiles.index) != 0 || len(r.retiredAttempts.index) != 0 || r.completedFiles != 20001 {
+		t.Fatal("deduplication history did not expire independently of totals")
+	}
+	slow.Bytes += 512
+	if u := r.recordProgress(slow, now.Add(26*time.Hour)); u.RTCBytes != 512 {
+		t.Fatal("long pause reset progress", u)
+	}
+}
+
+func TestMonitorManyAttemptsStillResumesFromDurableOffset(t *testing.T) {
+	r := &WebRTCRoom{kind: "file_transfer", progress: map[string]Progress{}}
+	now := time.Now()
+	report := monitorReport{Total: 1 << 35, Start: 100, Bytes: 105}
+	for i := 0; i < 10000; i++ {
+		report.ID = fmt.Sprintf("file:v%d", i)
+		if u := r.recordProgress(report, now); u.RTCBytes != 5 {
+			t.Fatalf("attempt %d, usage %+v", i, u)
+		}
+	}
+	if len(r.retiredAttempts.index) != monitorHistoryLimit {
+		t.Fatal("unbounded attempt history")
+	}
+	report.Done, report.Bytes = true, report.Total
+	late := report
+	late.ID = "file:v9998"
+	if u := r.recordProgress(late, now); u.Files != 0 || u.RTCBytes != 0 {
+		t.Fatal("retired completion accepted")
+	}
+	if u := r.recordProgress(report, now); u.Files != 1 || u.RTCBytes != report.Total-105 {
+		t.Fatal(u)
+	}
+}
+
+func TestMonitorSelectedRouteAndEgress(t *testing.T) {
+	ws := NewWebRTCService()
+	code := ws.CreateTypedRoom("file_transfer")
+	client := func(role string) *WebRTCClient {
+		c := &WebRTCClient{ID: role, Role: role, Room: code, ProtocolVersion: 2,
+			Network: networkObservation{observedClient: netip.MustParseAddr("9.9.9.9"), forwarded: true, forwardedTrusted: true}}
+		if _, err := ws.registerClient(code, c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	client("sender")
+	receiver := client("receiver")
+	report := func(route, local, remote string) RoomInfo {
+		ws.monitor(receiver, map[string]any{"route": route, "ice": map[string]any{
+			"protocol": "udp", "local": local, "remote": remote, "rttMs": 2.5, "ip": "192.168.1.123",
+		}})
+		return ws.GetActiveRoomList()[0]
+	}
+	r := report("p2p-lan", "host", "host")
+	if r.Egress != "same" || r.Route != "p2p-likely-lan" || r.ICE == nil || r.ICE.RTT == nil || *r.ICE.RTT != 2.5 {
+		t.Fatal(r)
+	}
+	body, _ := json.Marshal(r.ICE)
+	if strings.Contains(string(body), "192.168") {
+		t.Fatal("raw address exposed")
+	}
+	if r = report("p2p-direct", "host", "srflx"); r.Route != "p2p-possible-hairpin" {
+		t.Fatal(r)
+	}
+	if r = report("p2p-turn", "relay", "host"); r.Route != "p2p-turn" || r.ICE == nil {
+		t.Fatal(r)
+	}
+	if r = report("relay-wan", "host", "srflx"); r.ICE != nil {
+		t.Fatal("WS kept an old pair")
+	}
+	if r = report("p2p-direct", "9.9.9.9", "host"); r.ICE != nil {
+		t.Fatal("invalid ICE type accepted")
+	}
+	receiver.Network.observedClient = netip.MustParseAddr("9.8.7.9")
+	if r = report("p2p-direct", "host", "srflx"); r.Egress != "different" || r.Route != "p2p-direct" {
+		t.Fatal(r)
+	}
+	receiver.Network.forwardedTrusted = false
+	if r = report("p2p-lan", "host", "host"); r.Egress != "unknown" || r.Route != "p2p-direct" {
+		t.Fatal(r)
+	}
+	ws.removeClientFromRoom(code, "receiver")
+	if r = ws.GetActiveRoomList()[0]; r.ICE != nil || r.Route != "" || r.Egress != "" {
+		t.Fatal("stale route after disconnect")
 	}
 }

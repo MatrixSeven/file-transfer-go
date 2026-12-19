@@ -91,13 +91,24 @@ func (ws *WebRTCService) cleanupExpiredRooms() {
 
 func (ws *WebRTCService) cleanupRooms(now time.Time) {
 	ws.roomsMux.RLock()
-	var candidates []*WebRTCRoom
+	var candidates, sweeps []*WebRTCRoom
 	for _, r := range ws.rooms {
 		if r.expired(now) {
 			candidates = append(candidates, r)
+		} else if !r.nextProgressSweep.IsZero() && !now.Before(r.nextProgressSweep) {
+			sweeps = append(sweeps, r)
 		}
 	}
 	ws.roomsMux.RUnlock()
+	// Progress is protected by roomsMux alone. A slow signaling writer
+	// must not block the cleanup loop for unrelated rooms.
+	for _, r := range sweeps {
+		ws.roomsMux.Lock()
+		if ws.rooms[r.Code] == r && !now.Before(r.nextProgressSweep) {
+			r.sweepProgress(now)
+		}
+		ws.roomsMux.Unlock()
+	}
 	for _, r := range candidates {
 		r.signalingMux.Lock()
 		ws.roomsMux.Lock()

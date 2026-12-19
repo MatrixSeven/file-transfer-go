@@ -47,18 +47,49 @@ type Progress struct {
 	attempt string // Wire ID (file:generation), never exposed to the dashboard.
 }
 
+// Only publish the receiver's selected pair. Never forward raw RTC stats,
+// candidate strings, IPs, ports or ICE server URLs to the dashboard.
+type MonitorICE struct {
+	Local       string   `json:"local"`
+	Remote      string   `json:"remote"`
+	Protocol    string   `json:"protocol,omitempty"`
+	RTT         *float64 `json:"rttMs,omitempty"`
+	PrivatePair bool     `json:"privatePair,omitempty"`
+}
+
+func validCandidateType(kind string) bool {
+	switch kind {
+	case "host", "srflx", "prflx", "relay":
+		return true
+	}
+	return false
+}
+
+func (ice *MonitorICE) validFor(route string) bool {
+	if ice == nil || !validCandidateType(ice.Local) || !validCandidateType(ice.Remote) ||
+		(ice.Protocol != "udp" && ice.Protocol != "tcp" && ice.Protocol != "") ||
+		(ice.RTT != nil && (*ice.RTT < 0 || *ice.RTT > 120000)) {
+		return false
+	}
+	if ice.Local == "relay" || ice.Remote == "relay" {
+		return route == "p2p-turn"
+	}
+	return route == "p2p-direct" || route == "p2p-lan"
+}
+
 type monitorReport struct {
-	Active bool   `json:"active"`
-	Route  string `json:"route"`
-	ID     string `json:"id"`
-	Name   string `json:"maskedName"`
-	Status string `json:"status"`
-	Resume *bool  `json:"resume"`
-	Start  int64  `json:"start"`
-	Bytes  int64  `json:"bytes"`
-	Total  int64  `json:"total"`
-	Speed  int64  `json:"speed"`
-	Done   bool   `json:"done"`
+	ICE    *MonitorICE `json:"ice,omitempty"`
+	Active bool        `json:"active"`
+	Route  string      `json:"route"`
+	ID     string      `json:"id"`
+	Name   string      `json:"maskedName"`
+	Status string      `json:"status"`
+	Resume *bool       `json:"resume"`
+	Start  int64       `json:"start"`
+	Bytes  int64       `json:"bytes"`
+	Total  int64       `json:"total"`
+	Speed  int64       `json:"speed"`
+	Done   bool        `json:"done"`
 }
 
 var monitorIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}(:[a-zA-Z0-9_-]{1,128})?$`)
@@ -81,8 +112,6 @@ func (room *WebRTCRoom) monitorRoute(route string) string {
 	return route
 }
 
-// Each file owns a single row. Keep retired attempt IDs so a late progress
-// report or completion cannot replace a newer attempt or inflate usage.
 func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.Usage {
 	var usage database.Usage
 	if room.kind != "file_transfer" || !monitorIDPattern.MatchString(v.ID) {
@@ -90,18 +119,26 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.
 	}
 	fileID, _, _ := strings.Cut(v.ID, ":")
 	p, exists := room.progress[fileID]
+	if !exists {
+		p, exists = room.pausedFiles.get(fileID)
+	}
+	if !exists {
+		if marker, ok := room.finishedFiles.get(fileID); ok {
+			p, exists = Progress{Done: true, Total: marker.total, attempt: marker.attempt}, true
+		}
+	}
 	if v.Status == "failed" || v.Status == "reconnecting" {
 		if exists && !p.Done && p.Status != "failed" && p.Status != v.Status && p.attempt == v.ID {
 			room.lastActivity = now
 			p.Status, p.Speed, p.Updated = v.Status, 0, now
-			room.progress[fileID] = p
+			room.storeProgress(fileID, p, now)
 		}
 		return usage
 	}
 	if v.Status != "" || v.Total > 1<<50 || v.Start < 0 || v.Bytes < v.Start || v.Bytes > v.Total || v.Speed < 0 || v.Done && v.Bytes != v.Total {
 		return usage
 	}
-	if _, retired := room.retiredAttempts[v.ID]; retired || exists && p.Total != v.Total {
+	if _, retired := room.retiredAttempts.get(v.ID); retired || exists && p.Total != v.Total {
 		return usage
 	}
 
@@ -112,19 +149,13 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.
 		}
 		offset = max(offset, p.Bytes)
 	} else {
-		if len(room.progress)+len(room.retiredAttempts) >= 8192 {
-			return usage
-		}
 		if exists {
 			// A completed file can be downloaded again, but a replayed
 			// completion or a completion-only resume must not count twice.
 			if p.Done && (v.Resume == nil || *v.Resume || v.Bytes != 0 || v.Done) {
 				return usage
 			}
-			if room.retiredAttempts == nil {
-				room.retiredAttempts = make(map[string]struct{})
-			}
-			room.retiredAttempts[p.attempt] = struct{}{}
+			room.retiredAttempts.remember(p.attempt, struct{}{}, now)
 		}
 		if !exists || p.Done {
 			p = Progress{ID: newMonitorID(), Total: v.Total}
@@ -148,11 +179,11 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.
 		p.Status, p.Speed = "completed", 0
 		usage.Files, usage.FileBytes = 1, v.Total
 	}
-	room.route = v.Route
+	room.route, room.ice = v.Route, v.ICE
 	if !strings.HasPrefix(v.Route, "relay") {
 		usage.RTCBytes = v.Bytes - offset
 	}
-	room.progress[fileID] = p
+	room.storeProgress(fileID, p, now)
 	return usage
 }
 
@@ -186,6 +217,9 @@ func (ws *WebRTCService) monitor(client *WebRTCClient, payload any) {
 		ws.roomsMux.Unlock()
 		return
 	}
+	if !v.ICE.validFor(v.Route) {
+		v.ICE = nil
+	}
 	v.Route = room.monitorRoute(v.Route)
 	if v.Route == "" {
 		ws.roomsMux.Unlock()
@@ -199,7 +233,7 @@ func (ws *WebRTCService) monitor(client *WebRTCClient, payload any) {
 			room.lastData = room.lastActivity
 		}
 		if room.Receiver == client {
-			room.route = v.Route
+			room.route, room.ice = v.Route, v.ICE
 		}
 		ws.roomsMux.Unlock()
 		return
@@ -292,6 +326,18 @@ func (ws *WebRTCService) GetActiveRoomList() []RoomInfo {
 		}
 		if room.Receiver != nil {
 			row.ReceiverIP = room.Receiver.IP
+		}
+		if room.Sender != nil && room.Receiver != nil {
+			row.Egress = publicEgressRelation(room.Sender.Network, room.Receiver.Network)
+			row.ICE = room.ice
+			if ice := row.ICE; ice != nil && row.Route == "p2p-direct" {
+				switch {
+				case ice.Local == "host" && ice.Remote == "host" && ice.Protocol == "udp" && (ice.PrivatePair || row.Egress == "same"):
+					row.Route = "p2p-likely-lan"
+				case row.Egress == "same" && (ice.Local == "srflx" || ice.Remote == "srflx" || ice.Local == "prflx" || ice.Remote == "prflx"):
+					row.Route = "p2p-possible-hairpin"
+				}
+			}
 		}
 		row.Completed = room.completedFiles
 		for _, progress := range room.progress {

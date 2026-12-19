@@ -1,40 +1,39 @@
 <div align="center">
+  <img src="docs/images/swift.svg" width="112" alt="File Transfer Go origami swift">
 
-# File Transfer Go · 文件快传
+# File Transfer Go
+
+**Send files between phones and computers in a browser. Host it on your own NAS.**
+
+No account or client app required. Devices connect directly when possible and can use your server as a relay.
+
+[**Try it**](https://transfer.52python.cn/) · [Download](https://github.com/MatrixSeven/file-transfer-go/releases) · [Website](https://transfer.52python.cn/official/) · [Help](https://transfer.52python.cn/official/help/) · [Report an issue](https://github.com/MatrixSeven/file-transfer-go/issues)
 
 [简体中文](README.md) · **English**
 
-**Send files and text or share your screen between devices in a browser.**
-
-No account or app required. Connect directly over WebRTC when possible, or use your own NAS as a WebSocket relay.
-
-[Try it](https://transfer.52python.cn/) · [Website](https://transfer.52python.cn/official/) · [Help](https://transfer.52python.cn/official/help/) · [Releases](https://github.com/MatrixSeven/file-transfer-go/releases) · [Report an issue](https://github.com/MatrixSeven/file-transfer-go/issues)
-
+<img src="docs/images/receiving.png" width="760" alt="A transfer in progress over a direct P2P connection on the receiving device">
 </div>
 
-[Features](#features) · [NAS deployment](#nas-deployment) · [LAN address detection](#lan-address-detection) · [Direct and relayed connections](#direct-and-relayed-connections) · [Admin dashboard](#admin-dashboard) · [Development](#development)
+## Send your first file
 
-| Send and receive | Admin dashboard |
-|:---:|:---:|
-| [![Select files or folders to transfer](docs/images/transfer.png)](docs/images/transfer.png) | [![Traffic trends and live connections](docs/images/dashboard.png)](docs/images/dashboard.png) |
+1. **Sender** — Open [File Transfer Go](https://transfer.52python.cn/), [drop in files or choose a folder](docs/images/transfer.png), then generate a code.
+2. **Receiver** — Scan the QR code, open the shared link, or choose **Receive files** on the same site and enter the six-character code.
+3. **Receiver** — Select the files and start the transfer. Keep both pages open until the files finish saving.
 
-## Features
+> The receiver saves the files. Even in relay mode, the server keeps no copy for offline downloads. When auditing is enabled, the database may record filenames, sizes, and IP addresses.
 
-| Use case | What you can do |
+| What do you want to do? | Where to start |
 | --- | --- |
-| Transfer between phones and computers | Send multiple files or a folder with its directory structure intact. Connect using a six-character code, link, or QR code. |
-| Send large files | Transfer in chunks with SHA-256 verification and confirmation from the receiver. Browsers that support direct disk writes can resume from a saved checkpoint. |
-| Share on the fly | Exchange text, paste images, or share a screen over WebRTC. |
-| Self-host on a home NAS or office LAN | Run a single Go binary with the transfer UI and admin dashboard embedded. Settings live in SQLite. Devices on the same LAN can connect without internet-facing port forwarding. |
-| Run a shared instance | Toggle features individually, set room creation passwords by type, and limit WebSocket (WS) relay bandwidth, daily traffic, and concurrent rooms. |
+| Host a transfer site at home or at work | [Deploy on a NAS](#nas-deployment). One Go binary serves the transfer page and dashboard. SQLite stores your settings. |
+| Send a folder across networks | [Check the transfer routes](#direct-and-relayed-connections). Folder structure is preserved, and you can allow a relay if the initial connection fails. |
+| Recover from a network interruption | [Resume from a checkpoint](#large-files-and-resuming-transfers) in a browser that supports direct disk writes. |
+| Control server costs | [Use the dashboard](#admin-dashboard) to cap WS relay bandwidth, daily traffic, and concurrent rooms. |
 
-**Your first transfer**
-
-On the sending device, select **File transfer → Send files**, add files, and generate a code. On the receiving device, scan the QR code or open **Receive files** on the same site and enter the code. Keep both pages open until the receiver finishes saving the files.
-
-> The receiver saves the files. Even in WS relay mode, the server keeps no file copy for offline downloads. When auditing is enabled, the database may contain metadata such as filenames, sizes, and IP addresses.
+You can also exchange text, paste images, and share your screen over WebRTC.
 
 ## NAS deployment
+
+Devices on the same LAN need no internet-facing port forwarding. Use Docker Compose on x86-64 or the standalone binary on ARM64.
 
 ### Docker Compose · x86-64
 
@@ -60,7 +59,8 @@ docker compose exec file-transfer-go cat /app/data/initial-admin-password
 
 **Back up before upgrading.** Compose mounts the named volume `chuan-data` at `/app/data`. Stop the service and back up the entire data directory to preserve accounts, policies, and logs. Running `docker compose down -v` deletes the volume. See the [upgrade checklist (Chinese)](docs/deployment.md).
 
-### Standalone binary · ARM64 NAS and other platforms
+<details>
+<summary>Standalone binary · ARM64 NAS and other platforms</summary>
 
 The included [Dockerfile](Dockerfile) currently builds for Linux AMD64. For an ARM64 NAS, use the Linux ARM64 executable. Check the [releases](https://github.com/MatrixSeven/file-transfer-go/releases) for your platform or [build from source](#development). Older releases may have a different feature set.
 
@@ -71,7 +71,10 @@ CHUAN_OPEN_BROWSER=false ./file-transfer-server-linux-arm64 -port 8080
 
 The server prints local and LAN addresses at startup. By default, it stores data in `data/` under the working directory and writes any generated initial password to `data/initial-admin-password`. Set `CHUAN_DATA_DIR` to choose a persistent directory. See the [environment example](.chuan.env.example) for more options.
 
-## LAN address detection
+</details>
+
+<details>
+<summary>LAN addresses, reverse proxies, and QR code troubleshooting</summary>
 
 By default, production builds use the protocol, host, and port of the page you opened. Moving to a different NAS, changing a port mapping, or adding an HTTPS domain usually requires no frontend rebuild.
 
@@ -86,11 +89,19 @@ For example, change the Compose port mapping to `"18080:8080"` and run `docker c
 
 - **If scanning the QR code fails**, check the address. On a phone, `localhost` points to the phone itself. Internal container addresses are usually unreachable too. Reopen the page using the NAS LAN address and generate a new link. Avoid external ports `3000` and `3001`, which the client treats as development ports.
 - **Behind a reverse proxy**, serve the app at the domain root `/`, preserve `/s/` and `/api/`, and allow WebSocket upgrades on both paths above. HTTPS pages automatically use `wss://`.
-- **For large files and screen sharing**, use HTTPS. File integrity checks work over LAN HTTP, but browsers may restrict direct disk writes, clipboard access, and screen capture. In-memory reception has a **256 MiB per-file limit**.
+
+</details>
 
 ## Direct and relayed connections
 
-Browsers negotiate a WebRTC connection using ICE. The app uses the selected ICE candidate pair and network information from the server to identify the route. Devices sharing a public IP can still be connected through a relay.
+The Go service exchanges connection information between the peers. Each file transfer follows one of these three paths.
+
+```mermaid
+flowchart LR
+    A[Sender] -->|Direct WebRTC| B[Receiver]
+    A -->|WebRTC| C[TURN server] -->|WebRTC| B
+    A -->|WS| D[Go server] -->|WS| B
+```
 
 | Transport | When it applies | Where file traffic goes |
 | --- | --- | --- |
@@ -100,11 +111,24 @@ Browsers negotiate a WebRTC connection using ICE. The app uses the selected ICE 
 
 In **Feature management → Relay settings**, choose automatic WS fallback, prompt the user first, or disable relaying. WebRTC still needs WebSocket signaling when the data relay is disabled. Screen sharing uses WebRTC only.
 
-**What happens after a disconnect?** An established WebRTC session pauses and tries to reconnect. It will not switch to WS mid-transfer. An active WS session also stays on WS if WebRTC connects later. Resuming depends on the receiver's disk permissions and confirmed checkpoints. Recovery after closing or reloading the page is not guaranteed.
+Browsers negotiate a WebRTC connection using ICE. The app uses the selected ICE candidate pair and network information from the server to identify the route. Devices sharing a public IP can still be connected through a relay.
+
+## Large files and resuming transfers
+
+- **Before you start**, open the page over HTTPS and choose a save location if the browser supports direct disk writes. In-memory reception is limited to **256 MiB per file**.
+- **During a transfer**, each chunk is verified with SHA-256. The receiver confirms completion. Integrity checks also work over LAN HTTP, though browsers may restrict disk writes, clipboard access, and screen capture.
+- **After a disconnect**, keep the sender page open. The receiver can rejoin the room and resume from a confirmed checkpoint on disk if write permission is still available. Recovery after closing or reloading a page is not guaranteed.
+
+An established WebRTC transfer tries to reconnect without switching to WS mid-transfer. A session using WS stays on WS even if WebRTC connects later.
 
 ## Admin dashboard
 
 Open `/dashboard/` on your instance. For a home NAS, you can enable just file transfers and require a password to create file rooms. On a public server, you can also cap outgoing WS traffic.
+
+![Dashboard showing historical trends and live connections](docs/images/dashboard.png)
+
+<details>
+<summary>Explore dashboard settings and metrics</summary>
 
 | Section | Controls and data |
 | --- | --- |
@@ -117,6 +141,8 @@ Open `/dashboard/` on your instance. For a home NAS, you can enable just file tr
 | Appearance | Customize the logo, three-color gradient, and footer. |
 
 The WS quota resets at midnight Beijing time (UTC+8) and excludes direct and TURN traffic. The SQLite size target only triggers cleanup of old audit records. Other tables can still exceed the target. See [dashboard settings and metrics (Chinese)](docs/dashboard.md).
+
+</details>
 
 ## Development
 
@@ -145,4 +171,4 @@ The [website and help center](https://github.com/MatrixSeven/file-transfer-go-we
 
 ---
 
-[MIT license](LICENSE) · [Release notes](https://github.com/MatrixSeven/file-transfer-go/releases) · [Follow the author](https://x.com/_MatrixSeven)
+[MIT license](LICENSE) · [Release notes](https://github.com/MatrixSeven/file-transfer-go/releases) · [Follow the author](https://x.com/_MatrixSeven) · [Logo SVG](docs/images/swift.svg) · [PNG](docs/images/swift.png)

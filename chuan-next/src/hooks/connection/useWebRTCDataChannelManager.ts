@@ -241,7 +241,6 @@ export function useWebRTCDataChannelManager(
       console.log('[DataChannel] ⏭️ relay 已接管，忽略晚到的 P2P open');
       if (relayWsRef.current?.readyState === WebSocket.OPEN) {
         stateManager.updateState({
-          isWebSocketConnected: true,
           isConnected: true,
           isPeerConnected: true,
           error: null,
@@ -256,7 +255,7 @@ export function useWebRTCDataChannelManager(
     transportEpochController.activate(dataChannel);
 
     stateManager.updateState({
-      isWebSocketConnected: true,
+      connectionPhase: 'p2p-ready',
       isConnected: true,
       isPeerConnected: true,
       error: null,

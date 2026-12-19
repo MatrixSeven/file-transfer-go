@@ -612,6 +612,7 @@ func TestSignalingPairHintPublicationSerializesConcurrentRemoval(t *testing.T) {
 func TestSignalingPublishesAuthenticatedNetworkHintsWithoutAddresses(t *testing.T) {
 	prepareWebSocketTestDatabase(t)
 	service, serverURL := startWebSocketTestServer(t, "HINTS")
+	service.rooms["HINTS"].kind = "file_transfer"
 	service.networkConfig = networkScopeConfig{
 		DeclaredScope: relayNetworkScopeAuto,
 		TrustedProxies: []netip.Prefix{
@@ -672,9 +673,26 @@ func TestSignalingPublishesAuthenticatedNetworkHintsWithoutAddresses(t *testing.
 	}
 	assertSignalingJSONHasNoAddresses(t, senderHintJSON)
 	assertSignalingJSONHasNoAddresses(t, receiverHintJSON)
+	if !peerJoined.PreferHost || !senderHint.PreferHost || !receiverHint.PreferHost {
+		t.Fatal("same egress initial pair must prioritize host candidates")
+	}
+	receiver.Close()
+	left, _ := readSignalingTestMessage(t, sender)
+	if left.Type != "disconnection" {
+		t.Fatal(left.Type)
+	}
+	again := dialWebSocketTestClientWithHeader(t, serverURL, "HINTS", "receiver", "2", headers)
+	readSignalingTestMessage(t, again)
+	rejoined, _ := readSignalingTestMessage(t, sender)
+	resumedHint, _ := readSignalingTestMessage(t, again)
+	if rejoined.Type != "peer-joined" || rejoined.PreferHost || resumedHint.PreferHost || !resumedHint.Payload.SameEgress {
+		t.Fatal("rejoin must skip host delay but keep egress hints")
+	}
+
 }
 
 type signalingTestMessage struct {
+	PreferHost      bool                 `json:"preferHost"`
 	Type            string               `json:"type"`
 	Origin          string               `json:"origin"`
 	Code            string               `json:"code"`

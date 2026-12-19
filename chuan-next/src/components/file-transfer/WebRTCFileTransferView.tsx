@@ -19,6 +19,7 @@ interface WebRTCFileTransferViewProps {
   sendMode: 'file' | 'folder';
   receiveType: 'unknown' | 'file' | 'folder';
   onTabChange(target: FileTransferTabTarget): void;
+  onRejoin?: () => void;
   fileUpload: ComponentProps<typeof WebRTCFileUpload>;
   folderSend: ComponentProps<typeof WebRTCFolderSend>;
   folderReceive: ComponentProps<typeof WebRTCFolderReceive>;
@@ -34,6 +35,7 @@ export function WebRTCFileTransferView({
   sendMode,
   receiveType,
   onTabChange,
+  onRejoin,
   fileUpload,
   folderSend,
   folderReceive,
@@ -83,6 +85,12 @@ export function WebRTCFileTransferView({
         </div>
       ) : (
         <div className="bg-white/80 backdrop-blur-sm rounded-xl p-4 sm:p-6 shadow-lg border border-white/20 animate-fade-in-up">
+          {onRejoin && (
+            <div role="status" className="mb-4 flex items-center justify-between gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              连接已断开，重新加入后可检查续传进度。
+              <Button variant="outline" size="sm" onClick={onRejoin}>重新加入</Button>
+            </div>
+          )}
           {receiveType === 'folder' ? (
             <WebRTCFolderReceive {...folderReceive} />
           ) : (

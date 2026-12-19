@@ -257,8 +257,14 @@ func (ws *WebRTCService) completeClientRegistration(code string, client *WebRTCC
 	ws.roomsMux.Unlock()
 
 	published := ws.withCurrentReadyPair(code, client, func(peer *WebRTCClient, networkHint serverNetworkHint) {
+		// Send this on peer-joined as well: the first peer starts gathering
+		// immediately, before the subsequent network-hint can arrive.
+		preferHost := !room.pairedOnce && room.kind == "file_transfer" && (networkHint.SameEgress ||
+			(isDirectLocalObservation(peer.Network) && isDirectLocalObservation(client.Network)))
+		room.pairedOnce = true
 		peerJoinedMsg := serverControlMessage("peer-joined", map[string]interface{}{
-			"from": client.ID,
+			"preferHost": preferHost,
+			"from":       client.ID,
 			"payload": map[string]interface{}{
 				"role": client.Role,
 			},
@@ -269,13 +275,13 @@ func (ws *WebRTCService) completeClientRegistration(code string, client *WebRTCC
 		// The sender initiates negotiation, even when it rejoins second.
 		if client.Role == "sender" {
 			if err := client.writeJSON(serverControlMessage("peer-joined", map[string]interface{}{
-				"from": peer.ID, "payload": map[string]interface{}{"role": peer.Role},
+				"from": peer.ID, "payload": map[string]interface{}{"role": peer.Role}, "preferHost": preferHost,
 			})); err != nil {
 				log.Printf("通知重连发送方失败: room=%s, err=%v", code, err)
 			}
 		}
 		networkHintMessage := serverControlMessage("network-hint", map[string]interface{}{
-			"payload": networkHint,
+			"payload": networkHint, "preferHost": preferHost,
 		})
 		if err := peer.writeJSON(networkHintMessage); err != nil {
 			log.Printf("发送WebRTC网络提示失败: room=%s, role=%s, err=%v", code, peer.Role, err)

@@ -82,6 +82,8 @@ export interface RoomInfo {
   id: string;
   kind: string;
   route: string;
+  egress?: 'same' | 'different' | 'unknown';
+  ice?: { local: string; remote: string; protocol?: 'udp' | 'tcp'; rttMs?: number };
   sender_ip: string;
   receiver_ip: string;
   completed: number;
