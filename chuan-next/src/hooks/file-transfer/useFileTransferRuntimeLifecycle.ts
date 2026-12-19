@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { WebRTCConnection } from '../connection/types';
 import { disposeWriter } from '@/lib/transfer/writerOwnership';
-import type { CompletedOutgoingResponder, FileTransferRuntime } from './fileTransferRuntime';
+import type { FileTransferRuntime } from './fileTransferRuntime';
 
 /** Owns teardown and transport replacement for one file-transfer runtime. */
 export function useFileTransferRuntimeLifecycle(
@@ -10,33 +10,14 @@ export function useFileTransferRuntimeLifecycle(
 ) {
   const lastTransportEpochRef = useRef(connection.transportEpoch);
 
-  const rejectOutgoingTransfer = useCallback((fileId: string, error: Error) => {
-    const flow = runtime.flowControl.get(fileId);
-    if (flow) {
-      flow.error = error;
-      for (const waiter of flow.waiters) {
-        clearTimeout(waiter.timer);
-        clearInterval(waiter.epochTimer);
-        waiter.reject(error);
+  const roomCode = connection.currentRoom?.code;
+  useEffect(() => {
+    for (const [id, source] of runtime.sentFiles) {
+      if (source.roomCode === connection.closedRoomCode || (roomCode && source.roomCode !== roomCode)) {
+        runtime.sentFiles.delete(id);
       }
-      flow.waiters.clear();
     }
-    const completion = runtime.completionWaiters.get(fileId);
-    if (!completion) return;
-    clearTimeout(completion.timer);
-    clearInterval(completion.epochTimer);
-    runtime.completionWaiters.delete(fileId);
-    completion.reject(error);
-  }, [runtime]);
-
-  const releaseCompletedOutgoingSource = useCallback((responder: CompletedOutgoingResponder) => {
-    if (responder.retryTimer) clearTimeout(responder.retryTimer);
-    if (responder.ttlTimer) clearTimeout(responder.ttlTimer);
-    const tracked = runtime.sentFiles.get(responder.fileId);
-    if (tracked?.file === responder.file && !runtime.activeOutgoingTransfers.has(responder.fileId)) {
-      runtime.sentFiles.delete(responder.fileId);
-    }
-  }, [runtime]);
+  }, [connection.closedRoomCode, roomCode, runtime]);
 
   const abortPendingWriters = useCallback((
     reason: unknown,
@@ -95,6 +76,7 @@ export function useFileTransferRuntimeLifecycle(
         throw error;
       }
     }
+    if (runtime.receivingFiles.has(fileId)) return true;
     runtime.receiveProgress.delete(fileId);
     if (runtime.activeReceiveFile === fileId) runtime.activeReceiveFile = null;
     if (runtime.activeMemoryReceiveFile === fileId) runtime.activeMemoryReceiveFile = null;
@@ -103,12 +85,7 @@ export function useFileTransferRuntimeLifecycle(
 
   useEffect(() => {
     const retryTimers = runtime.controlRetryTimers;
-    const retryAttempts = runtime.controlRetryAttempts;
-    const pendingMessages = runtime.pendingControlMessages;
     const outgoingFlow = runtime.flowControl;
-    const outgoingCompletion = runtime.completionWaiters;
-    const receipts = runtime.completedReceipts;
-    const responders = runtime.completedOutgoingResponders;
     const receiveOwners = runtime.receivingFiles;
     const orphanedWriters = runtime.orphanedWriterOwnership;
     const resumeRequests = runtime.requestedResumeCheckpoints;
@@ -121,18 +98,9 @@ export function useFileTransferRuntimeLifecycle(
       runtime.events.clear();
       retryTimers.forEach(timer => clearTimeout(timer));
       retryTimers.clear();
-      retryAttempts.clear();
-      pendingMessages.clear();
-      for (const fileId of outgoingFlow.keys()) {
-        rejectOutgoingTransfer(fileId, new Error('页面已关闭，文件传输已取消'));
-      }
       outgoingFlow.clear();
-      outgoingCompletion.clear();
-      for (const receipt of receipts.clear()) {
-        if (receipt.ackRetryTimer) clearTimeout(receipt.ackRetryTimer);
-        if (receipt.ttlTimer) clearTimeout(receipt.ttlTimer);
-      }
-      for (const responder of responders.clear()) releaseCompletedOutgoingSource(responder);
+      runtime.sentFiles.clear();
+      runtime.savedGenerations.clear();
       void abortOutgoingGenerations(new Error('页面已关闭，文件传输已取消'), true).catch(error => {
         console.warn('[文件传输] 页面关闭时清理发送代次失败:', error);
       });
@@ -163,26 +131,15 @@ export function useFileTransferRuntimeLifecycle(
   }, [
     abortOutgoingGenerations,
     abortPendingWriters,
-    rejectOutgoingTransfer,
-    releaseCompletedOutgoingSource,
     runtime,
   ]);
 
   useEffect(() => {
     if (connection.isConnected) return;
-    for (const fileId of runtime.activeOutgoingTransfers) {
-      rejectOutgoingTransfer(fileId, new Error('连接已断开，文件可稍后恢复传输'));
-    }
     void abortOutgoingGenerations(new Error('连接已断开')).catch(error => {
       console.warn('[文件传输] 连接断开时清理发送代次失败:', error);
     });
-    for (const receipt of runtime.completedReceipts.clear()) {
-      if (receipt.ackRetryTimer) clearTimeout(receipt.ackRetryTimer);
-      if (receipt.ttlTimer) clearTimeout(receipt.ttlTimer);
-    }
-    for (const responder of runtime.completedOutgoingResponders.clear()) {
-      releaseCompletedOutgoingSource(responder);
-    }
+    runtime.savedGenerations.clear();
     void abortPendingWriters(new Error('连接已断开，文件写入已取消')).catch(error => {
       console.warn('[文件传输] 连接断开时清理待写入器失败:', error);
     });
@@ -195,8 +152,6 @@ export function useFileTransferRuntimeLifecycle(
     abortOutgoingGenerations,
     abortPendingWriters,
     connection.isConnected,
-    rejectOutgoingTransfer,
-    releaseCompletedOutgoingSource,
     runtime,
   ]);
 
@@ -214,24 +169,20 @@ export function useFileTransferRuntimeLifecycle(
     void abortPendingWriters(new Error('传输通道已切换')).catch(error => {
       console.warn('[文件传输] 通道切换时清理待写入器失败:', error);
     });
-    for (const receipt of runtime.completedReceipts.clear()) {
-      if (receipt.ackRetryTimer) clearTimeout(receipt.ackRetryTimer);
-      if (receipt.ttlTimer) clearTimeout(receipt.ttlTimer);
-    }
-    for (const responder of runtime.completedOutgoingResponders.clear()) {
-      releaseCompletedOutgoingSource(responder);
+    runtime.savedGenerations.clear();
+    for (const flow of runtime.flowControl.values()) {
+      if (flow.state.transportEpoch !== connection.transportEpoch) {
+        flow.fail(new Error('传输通道已切换，请从断点继续'));
+      }
     }
   }, [
     abortPendingWriters,
     connection.transportEpoch,
     disposeReceiveFile,
-    releaseCompletedOutgoingSource,
     runtime,
   ]);
 
   return {
-    rejectOutgoingTransfer,
-    releaseCompletedOutgoingSource,
     abortPendingWriters,
     abortOutgoingGenerations,
     disposeReceiveFile,

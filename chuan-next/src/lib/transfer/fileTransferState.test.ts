@@ -134,7 +134,7 @@ describe('file receiver state', () => {
       totalChunks: 2,
       integrityHash: finalIntegrity,
     });
-    assert.equal(completed.completionAccepted, true);
+    assert.equal(completed.phase, 'verified');
     assert.throws(() => validateReceiveCompletion(completed, {
       protocolVersion: 2,
       fileId: 'file_123',
@@ -250,7 +250,7 @@ describe('file sender acknowledgement state', () => {
       integrityHash: finalIntegrity,
     });
 
-    assert.equal(state.completionAcknowledged, true);
+    assert.equal(state.acknowledgedBytes, state.metadata.size);
   });
 
   it('fails a generation promptly when the transport epoch changes', () => {
@@ -290,7 +290,7 @@ describe('file sender acknowledgement state', () => {
       integrityHash: ZERO_INTEGRITY_HASH,
     });
 
-    assert.equal(completed.completionAccepted, true);
+    assert.equal(completed.phase, 'verified');
   });
 
   it('bounds checkpoints after a large resume acknowledgement', () => {

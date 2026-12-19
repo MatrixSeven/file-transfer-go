@@ -31,6 +31,12 @@ function loader(timers, posts) {
     console: { log() {}, info() {}, warn() {}, error() {} },
     WebSocket: Socket, URLSearchParams, TextEncoder, TextDecoder, ArrayBuffer,
     Uint8Array, Blob, DOMException, AbortController, queueMicrotask,
+    setInterval(callback, delay) {
+      const timer = { callback, delay, interval: true };
+      timers.push(timer);
+      return timer;
+    },
+    clearInterval: timer => { if (timer) timer.cancelled = true; },
     setTimeout(callback, delay) {
       const timer = { callback, delay };
       timers.push(timer);
@@ -475,4 +481,91 @@ test('protocol mismatch and invalid session-ready reject registration without re
     assert.equal(e.state.isWebSocketConnected, false);
     assert.match(e.state.error, expected);
   }
+});
+
+for (const route of ['p2p', 'relay']) test(`${route} tracks only bytes queued through the captured message`, () => {
+  const e = endpoint();
+  const absent = e.manager.captureBufferedSend();
+  if (route === 'p2p') e.channel.open();
+  const transport = route === 'p2p' ? e.channel : admitRelay(e);
+  transport.send = data => { transport.bufferedAmount += Buffer.byteLength(data); };
+  const epoch = e.manager.transportEpoch;
+  assert(e.manager.sendData(new ArrayBuffer(1024), epoch));
+  assert(e.manager.sendMessage({ type: 'file-complete', payload: {} }, 'file-transfer', epoch));
+  const first = e.manager.captureBufferedSend();
+  const size = transport.bufferedAmount;
+  assert(size > 1024);
+  assert.equal(absent(), 0);
+  assert.equal(first(), size);
+
+  transport.bufferedAmount -= 512;
+  assert(e.manager.sendData(new ArrayBuffer(4096), epoch));
+  assert(e.manager.sendMessage({ type: 'chat-text', payload: { text: '继续📁' } }, 'text-transfer', epoch));
+  const second = e.manager.captureBufferedSend();
+  assert.equal(first(), size - 512);
+  assert.equal(second(), transport.bufferedAmount);
+  transport.send = () => { throw new DOMException('send queue is full', 'OperationError'); };
+  assert.equal(e.manager.sendData(new ArrayBuffer(128), epoch), false);
+  assert.equal(e.manager.sendMessage({ type: 'file-complete', payload: {} }), false);
+  assert.equal(first(), size - 512);
+  transport.bufferedAmount -= size;
+  assert.equal(first(), 0);
+  assert(second() > 0);
+
+  if (route === 'p2p') e.manager.cleanupChannel();
+  else e.manager.closeRelay(transport);
+  const next = new Channel();
+  e.manager.createDataChannel({ createDataChannel: () => next }, 'sender');
+  next.open();
+  next.bufferedAmount = 8192;
+  assert.equal(second(), 0);
+  assert.equal(e.manager.captureBufferedSend()(), 8192);
+});
+
+for (const route of ['p2p', 'relay']) test(`${route} drains the actual selected queue and stops on cancellation`, async () => {
+  const e = endpoint();
+  if (route === 'p2p') e.channel.open();
+  const transport = route === 'p2p' ? e.channel : admitRelay(e);
+  const cancel = new AbortController();
+  const drain = () => e.manager.waitForBufferDrain(0, e.manager.transportEpoch, {
+    idleTimeoutMs: 30000, signal: cancel.signal,
+  });
+  const active = () => e.timers.filter(t => !t.cancelled && t.delay === 30000);
+  transport.bufferedAmount = 8 * 1024 * 1024;
+  const promise = drain();
+  const deadline = active().at(-1);
+  const poll = e.timers.find(t => t.interval && !t.cancelled && t.delay === 50);
+  transport.bufferedAmount /= 2;
+  poll.callback();
+  assert.equal(deadline.cancelled, true);
+  transport.bufferedAmount = 0;
+  poll.callback();
+  await promise;
+  assert(poll.cancelled);
+  transport.bufferedAmount = 256;
+  const next = drain();
+  cancel.abort(new Error('file cancelled'));
+  await assert.rejects(next, /file cancelled/);
+  assert.equal(active().length, 0);
+});
+
+test('administrator close retires an active P2P channel instead of reconnecting', async () => {
+  const e = await connectedSender();
+  const channel = new Channel();
+  e.manager.createDataChannel({ createDataChannel: () => channel }, 'sender');
+  channel.open();
+  e.state.transferActive = true;
+  const epoch = e.manager.transportEpoch;
+  assert(e.manager.sendData(new ArrayBuffer(8), epoch));
+  channel.bufferedAmount = 1024;
+  const drain = e.manager.waitForBufferDrain(0, epoch, {
+    idleTimeoutMs: 30000, signal: new AbortController().signal,
+  });
+  e.first.onclose({ code: 4003 });
+  await assert.rejects(drain);
+  assert.equal(e.manager.sendData(new ArrayBuffer(8), epoch), false);
+  assert.equal(e.core.getWebSocket(), null);
+  assert.equal(e.state.canRetry, false);
+  assert.equal(e.state.closedRoomCode, 'room');
+  assert.match(e.state.error, /管理员已关闭/);
 });

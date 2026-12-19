@@ -10,10 +10,12 @@ import {
   selectAuthoritativeTransport,
   waitForTransportBufferDrain,
   type TransportAdmission,
+  type IdleDrainOptions,
 } from '../../lib/transfer/transportEpoch';
 import { OrderedInboundQueue } from '../../lib/transfer/orderedInboundQueue';
 import { createIdentitySafeRegistry } from './subscriptionRegistry';
 import { parseBoundedControlMessage, serializeBoundedControlMessage } from '../../lib/transfer/controlMessage';
+import { utf8ByteLength } from '../../lib/transfer/catalogLimits';
 import { maySelectRelay } from './transportSelectionPolicy';
 
 // Re-export types for backward compatibility
@@ -70,10 +72,11 @@ export interface WebRTCDataChannelManager {
   getMaxMessageSize: () => number | null;
   /** 获取当前发送缓冲区大小 */
   getBufferedAmount: () => number;
+  captureBufferedSend(): () => number;
   /** 读取业务层当前传输活动状态 */
   isTransferActive: () => boolean;
   /** 等待缓冲区排空到指定阈值以下 */
-  waitForBufferDrain: (threshold?: number, expectedEpoch?: number) => Promise<void>;
+  waitForBufferDrain: (threshold?: number, expectedEpoch?: number, idle?: IdleDrainOptions) => Promise<void>;
 
   // ── 降级回调 ──
 
@@ -97,6 +100,7 @@ export function useWebRTCDataChannelManager(
 ): WebRTCDataChannelManager {
   // Coalesce sends and local checkpoint verification without a timer or extra signaling per chunk.
   const activityEpoch = useRef<number | null>(null);
+  const enqueuedBytes = useRef(0);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const relayWsRef = useRef<WebSocket | null>(null);
   const relayMaxMessageBytesRef = useRef<number | null>(null);
@@ -279,10 +283,12 @@ export function useWebRTCDataChannelManager(
           // Source-specific check immediately before send prevents this P2P
           // request from being rerouted onto a replacement relay.
           transportEpochController.assertUsable(dataChannel, syncAdmission.epoch);
-          dataChannel.send(JSON.stringify({
+          const request = JSON.stringify({
             type: 'sync-request',
             payload: { timestamp: Date.now() },
-          }));
+          });
+          dataChannel.send(request);
+          enqueuedBytes.current += utf8ByteLength(request);
         } catch (error) {
           console.warn('[DataChannel] 跳过失效的重连同步请求:', error);
         }
@@ -573,6 +579,7 @@ export function useWebRTCDataChannelManager(
       // accidentally make an earlier admission decision stale.
       transportEpochController.assertUsable(transport, expectedEpoch);
       transport.send(jsonStr);
+      enqueuedBytes.current += utf8ByteLength(jsonStr);
       activityEpoch.current = transportEpochController.current;
       return true;
     } catch (error) {
@@ -595,6 +602,7 @@ export function useWebRTCDataChannelManager(
       // is intentionally immediately adjacent to the browser send operation.
       transportEpochController.assertUsable(transport, expectedEpoch);
       transport.send(data);
+      enqueuedBytes.current += data.byteLength;
       activityEpoch.current = transportEpochController.current;
       return true;
     } catch (error) {
@@ -639,6 +647,18 @@ export function useWebRTCDataChannelManager(
     return 0;
   }, []);
 
+  // Both transports are ordered. Bytes queued after this point sit behind
+  // the captured message, even when another file keeps the queue non-empty.
+  const captureBufferedSend = useCallback(() => {
+    const transport = getActiveSendTransport();
+    const epoch = transportEpochController.current;
+    const marker = enqueuedBytes.current;
+    return () => {
+      if (!transport || transportEpochController.current !== epoch || getActiveSendTransport() !== transport) return 0;
+      return Math.max(0, transport.bufferedAmount - (enqueuedBytes.current - marker));
+    };
+  }, [getActiveSendTransport, transportEpochController]);
+
   const isTransferActive = useCallback((): boolean => {
     return stateManager.getState().transferActive;
   }, [stateManager]);
@@ -669,6 +689,7 @@ export function useWebRTCDataChannelManager(
   const waitForBufferDrain = useCallback((
     threshold: number = 1 * 1024 * 1024,
     expectedEpoch?: number,
+    idle?: IdleDrainOptions,
   ): Promise<void> => {
     try {
       transportEpochController.assertExpected(expectedEpoch);
@@ -694,6 +715,7 @@ export function useWebRTCDataChannelManager(
       },
       expectedEpoch,
       threshold,
+      idle,
     });
   }, [getActiveSendTransport, transportEpochController]);
 
@@ -728,6 +750,7 @@ export function useWebRTCDataChannelManager(
     getChannelState,
     getMaxMessageSize,
     getBufferedAmount,
+    captureBufferedSend,
     isTransferActive,
     waitForBufferDrain,
     setFallbackCallback,
@@ -736,6 +759,7 @@ export function useWebRTCDataChannelManager(
     canFallbackToRelay,
     resetTransportSelection,
     setRelayFallbackAllowed,
+    captureBufferedSend,
     cleanupChannel,
     closeRelay,
     createDataChannel,

@@ -5,12 +5,6 @@ import type { useFileTransferBusiness } from './useFileTransferBusiness';
 import type { useFileStateManager } from './useFileStateManager';
 import type { useResumeTransfer } from './useResumeTransfer';
 
-export interface CurrentTransferFile {
-  fileId: string;
-  fileName: string;
-  progress: number;
-}
-
 export interface FolderFileProgress {
   fileName: string;
   progress: number;
@@ -40,12 +34,9 @@ interface UseFileTransferEventBindingsOptions {
   setReceivedFolderPayload: Dispatch<SetStateAction<FolderSyncPayload>>;
   setSelectedFolderPath: Dispatch<SetStateAction<string | null>>;
   setStreamedFiles: Dispatch<SetStateAction<Set<string>>>;
-  setCurrentTransferFile: Dispatch<SetStateAction<CurrentTransferFile | null>>;
   setFolderFileProgress: Dispatch<SetStateAction<Map<string, FolderFileProgress>>>;
   setFileSizeDialog: Dispatch<SetStateAction<FileSizeDialogState>>;
   getRelayMaxFileSize: () => string;
-  clearResumeRetry: (fileId: string) => void;
-  scheduleResumeRetry: (fileId: string) => void;
   completeFolderDownload: (fileId: string) => void;
   failFolderDownload: (fileId: string) => void;
   supportsDirectoryAccessApi: boolean;
@@ -69,12 +60,9 @@ export function useFileTransferEventBindings({
   setReceivedFolderPayload,
   setSelectedFolderPath,
   setStreamedFiles,
-  setCurrentTransferFile,
   setFolderFileProgress,
   setFileSizeDialog,
   getRelayMaxFileSize,
-  clearResumeRetry,
-  scheduleResumeRetry,
   completeFolderDownload,
   failFolderDownload,
   supportsDirectoryAccessApi,
@@ -89,12 +77,11 @@ export function useFileTransferEventBindings({
     onFileProgress,
     onFileFailed,
     onProgressUpdate,
-    onCompletionConfirmed,
+    onFileSaved,
     onFileRequested,
     onTransferKind,
     onFolderListRequested,
     onResumeAccept,
-    onResumeReject,
     onResumeRequest,
     sendFile,
     sendFolderList,
@@ -113,9 +100,7 @@ export function useFileTransferEventBindings({
   const {
     updateProgress,
     completeTransfer,
-    deleteTransferRecord,
-    finalizeDiscardedTransfer,
-    prepareResumeRetry,
+    rememberPausedTransfer,
     cleanupStaleTransfers,
     checkPendingTransfers,
     showResumeDialog,
@@ -150,7 +135,6 @@ export function useFileTransferEventBindings({
         setSelectedFolderPath(payload.folders[0]?.path || null);
       }),
       onFileReceived(fileData => {
-        clearResumeRetry(fileData.id);
         if (fileData.streamed) {
           setStreamedFiles(previous => new Set(previous).add(fileData.id));
         } else {
@@ -163,30 +147,25 @@ export function useFileTransferEventBindings({
         updateFileStatus(fileData.id, 'completed', 100);
         completeFolderDownload(fileData.id);
       }),
-      onFileFailed(failure => {
-        if (mode !== 'receive') return;
-        clearResumeRetry(failure.fileId);
+      onFileFailed(async failure => {
+        if ((failure.origin === 'send') !== (mode === 'send')) return;
+        setFolderFileProgress(previous => {
+          if (!previous.has(failure.fileId)) return previous;
+          const next = new Map(previous);
+          next.delete(failure.fileId);
+          return next;
+        });
         updateFileStatus(failure.fileId, 'ready', 0);
         showToast(failure.reason, 'error');
-        failFolderDownload(failure.fileId);
+        if (mode === 'receive') {
+          failFolderDownload(failure.fileId);
+          const hasFileGeneration = failure.origin !== 'metadata';
+          await rememberPausedTransfer(failure.fileId, hasFileGeneration ? failure.generation : undefined);
+        }
       }),
       onFileProgress(progressInfo => {
         const completed = progressInfo.progress >= 100;
         if (connectionError && !completed) return;
-        setCurrentTransferFile(previous => {
-          if (completed) return previous?.fileId === progressInfo.fileId ? null : previous;
-          if (
-            previous
-            && previous.fileId === progressInfo.fileId
-            && previous.fileName === progressInfo.fileName
-            && Math.abs(previous.progress - progressInfo.progress) < 0.05
-          ) return previous;
-          return {
-            fileId: progressInfo.fileId,
-            fileName: progressInfo.fileName,
-            progress: progressInfo.progress,
-          };
-        });
         updateFileProgress(
           progressInfo.fileId,
           '',
@@ -221,7 +200,7 @@ export function useFileTransferEventBindings({
         if (mode !== 'receive') return;
         await updateProgress(fileId, checkpoint, allowReset, generation, transition);
       }),
-      onCompletionConfirmed(async (fileId, generation) => {
+      onFileSaved(async (fileId, generation) => {
         if (mode !== 'receive') return;
         await completeTransfer(fileId, generation);
       }),
@@ -251,12 +230,7 @@ export function useFileTransferEventBindings({
           }
         }
         trackSentFile(file, fileId);
-        updateFileStatus(fileId, 'downloading', 0);
-        void sendFile(file, fileId).then(sent => {
-          if (sent) return;
-          showToast(`发送未完成: ${fileName}，请检查连接后重试或恢复传输`, 'error');
-          updateFileStatus(fileId, 'ready', 0);
-        }).catch(error => {
+        void sendFile(file, fileId).catch(error => {
           console.error('发送文件失败:', error);
           showToast(`发送文件失败: ${fileName}，请检查连接后重试`, 'error');
           updateFileStatus(fileId, 'ready', 0);
@@ -285,41 +259,11 @@ export function useFileTransferEventBindings({
       }),
       onResumeAccept(payload => {
         if (mode !== 'receive') return;
-        clearResumeRetry(payload.fileId);
         const progress = payload.totalChunks > 0
-          ? (payload.committedChunks / payload.totalChunks) * 100
-          : 100;
+          ? Math.min(99.9, (payload.committedChunks / payload.totalChunks) * 100)
+          : 0;
         updateFileStatus(payload.fileId, 'downloading', progress);
         showToast(`开始恢复传输，从 ${payload.committedChunks} 块继续`, 'success');
-      }),
-      onResumeReject(async (payload, phase) => {
-        if (mode !== 'receive') return;
-        const retryable = ['繁忙', '稍后重试', '连接未就绪']
-          .some(keyword => payload.reason.includes(keyword));
-        if (phase === 'before-dispose') {
-          if (payload.origin === 'manual' && !retryable) {
-            await deleteTransferRecord(payload.fileId, payload.checkpointGeneration);
-          }
-          return;
-        }
-        if (payload.origin !== 'manual') {
-          clearResumeRetry(payload.fileId);
-          return;
-        }
-        if (!retryable) {
-          showToast(`无法恢复传输: ${payload.reason}`, 'error');
-          clearResumeRetry(payload.fileId);
-          await finalizeDiscardedTransfer(
-            payload.fileId,
-            payload.checkpointGeneration,
-            payload.ownerGeneration,
-          );
-          return;
-        }
-        const refreshed = await prepareResumeRetry(payload.fileId, payload.ownerGeneration);
-        if (!refreshed) return;
-        showToast(`恢复暂不可用，自动重试中: ${payload.reason}`, 'info');
-        scheduleResumeRetry(payload.fileId);
       }),
     ];
     return () => cleanups.forEach(cleanup => cleanup());
@@ -327,13 +271,11 @@ export function useFileTransferEventBindings({
     acceptResume,
     checkPendingTransfers,
     cleanupStaleTransfers,
-    clearResumeRetry,
     completeFolderDownload,
     completeTransfer,
+    rememberPausedTransfer,
     connectionError,
-    deleteTransferRecord,
     failFolderDownload,
-    finalizeDiscardedTransfer,
     folderFileMapRef,
     folderPayload,
     getChannelState,
@@ -341,7 +283,7 @@ export function useFileTransferEventBindings({
     getSelectedFileById,
     mode,
     notifyDirectoryApiUnsupported,
-    onCompletionConfirmed,
+    onFileSaved,
     onFileFailed,
     onFileListReceived,
     onFileProgress,
@@ -351,19 +293,15 @@ export function useFileTransferEventBindings({
     onFolderListRequested,
     onProgressUpdate,
     onResumeAccept,
-    onResumeReject,
     onResumeRequest,
     onTransferKind,
-    prepareResumeRetry,
     receiveType,
     rejectResume,
     requestFolderList,
     resumingTransfer,
-    scheduleResumeRetry,
     sendFile,
     sendFolderList,
     sendMode,
-    setCurrentTransferFile,
     setDownloadedFiles,
     setFileList,
     setFileSizeDialog,

@@ -394,8 +394,9 @@ func (dh *DashboardHandler) GetActiveRooms(w http.ResponseWriter, r *http.Reques
 		rooms[i].ReceiverIP = maskIP(rooms[i].ReceiverIP)
 	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success": true,
-		"rooms":   rooms,
+		"success":   true,
+		"rooms":     rooms,
+		"can_close": !middleware.DemoModeEnabled,
 	})
 }
 
@@ -478,19 +479,19 @@ func (dh *DashboardHandler) GetAuditLogs(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if r.URL.Query().Get("view") == "rooms" {
-		groups, total, err := database.GetAuditGroups(query)
+		groups, total, err := database.GetAuditGroupsContext(r.Context(), query)
 		if err != nil {
 			http.Error(w, "房间日志读取失败", 500)
 			return
 		}
 		for i := range groups {
 			groups[i].Room = maskMiddle(groups[i].Room)
-			groups[i].Name = maskName(groups[i].Name)
+			groups[i].Name = services.MaskFileName(groups[i].Name)
 		}
 		json.NewEncoder(w).Encode(map[string]any{"success": true, "storage": storage, "groups": groups, "total": total, "page": page, "page_size": pageSize})
 		return
 	}
-	logs, total, err := database.GetAuditLogs(query)
+	logs, total, err := database.GetAuditLogsContext(r.Context(), query)
 	for i := range logs {
 		maskEvent(&logs[i])
 	}

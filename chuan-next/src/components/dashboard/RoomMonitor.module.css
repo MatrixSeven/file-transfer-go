@@ -1,0 +1,140 @@
+.monitor {
+  container-type: inline-size;
+  font-size: 12px;
+  color: #334155;
+}
+.toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 10px;
+}
+.toolbar :is(input, select, button) { height: 36px; padding-block: 6px; font-size: 13px; }
+.toolbar > div { margin-left: 8px; }
+.stats {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  margin: 12px 0 10px;
+  color: #64748b;
+}
+.stats b { margin-left: 3px; font-size: 14px; font-weight: 600; }
+.stats b:not([class]) { color: #1e293b; }
+.list {
+  --columns: 108px 104px minmax(120px, 1fr) minmax(134px, 1fr) minmax(170px, 2.2fr) 80px;
+  --action: 72px;
+  background: white;
+  border-radius: 12px;
+  border: 1px solid #dfe5ed;
+}
+.list[data-read-only="true"] { --action: 0px; }
+.heading, .row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--action);
+  align-items: center;
+  padding-right: 10px;
+}
+.heading {
+  position: sticky;
+  top: -28px;
+  z-index: 1;
+  background: #f1f5f9;
+  color: #475569;
+  height: 36px;
+  border-radius: 12px 12px 0 0;
+  font-weight: 500;
+}
+.row { border-top: 1px solid #e8edf3; }
+.row:hover, .row:has([aria-expanded=true]) { background: #f8fafc; }
+.columns, .summary {
+  display: grid;
+  grid-template-columns: var(--columns);
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding-inline: 14px;
+}
+.summary { padding-block: 9px; min-width: 0; line-height: 18px; }
+.summary:focus-visible, .close:focus-visible { outline-offset: -2px; }
+.identity {
+  display: grid;
+  grid-template-columns: 15px 1fr;
+  column-gap: 5px;
+  align-items: center;
+}
+.identity span:last-child { grid-column: 2; }
+.status {
+  justify-self: start;
+  color: #475569;
+  background: #f1f5f9;
+  padding: 2px 7px;
+  font-weight: 500;
+  border-radius: 5px;
+}
+.status[data-state="transferring"] { color: #b93812; background: #fff0e7; }
+.status[data-state="waiting"], .status[data-state="pending"] { color: #1d4ed8; background: #eff6ff; }
+.status[data-state="disconnected"], .status[data-state="reconnecting"] { color: #92400e; background: #fef3da; }
+.path, .transfer, .endpoints { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.quiet { color: #64748b; }
+.time { color: #52657d; }
+.close {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  color: #b42318;
+  border-radius: 6px;
+}
+.close:hover { background: #fff1ef; }
+.details {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  padding: 14px 26px 18px 34px;
+  border-top: 1px dashed #e2e8f0;
+  background: #f8fafc;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1023px) {
+  .heading { top: -16px; }
+}
+@container (max-width: 940px) {
+  .list {
+    --columns: 88px 100px minmax(114px, 1fr) minmax(128px, 1fr) minmax(130px, 1.6fr);
+    --action: 36px;
+  }
+  .time, .close span { display: none; }
+  .summary, .columns { gap: 8px; padding-inline: 10px; }
+}
+@container (max-width: 700px) {
+  .toolbar { grid-template-columns: 1fr 1fr auto; gap: 8px; }
+  .toolbar label { grid-column: span 2; }
+  .toolbar > div { grid-column: 3; grid-row: 1; margin: 0; }
+  .toolbar > div > span:not([role]) { display: none; }
+  .toolbar select:last-of-type { grid-column: span 2; }
+  .toolbar:has([role="alert"]) > div { grid-column: 1 / -1; grid-row: 3; }
+  .toolbar:has([role="alert"]) label { grid-column: 1 / -1; }
+  .stats { gap: 12px; }
+  .heading, .quiet, .path[data-empty=true] { display: none; }
+  .row { position: relative; display: block; padding: 0; }
+  .list li:first-child .row { border-top: none; }
+  .summary {
+    width: 100%;
+    grid-template-columns: 1fr auto;
+    gap: 2px 8px;
+    padding: 7px 12px;
+  }
+  .identity { display: flex; gap: 6px; }
+  .list[data-read-only="false"] .status { margin-right: 32px; }
+  .path, .transfer, .endpoints { grid-column: 1 / -1; }
+  .path { display: flex; justify-content: space-between; padding-left: 21px; }
+  .endpoints { display: flex; gap: 16px; padding-left: 21px; }
+  .endpoints > span { min-width: 0; }
+  .summary .transfer { padding-left: 21px; }
+  .close { position: absolute; top: 3px; right: 4px; width: 36px; height: 36px; }
+  .details { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
+}
+@container (max-width: 345px) {
+  .stats > span:last-child, .identity span:last-child { display: none; }
+}

@@ -445,7 +445,7 @@ export const WebRTCChat: React.FC = () => {
             /* ── 创建房间 ── */
             <div className="space-y-4 sm:space-y-6">
               {/* 功能标题 + 状态栏 */}
-              <div className="flex items-center justify-between">
+              <div className="transfer-heading">
                 <div className="flex items-center space-x-3">
                   <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-xl flex items-center justify-center">
                     <MessageSquare className="w-5 h-5 text-white" />
@@ -486,7 +486,7 @@ export const WebRTCChat: React.FC = () => {
           ) : (
             /* ── 加入房间 ── */
             <div>
-              <div className="flex items-center justify-between mb-4 sm:mb-6">
+              <div className="transfer-heading mb-4 sm:mb-6">
                 <div className="flex items-center space-x-3">
                   <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
                     <Download className="w-5 h-5 text-white" />
@@ -556,7 +556,7 @@ export const WebRTCChat: React.FC = () => {
             /* ── 等待对方加入: loading + QR 一体卡片 ── */
             <div className="bg-white/80 backdrop-blur-sm rounded-xl p-4 sm:p-6 shadow-lg border border-white/20">
               {/* 标题栏 */}
-              <div className="flex items-center justify-between mb-4 sm:mb-6">
+              <div className="transfer-heading mb-4 sm:mb-6">
                 <div className="flex items-center space-x-3">
                   <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-xl flex items-center justify-center">
                     <MessageSquare className="w-5 h-5 text-white" />
@@ -566,11 +566,7 @@ export const WebRTCChat: React.FC = () => {
                     <p className="text-sm text-slate-600">房间代码: {roomCode}</p>
                   </div>
                 </div>
-                <div className="flex items-center space-x-4">
-                  <ConnectionStatus
-                    currentRoom={{ code: roomCode, role: mode === 'send' ? 'sender' : 'receiver' }}
-                  />
-                </div>
+                <ConnectionStatus currentRoom={{ code: roomCode, role: mode === 'send' ? 'sender' : 'receiver' }} />
               </div>
 
               {/* Loading 等待 */}
@@ -616,32 +612,35 @@ export const WebRTCChat: React.FC = () => {
             </div>
           ) : (
             /* ── 已连接: 聊天窗口 ── */
-            <div className="bg-white/80 backdrop-blur-sm rounded-xl shadow-lg border border-white/20 overflow-hidden">
+            <div className="@container bg-white/80 backdrop-blur-sm rounded-xl shadow-lg border border-white/20 overflow-hidden">
               {/* 功能标题和状态 */}
-              <div className="flex items-center justify-between p-4 sm:px-6 sm:py-4 border-b border-slate-100">
-                <div className="flex items-center space-x-3">
-                  <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-xl flex items-center justify-center">
+              <div className="transfer-heading items-start! p-4 sm:px-6 sm:py-4 border-b border-slate-100">
+                <div className="flex items-center gap-3 @max-[430px]:basis-24!">
+                  <div className="hidden @[431px]:flex w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-xl items-center justify-center">
                     <MessageSquare className="w-5 h-5 text-white" />
                   </div>
                   <div>
-                    <h3 className="text-lg font-semibold text-slate-800">双向消息</h3>
-                    <p className="text-sm text-slate-600">房间代码: {roomCode}</p>
+                    <h3 className="text-base @[431px]:text-lg font-semibold text-slate-800">双向消息</h3>
+                    <p className="text-sm text-slate-600"><span className="@max-[430px]:sr-only">房间代码 </span><span className="font-mono tracking-wider">{roomCode}</span></p>
                   </div>
                 </div>
-                <div className="flex items-center space-x-4">
+                <div className="flex max-w-full items-start gap-1.5 pt-1">
+                  <ConnectionStatus
+                    currentRoom={{ code: roomCode, role: mode === 'send' ? 'sender' : 'receiver' }}
+                  />
+                  <span className="mt-1.5 h-5 w-px shrink-0 bg-slate-200" aria-hidden />
                   <Button
+                    type="button"
                     onClick={handleClearMessages}
                     disabled={messages.length === 0}
                     variant="ghost"
                     size="sm"
-                    className="text-slate-500 hover:text-red-500 hover:bg-red-50"
+                    className="size-8 shrink-0 p-0 text-slate-500 hover:text-red-600 hover:bg-red-50"
                     title="清空聊天记录"
+                    aria-label="清空聊天记录"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="size-4" />
                   </Button>
-                  <ConnectionStatus
-                    currentRoom={{ code: roomCode, role: mode === 'send' ? 'sender' : 'receiver' }}
-                  />
                 </div>
               </div>
 

@@ -4,11 +4,17 @@ import { maskedFileName, monitorProgress } from './monitorProgress.ts';
 import type { FileReceiveTransferState } from './fileTransferState';
 
 test('monitor filenames hide paths, short names, and Unicode middles', () => {
-  assert.equal(maskedFileName('folder/二月隐私报告.pdf'), '二月**报告.pdf');
+  assert.equal(maskedFileName('folder/二月隐私报告.pdf'), '二****告.pdf');
   assert.equal(maskedFileName('C:\\private\\a.jpg'), '*.jpg');
   assert.equal(maskedFileName('ab'), '**');
-  assert.equal(maskedFileName('😀中间文档'), '😀中*文档');
-  assert.equal(maskedFileName('1234567890.txt'), '12****90.txt');
+  assert.equal(maskedFileName('项目.zip'), '**.zip');
+  assert.equal(maskedFileName('张三丰.doc'), '张**.doc');
+  assert.equal(maskedFileName('会议纪要'), '会**要');
+  assert.equal(maskedFileName('计划书草稿.pdf'), '计***稿.pdf');
+  assert.equal(maskedFileName('12345678.txt'), '1******8.txt');
+  assert.equal(maskedFileName('abcdefghijklmnopqrstuvwxyz.zip'), 'a***e***i***m***.zip');
+  assert.equal(maskedFileName('😀中间文档'), '😀***档');
+  assert.equal(maskedFileName('1234567890.txt'), '1***5***9*.txt');
 });
 
 test('resume reports keep the file identity and distinguish the new attempt', () => {
@@ -19,10 +25,10 @@ test('resume reports keep the file identity and distinguish the new attempt', ()
       startBytes: 61440, startIntegrityHash: 'a'.repeat(64), resume: true, awaitingCompletion: false,
     },
     generation: 'retry', streaming: true, committedBytes: 122880,
-    committedChunks: 2, integrityHash: 'b'.repeat(64), completionAccepted: false,
+    committedChunks: 2, integrityHash: 'b'.repeat(64), phase: 'receiving',
   };
   assert.deepEqual(monitorProgress(state, 567.8), {
-    id: 'archive:retry', maskedName: 're**rt.zip', resume: true,
+    id: 'archive:retry', maskedName: 'r****t.zip', resume: true,
     start: 61440, bytes: 122880, total: 150000, speed: 568, done: false,
   });
 });

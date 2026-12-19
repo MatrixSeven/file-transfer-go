@@ -1,6 +1,8 @@
 package database
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -70,5 +72,62 @@ func TestAuditSizePreservesRecentRecordsAndSettings(t *testing.T) {
 	}
 	if got, err := ReadAppearance(); err != nil || got != site {
 		t.Fatal("settings changed", err)
+	}
+}
+
+func TestAuditGroupPagesAndIsolation(t *testing.T) {
+	if err := Init(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer Close()
+	// Mixed legacy and UTC rows. ID order differs from time order, and
+	// the same code appears on both sides of Beijing midnight.
+	_, err := DB.Exec(`INSERT INTO audit_logs(room_code,action,file_name,file_size,created_at) VALUES
+	 ('A','file_receive','a.zip',42,'2026-12-18T16:05:00Z'),
+	 ('A','connect','',0,'2026-12-18T16:00:00Z'),
+	 ('B','file_receive','b.zip',99,'2026-12-19 00:05:00 +0800 CST'),
+	 ('A','connect','',0,'2026-12-18T15:59:59Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []int64{3, 2, 4} {
+		rows, n, err := GetAuditGroups(AuditLogQuery{Page: i + 1, PageSize: 1})
+		if err != nil || n != 3 || len(rows) != 1 || rows[0].ID != id {
+			t.Fatalf("page %d: %v %d %v", i+1, rows, n, err)
+		}
+		if id == 2 && (rows[0].Events != 2 || rows[0].Bytes != 42 || rows[0].Latest != "2026-12-19 00:05:00") {
+			t.Fatal(rows)
+		}
+	}
+	rows, n, err := GetAuditGroups(AuditLogQuery{Page: 4, PageSize: 1})
+	if err != nil || n != 3 || len(rows) != 0 {
+		t.Fatal(rows, n, err)
+	}
+	rows, n, err = GetAuditGroups(AuditLogQuery{Page: 1, PageSize: 10, Category: "files"})
+	if err != nil || n != 2 || len(rows) != 2 || rows[1].Events != 1 || rows[1].ID != 1 {
+		t.Fatal(rows, n, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err = GetAuditGroupsContext(ctx, AuditLogQuery{Page: 1, PageSize: 1}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err = auditReader.Exec("DELETE FROM audit_logs WHERE 0"); err == nil {
+		t.Fatal("audit reader can write")
+	}
+	// A dashboard scan holding a cursor must not monopolize the writer.
+	cursor, err := auditReader.Query("SELECT id FROM audit_logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cursor.Close()
+	if !cursor.Next() {
+		t.Fatal("no rows")
+	}
+	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	if _, err = DB.ExecContext(ctx, "INSERT INTO audit_logs(room_code) VALUES ('C')"); err != nil {
+		t.Fatal(err)
 	}
 }

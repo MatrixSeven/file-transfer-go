@@ -17,30 +17,34 @@ export function bytes(n: number) {
   );
 }
 export function useLive<T extends { success: boolean; message?: string }>(
-  load: () => Promise<T>,
+  load: (signal: AbortSignal) => Promise<T>,
   period: number,
 ) {
   const [data, set] = useState<T>();
   const [error, fail] = useState("");
   const [time, stamp] = useState("");
-  const version = useRef(0);
+  const active = useRef<AbortController | null>(null);
   const refresh = useCallback(async () => {
-    const id = ++version.current;
+    if (active.current) return;
+    const request = new AbortController();
+    active.current = request;
     try {
-      const result = await load();
+      const result = await load(request.signal);
       if (!result.success) throw Error(result.message || "数据暂不可用");
-      if (id === version.current) {
+      if (!request.signal.aborted) {
         set(result);
         stamp(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
         fail("");
       }
     } catch {
-      if (id === version.current)
-        fail("刷新失败，请检查连接。当前保留上次结果。");
+      if (!request.signal.aborted) fail("读取失败，请检查连接并重试。");
+    } finally {
+      if (active.current === request) active.current = null;
     }
   }, [load]);
   const invalidate = useCallback(() => {
-    version.current++;
+    active.current?.abort();
+    active.current = null;
   }, []);
   useEffect(() => {
     void refresh();
@@ -70,7 +74,7 @@ export function Refresh({
           {error}
         </span>
       ) : (
-        <span>{time ? "更新于 " + time : "正在读取"}</span>
+        time ? <span>更新于 {time}</span> : <span aria-hidden className="h-3 w-20 rounded bg-slate-200 motion-safe:animate-pulse" />
       )}
       <button className="ops-button" onClick={refresh}>
         <RefreshCw size={14} />

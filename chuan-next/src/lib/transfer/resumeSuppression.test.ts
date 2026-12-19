@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
-  prepareExactResumeRetry,
   ResumeSuppressionRegistry,
 } from './resumeSuppression.ts';
 
@@ -13,18 +12,9 @@ describe('resume suppression ownership', () => {
     const registry = new ResumeSuppressionRegistry();
     registry.suppress('file_1', 'owner_1');
     const durableRecords: PendingRecord[] = [{ id: 'file_1' }];
-    let retries = 0;
-
-    const refreshed = await prepareExactResumeRetry(
-      registry,
-      'file_1',
-      'owner_1',
-      async () => durableRecords.filter(record => !registry.isSuppressed(record.id)),
-    );
-    if (refreshed?.some(record => record.id === 'file_1')) retries += 1;
-
+    assert.equal(registry.releaseExact('file_1', 'owner_1'), true);
+    const refreshed = durableRecords.filter(record => !registry.isSuppressed(record.id));
     assert.deepEqual(refreshed, [{ id: 'file_1' }]);
-    assert.equal(retries, 1);
     assert.equal(registry.isSuppressed('file_1'), false);
   });
 
@@ -44,20 +34,7 @@ describe('resume suppression ownership', () => {
   it('does not let a stale reject unsuppress or refresh a replacement owner', async () => {
     const registry = new ResumeSuppressionRegistry();
     registry.suppress('file_1', 'owner_new');
-    let refreshes = 0;
-
-    const refreshed = await prepareExactResumeRetry(
-      registry,
-      'file_1',
-      'owner_old',
-      async () => {
-        refreshes += 1;
-        return [{ id: 'file_1' }];
-      },
-    );
-
-    assert.equal(refreshed, undefined);
-    assert.equal(refreshes, 0);
+    assert.equal(registry.releaseExact('file_1', 'owner_old'), false);
     assert.equal(registry.isSuppressed('file_1'), true);
     assert.equal(registry.getIdentity('file_1'), 'owner_new');
   });

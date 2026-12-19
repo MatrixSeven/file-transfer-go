@@ -5,17 +5,39 @@ const FLOW_ACK_BYTES_NORMAL = 16 * MIB;
 const FLOW_ACK_BYTES_RESUME = 32 * MIB;
 const FLOW_WINDOW_BYTES_NORMAL = 64 * MIB;
 const FLOW_WINDOW_BYTES_RESUME = 128 * MIB;
+const CHECKPOINT_MIN_FILE_BYTES = 64 * MIB;
+const CHECKPOINT_MIN_BYTES = 4 * MIB;
+const CHECKPOINT_MAX_BYTES = 2 * 1024 * MIB;
+const CHECKPOINT_INTERVAL_MS = 60_000;
+
+// Each chunk is already written. Only rotate the writer at a complete chunk
+// boundary, leaving the final close to the verified completion path.
+export function shouldSaveReceiveCheckpoint({
+  fileSize, committedBytes, checkpointBytes, elapsedMs,
+}: {
+  fileSize: number;
+  committedBytes: number;
+  checkpointBytes: number;
+  elapsedMs: number;
+}): boolean {
+  if (fileSize < CHECKPOINT_MIN_FILE_BYTES || committedBytes >= fileSize) return false;
+  const advanced = committedBytes - checkpointBytes;
+  return advanced >= CHECKPOINT_MAX_BYTES
+    || (advanced >= CHECKPOINT_MIN_BYTES && elapsedMs >= CHECKPOINT_INTERVAL_MS);
+}
+
+// Sparse sender hashes only accelerate re-reading a prefix on resume.
 const MEDIUM_FILE_MAX_BYTES = 128 * MIB;
 const LARGE_FILE_MAX_BYTES = 2 * 1024 * MIB;
-const MEDIUM_CHECKPOINT_BYTES = 16 * MIB;
-const LARGE_CHECKPOINT_BYTES = 64 * MIB;
-const HUGE_FILE_MIN_CHECKPOINT_BYTES = 256 * MIB;
-const MAX_DURABLE_CHECKPOINTS = 64;
+const MEDIUM_HASH_INTERVAL_BYTES = 16 * MIB;
+const LARGE_HASH_INTERVAL_BYTES = 64 * MIB;
+const HUGE_FILE_MIN_HASH_INTERVAL_BYTES = 256 * MIB;
+const MAX_PERIODIC_HASHES = 64;
 
 export interface FileTransferTuning {
   flowAckIntervalChunks: number;
   flowWindowChunks: number;
-  checkpointIntervalChunks: number;
+  integrityCacheIntervalChunks: number;
 }
 
 export function calculateTransferTuning(
@@ -34,13 +56,13 @@ export function calculateTransferTuning(
     Math.max(1, Math.ceil(bytes / chunkSize))
   );
 
-  const boundedCheckpointBytes = fileSize <= MEDIUM_FILE_MAX_BYTES
-    ? MEDIUM_CHECKPOINT_BYTES
+  const hashIntervalBytes = fileSize <= MEDIUM_FILE_MAX_BYTES
+    ? MEDIUM_HASH_INTERVAL_BYTES
     : fileSize <= LARGE_FILE_MAX_BYTES
-      ? LARGE_CHECKPOINT_BYTES
+      ? LARGE_HASH_INTERVAL_BYTES
       : Math.max(
-          HUGE_FILE_MIN_CHECKPOINT_BYTES,
-          Math.ceil(fileSize / MAX_DURABLE_CHECKPOINTS),
+          HUGE_FILE_MIN_HASH_INTERVAL_BYTES,
+          Math.ceil(fileSize / MAX_PERIODIC_HASHES),
         );
 
   return {
@@ -50,6 +72,6 @@ export function calculateTransferTuning(
     flowWindowChunks: chunksForBytes(
       resume ? FLOW_WINDOW_BYTES_RESUME : FLOW_WINDOW_BYTES_NORMAL,
     ),
-    checkpointIntervalChunks: chunksForBytes(boundedCheckpointBytes),
+    integrityCacheIntervalChunks: chunksForBytes(hashIntervalBytes),
   };
 }

@@ -1,10 +1,7 @@
 import { useCallback, type MutableRefObject } from 'react';
 import type { WebRTCConnection } from '../connection/types';
-import {
-  createEmptyCheckpoint,
-  type PersistedResumeIdentity,
-} from '@/lib/transfer/resumeCheckpoint';
-import { disposeWriter } from '@/lib/transfer/writerOwnership';
+import type { PersistedResumeIdentity } from '@/lib/transfer/resumeCheckpoint';
+import { disposeWriter, WriterOwnershipTransferError, type DisposableWriter } from '@/lib/transfer/writerOwnership';
 import { runWriterTransaction } from '@/lib/transfer/writerTransaction';
 import {
   sendTrackedResumeRequest as trackResumeRequestSend,
@@ -15,9 +12,15 @@ import { captureRecoveryFailureGeneration } from '@/lib/transfer/transferFailure
 import type { FileTransferRuntime } from './fileTransferRuntime';
 import { FILE_TRANSFER_CHANNEL } from './fileTransferBusinessTypes';
 
-type PendingStreamWriter = NonNullable<
-  ReturnType<FileTransferRuntime['pendingStreamWriters']['get']>
->;
+/** A writer acquired during a connection switch has no current owner. */
+export async function discardStaleWriter(runtime: FileTransferRuntime, fileId: string, writer: DisposableWriter) {
+  try {
+    await disposeWriter(writer, new Error('旧传输代次的写入器已失效'));
+  } catch (error) {
+    await runtime.orphanedWriterOwnership.replace(fileId, `orphan_${++runtime.pendingWriterSequence}`, writer);
+    throw new WriterOwnershipTransferError('旧写入器清理失败', error);
+  }
+}
 
 /** Owns pending disk writers until incoming metadata claims them. */
 export function usePendingWriterLifecycle(
@@ -30,6 +33,7 @@ export function usePendingWriterLifecycle(
     handle: FileSystemFileHandle,
     expected: PersistedResumeIdentity,
     expectedEpoch: number = connectionRef.current.transportEpoch,
+    retriesAtCheckpoint = 0,
   ): Promise<string> => {
     const lifecycle = runtime.pendingWriterOwnership.captureLifecycle();
     await runtime.pendingWriterCleanupBarrier;
@@ -37,17 +41,8 @@ export function usePendingWriterLifecycle(
       connectionRef.current.transportEpoch !== expectedEpoch
       || !runtime.pendingWriterOwnership.isLifecycleCurrent(lifecycle)
     ) {
-      try {
-        await disposeWriter(writer, new Error('注册写入器前生命周期或传输通道已切换'));
-      } catch (error) {
-        await runtime.orphanedWriterOwnership.replace(
-          fileId,
-          `orphan_${++runtime.pendingWriterSequence}`,
-          writer,
-        );
-        throw error;
-      }
-      throw new Error('注册写入器前传输通道已切换');
+      await discardStaleWriter(runtime, fileId, writer);
+      throw new WriterOwnershipTransferError('注册写入器前传输通道已切换');
     }
 
     const ownerGeneration = `pending_${++runtime.pendingWriterSequence}`;
@@ -61,9 +56,10 @@ export function usePendingWriterLifecycle(
         ownerGeneration,
         new Error('注册写入器时传输通道已切换'),
       );
-      throw new Error('注册写入器时传输通道已切换');
+      throw new WriterOwnershipTransferError('注册写入器时传输通道已切换');
     }
     runtime.pendingStreamWriters.set(fileId, {
+      retriesAtCheckpoint,
       ownerGeneration,
       lifecycle,
       handle,
@@ -106,6 +102,7 @@ export function usePendingWriterLifecycle(
     fileId: string,
     handle: FileSystemFileHandle,
     expected: PersistedResumeIdentity,
+    expectedEpoch: number,
   ): Promise<string> => {
     const result = await runWriterTransaction({
       createWriter: () => handle.createWritable({ keepExistingData: true }),
@@ -113,7 +110,7 @@ export function usePendingWriterLifecycle(
         await writer.truncate(expected.committedBytes);
         await writer.seek(expected.committedBytes);
       },
-      registerWriter: writer => registerPendingWriter(fileId, writer, handle, expected),
+      registerWriter: writer => registerPendingWriter(fileId, writer, handle, expected, expectedEpoch),
       sendRequest: () => true,
       unregisterWriter: ownerGeneration => unregisterPendingWriter(fileId, ownerGeneration),
       retainFailedWriter: writer => retainFailedPendingWriter(fileId, writer),
@@ -154,62 +151,9 @@ export function usePendingWriterLifecycle(
     return sent;
   }, [connectionRef, runtime, unregisterPendingWriter]);
 
-  const restartPendingWriterAtZero = useCallback(async (
-    fileId: string,
-    pending: PendingStreamWriter,
-    reason: string,
-  ): Promise<void> => {
-    console.warn('[断点续传] 恢复元数据不匹配，按零断点重启:', fileId, reason);
-    await unregisterPendingWriter(fileId, pending.ownerGeneration);
-    const checkpoint = createEmptyCheckpoint(
-      pending.expected.fileSize,
-      pending.expected.chunkSize,
-    );
-    const restartGeneration = `reset_${Date.now()}_${++runtime.pendingWriterSequence}`;
-    const expected: PersistedResumeIdentity = {
-      ...pending.expected,
-      ...checkpoint,
-      checkpointGeneration: restartGeneration,
-    };
-    await runWriterTransaction({
-      persist: async () => {
-        await runtime.events.progressUpdate.emitAsync(
-          fileId,
-          checkpoint,
-          true,
-          restartGeneration,
-          {
-            expectedGeneration: pending.expected.checkpointGeneration,
-            ...(pending.expected.awaitingCompletion
-              ? { resetAwaitingCompletion: true }
-              : {}),
-          },
-        );
-      },
-      createWriter: () => pending.handle.createWritable({ keepExistingData: true }),
-      prepareWriter: async writer => {
-        await writer.truncate(0);
-        await writer.seek(0);
-      },
-      registerWriter: writer => registerPendingWriter(fileId, writer, pending.handle, expected),
-      sendRequest: ownerGeneration => (
-        sendTrackedResumeRequest(expected, ownerGeneration, 'metadata-restart')
-      ),
-      unregisterWriter: ownerGeneration => unregisterPendingWriter(fileId, ownerGeneration),
-      retainFailedWriter: writer => retainFailedPendingWriter(fileId, writer),
-    });
-  }, [
-    registerPendingWriter,
-    retainFailedPendingWriter,
-    runtime,
-    sendTrackedResumeRequest,
-    unregisterPendingWriter,
-  ]);
-
   return {
     installPendingWriter,
     registerPendingWriter,
-    restartPendingWriterAtZero,
     retainFailedPendingWriter,
     sendTrackedResumeRequest,
     unregisterPendingWriter,

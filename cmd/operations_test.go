@@ -60,7 +60,7 @@ func TestDashboardPoliciesAndRoomControl(t *testing.T) {
 	}
 	for _, view := range []string{"rooms", "events"} {
 		body := string(call("GET", "/api/dashboard/audit-logs?keyword=987654&view="+view, "", true, 200))
-		if strings.Contains(body, "987654") || strings.Contains(body, "192.0.2.7") || strings.Contains(body, "folder") || !strings.Contains(body, "二月**报告.pdf") {
+		if strings.Contains(body, "987654") || strings.Contains(body, "192.0.2.7") || strings.Contains(body, "folder") || !strings.Contains(body, "二****告.pdf") {
 			t.Fatal("missing masked audit log")
 		}
 	}
@@ -79,9 +79,22 @@ func TestDashboardPoliciesAndRoomControl(t *testing.T) {
 	call("DELETE", target, "", false, 401)
 	previous := middleware.DemoModeEnabled
 	defer func() { middleware.DemoModeEnabled = previous }()
+	assertClosePermission := func(want bool) {
+		t.Helper()
+		var response struct {
+			CanClose *bool `json:"can_close"`
+			Rooms    []struct{ ID string }
+		}
+		if err := json.Unmarshal(call("GET", "/api/dashboard/rooms", "", true, 200), &response); err != nil ||
+			response.CanClose == nil || *response.CanClose != want || len(response.Rooms) != 1 || response.Rooms[0].ID != room.ID {
+			t.Fatalf("wrong close capability or demo close changed room: %v", err)
+		}
+	}
 	middleware.DemoModeEnabled = true
+	assertClosePermission(false)
 	call("DELETE", target, "", true, 403)
 	middleware.DemoModeEnabled = false
+	assertClosePermission(true)
 	call("DELETE", target, "", true, 200)
 	call("DELETE", target, "", true, 404)
 	call("PUT", "/api/dashboard/config", `{"configs":{"ip_deny":"192.0.2.0/24","audit_days":"-1"}}`, true, 400)

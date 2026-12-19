@@ -20,6 +20,8 @@ export class FileTransferProtocolError extends Error {
   }
 }
 
+export class FileIntegrityError extends FileTransferProtocolError {}
+
 export interface FileReceiveTransferState {
   readonly metadata: FileMetadataV2;
   readonly generation: string;
@@ -27,7 +29,7 @@ export interface FileReceiveTransferState {
   readonly committedChunks: number;
   readonly committedBytes: number;
   readonly integrityHash: string;
-  readonly completionAccepted: boolean;
+  readonly phase: 'receiving' | 'verified' | 'saved';
 }
 
 export interface FileSendTransferState {
@@ -41,7 +43,6 @@ export interface FileSendTransferState {
   readonly acknowledgedBytes: number;
   readonly acknowledgedIntegrityHash: string;
   readonly checkpoints: ReadonlyMap<number, { bytes: number; integrityHash: string }>;
-  readonly completionAcknowledged: boolean;
 }
 
 export interface FlowAckPayload {
@@ -59,11 +60,6 @@ export interface FileCompletePayload {
   size: number;
   totalChunks: number;
   integrityHash: string;
-}
-
-export interface FileCompleteAckPayload extends FlowAckPayload {
-  success: boolean;
-  error?: string;
 }
 
 function fail(message: string): never {
@@ -116,7 +112,7 @@ export function createReceiveTransferState(
     committedChunks: metadata.startChunk,
     committedBytes: committedBytesAt(metadata, metadata.startChunk),
     integrityHash: metadata.startIntegrityHash,
-    completionAccepted: false,
+    phase: 'receiving',
   };
 }
 
@@ -154,7 +150,7 @@ export async function commitReceivedChunk(
   frame: FileChunkFrame,
 ): Promise<FileReceiveTransferState> {
   const header = validateFileChunkHeader(frame.header, frame.payload.byteLength);
-  if (state.completionAccepted) fail('file completion was already accepted');
+  if (state.phase !== 'receiving') fail('file completion was already accepted');
   if (header.fileId !== state.metadata.id) fail('chunk file ID does not match active transfer');
   if (header.totalChunks !== state.metadata.totalChunks) fail('chunk count does not match metadata');
   if (header.chunkIndex < 0 || header.chunkIndex >= state.metadata.totalChunks) {
@@ -168,7 +164,7 @@ export async function commitReceivedChunk(
     fail(`chunk byte length must be ${expectedLength}, received ${frame.payload.byteLength}`);
   }
   const actualHash = await sha256Hex(frame.payload);
-  if (actualHash !== header.chunkHash) fail('chunk hash does not match payload');
+  if (actualHash !== header.chunkHash) throw new FileIntegrityError('chunk hash does not match payload');
 
   return {
     ...state,
@@ -201,7 +197,7 @@ export function validateReceiveCompletion(
   value: unknown,
 ): FileReceiveTransferState {
   const completion = parseCompletion(value);
-  if (state.completionAccepted) fail('file completion was already accepted');
+  if (state.phase !== 'receiving') fail('file completion was already accepted');
   if (completion.fileId !== state.metadata.id) fail('file completion file ID does not match');
   if (completion.generation !== state.generation) fail('file completion generation does not match');
   if (completion.size !== state.metadata.size) fail('file completion size does not match metadata');
@@ -209,8 +205,8 @@ export function validateReceiveCompletion(
   if (state.committedChunks !== state.metadata.totalChunks || state.committedBytes !== state.metadata.size) {
     fail(`file is incomplete: committed ${state.committedChunks}/${state.metadata.totalChunks} chunks and ${state.committedBytes}/${state.metadata.size} bytes`);
   }
-  if (completion.integrityHash !== state.integrityHash) fail('file completion integrity hash does not match');
-  return { ...state, completionAccepted: true };
+  if (completion.integrityHash !== state.integrityHash) throw new FileIntegrityError('file completion integrity hash does not match');
+  return { ...state, phase: 'verified' };
 }
 
 export function createSendTransferState(
@@ -237,7 +233,6 @@ export function createSendTransferState(
       bytes: startBytes,
       integrityHash: metadata.startIntegrityHash,
     }]]),
-    completionAcknowledged: false,
   };
 }
 
@@ -350,7 +345,6 @@ export function validateCompletionAck(
     acknowledgedChunks: ack.committedChunks,
     acknowledgedBytes: ack.committedBytes,
     acknowledgedIntegrityHash: ack.integrityHash,
-    completionAcknowledged: true,
   };
 }
 

@@ -45,6 +45,8 @@ interface WebRTCFolderReceiveProps {
   onSyncFolderAll: (path: string | null) => void;
   onDownloadSingle: (fileId: string) => void;
   fileProgress?: Map<string, FileProgress>;
+  pendingById?: ReadonlyMap<string, { progress: number }>;
+  resumingFileId?: string;
 }
 
 export function WebRTCFolderReceive({
@@ -55,6 +57,8 @@ export function WebRTCFolderReceive({
   onSyncFolderAll,
   onDownloadSingle,
   fileProgress,
+  pendingById,
+  resumingFileId,
 }: WebRTCFolderReceiveProps) {
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set(['']));
 
@@ -174,6 +178,8 @@ export function WebRTCFolderReceive({
       const prog = node.fileId ? fileProgress?.get(node.fileId) : undefined;
       const isDone = !!(prog && prog.progress >= 100);
       const isTransferring = !!(prog && prog.progress > 0 && prog.progress < 100);
+      const paused = !prog && node.fileId && pendingById?.get(node.fileId);
+      const isResuming = resumingFileId === node.fileId;
 
       return (
         <div key={node.path}>
@@ -201,10 +207,13 @@ export function WebRTCFolderReceive({
               <button
                 type="button"
                 onClick={() => onDownloadSingle(node.fileId!)}
-                className="flex-shrink-0 p-1 rounded hover:bg-blue-100 text-slate-400 hover:text-blue-600 transition-colors"
-                title="下载"
+                disabled={isResuming || isTransferring}
+                className="flex-shrink-0 p-1 rounded enabled:hover:bg-blue-100 text-slate-400 enabled:hover:text-blue-600 transition-colors"
+                title={isResuming ? '校验断点' : paused ? '继续传输' : '下载'}
               >
-                <Download className="w-3.5 h-3.5" />
+                {isResuming ? '校验断点…' : paused ? (
+                  <span className="text-xs text-blue-600">继续传输 {formatFolderProgress(paused.progress)}</span>
+                ) : <Download className="w-3.5 h-3.5" />}
               </button>
             )}
           </div>
@@ -215,7 +224,7 @@ export function WebRTCFolderReceive({
 
   return (
     <div className="space-y-4 sm:space-y-6">
-      <div className="flex items-center justify-between mb-2">
+      <div className="transfer-heading mb-2">
         <div className="flex items-center space-x-3">
           <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
             <FolderSync className="w-5 h-5 text-white" />

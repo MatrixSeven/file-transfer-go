@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -29,11 +30,11 @@ func pageUsage(db *sql.DB) (s AuditStorage, err error) {
 	return
 }
 func AuditStatus() (AuditStorage, error) {
-	s, err := pageUsage(DB)
+	s, err := pageUsage(auditReader)
 	if err != nil {
 		return s, err
 	}
-	err = DB.QueryRow(`SELECT (SELECT count(*) FROM audit_logs),
+	err = auditReader.QueryRow(`SELECT (SELECT count(*) FROM audit_logs),
  (SELECT config_value='true' FROM site_config WHERE config_key='audit_enabled'),
  (SELECT CAST(config_value AS INTEGER) FROM site_config WHERE config_key='audit_days'),
  (SELECT CAST(config_value AS INTEGER)*1048576 FROM site_config WHERE config_key='audit_max_mib')`).Scan(&s.Count, &s.Enabled, &s.Days, &s.Limit)
@@ -154,17 +155,35 @@ func (q AuditLogQuery) where() (string, []any) {
 const auditStampDay = "substr(" + auditStamp + ",1,10)"
 
 func GetAuditGroups(q AuditLogQuery) ([]AuditGroup, int, error) {
+	return GetAuditGroupsContext(context.Background(), q)
+}
+
+func GetAuditGroupsContext(ctx context.Context, q AuditLogQuery) ([]AuditGroup, int, error) {
 	where, args := q.where()
-	grouped := " FROM audit_logs" + where + " GROUP BY room_code," + auditStampDay
+	const key = auditStampDay + ",room_code"
+	const groupBy = " GROUP BY " + key
+	offset := (q.Page - 1) * q.PageSize
 	var total int
-	if err := DB.QueryRow("SELECT count(*) FROM (SELECT 1"+grouped+")", args...).Scan(&total); err != nil {
+	if err := auditReader.QueryRowContext(ctx, "SELECT count(*) FROM (SELECT 1 FROM audit_logs"+where+groupBy+")", args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := DB.Query(`SELECT max(id),room_code,`+auditStampDay+`,max(`+auditStamp+`),count(*),
+	if offset >= total {
+		return []AuditGroup{}, total, nil
+	}
+	// Find the newest room-days using only the expression index. Read file
+	// metadata and calculate summaries for the requested page only.
+	prefix, limit := "", " LIMIT ? OFFSET ?"
+	if where == "" {
+		prefix = "WITH recent(day,room) AS MATERIALIZED (SELECT " + key + " FROM audit_logs" + groupBy +
+			" ORDER BY " + auditStampDay + " DESC,max(" + auditStamp + ") DESC,max(id) DESC" + limit + ") "
+		where = " WHERE (" + key + ") IN (SELECT day,room FROM recent)"
+		limit = ""
+	}
+	rows, err := auditReader.QueryContext(ctx, prefix+`SELECT max(id),room_code,`+auditStampDay+`,max(`+auditStamp+`),count(*),
  sum(action='file_receive'),total(CASE WHEN action='file_receive' THEN file_size ELSE 0 END),
  sum(action='text_receive'),sum(action='p2p_failed'),max(feature_type='relay' OR action='ws_fallback_success'),
- max(feature_type='desktop_share'),coalesce(max(nullif(file_name,'')),'')`+grouped+
-		" ORDER BY 4 DESC,1 DESC LIMIT ? OFFSET ?", append(args, q.PageSize, (q.Page-1)*q.PageSize)...)
+ max(feature_type='desktop_share'),coalesce(max(nullif(file_name,'')),'') FROM audit_logs`+where+groupBy+
+		" ORDER BY 4 DESC,1 DESC"+limit, append(args, q.PageSize, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -125,7 +125,7 @@ export function WebRTCFileUpload({
     return (
       <div className="space-y-6">
         {/* 功能标题 */}
-        <div className="flex items-center justify-between mb-4 sm:mb-6">
+        <div className="transfer-heading mb-4 sm:mb-6">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-xl flex items-center justify-center">
               <Upload className="w-5 h-5 text-white" />
@@ -186,7 +186,7 @@ export function WebRTCFileUpload({
       {/* 文件列表 */}
       <div>
         {/* 功能标题和状态 */}
-        <div className="flex items-center justify-between mb-4 sm:mb-6">
+        <div className="transfer-heading mb-4 sm:mb-6">
           {/* 标题部分 */}
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center flex-shrink-0">
@@ -350,14 +350,15 @@ export function WebRTCFileUpload({
             </>
           )}
           
-          <Button
-            variant="outline"
-            onClick={onReset}
-            disabled={disabled}
-            className="px-6 py-3 rounded-xl border-red-300 text-red-600 hover:bg-red-50"
-          >
-            关闭房间
-          </Button>
+          {pickupCode && (
+            <Button
+              variant="outline"
+              onClick={onReset}
+              className="px-6 py-3 rounded-xl border-red-300 text-red-600 hover:bg-red-50"
+            >
+              关闭房间
+            </Button>
+          )}
         </div>
       </div>
 

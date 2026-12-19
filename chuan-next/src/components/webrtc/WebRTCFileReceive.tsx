@@ -53,6 +53,8 @@ interface WebRTCFileReceiveProps {
   isConnected: boolean;
   isConnecting: boolean;
   downloadedFiles?: Map<string, File>;
+  pendingById?: ReadonlyMap<string, { progress: number }>;
+  resumingFileId?: string;
   error?: string | null;
   pickupCode?: string;
 }
@@ -64,6 +66,8 @@ export function WebRTCFileReceive({
   isConnected,
   isConnecting,
   downloadedFiles,
+  pendingById,
+  resumingFileId,
   error = null,
   pickupCode: propPickupCode
 }: WebRTCFileReceiveProps) {
@@ -132,7 +136,7 @@ export function WebRTCFileReceive({
   // 如果已经连接但没有文件，显示等待界面
   if ((isConnected || isConnecting) && files.length === 0) {
     return (
-      <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 p-4">
+      <div className="transfer-heading rounded-xl bg-slate-50 p-4">
         <div className="min-w-0">
           <h3 className="text-base font-semibold text-slate-800">等待文件列表</h3>
           {displayPickupCode && <p className="text-sm text-slate-600">取件码 {displayPickupCode}</p>}
@@ -147,7 +151,7 @@ export function WebRTCFileReceive({
     return (
       <div className="space-y-4 sm:space-y-6">
         {/* 功能标题和状态 */}
-        <div className="flex items-center justify-between mb-4 sm:mb-6">
+        <div className="transfer-heading mb-4 sm:mb-6">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
               <Download className="w-5 h-5 text-white" />
@@ -174,7 +178,9 @@ export function WebRTCFileReceive({
               const hasDownloadedFile = downloadedFiles?.has(file.id);
               const canSaveLocally = !!hasDownloadedFile;
               const isTransferDone = isCompleted || hasDownloadedFile;
-              const currentProgress = file.progress;
+              const isResuming = resumingFileId === file.id;
+              const paused = !isTransferDone && !isDownloading && pendingById?.get(file.id);
+              const currentProgress = paused ? paused.progress : file.progress;
               const currentSpeed = file.speed;
               const currentEta = file.eta;
               
@@ -203,7 +209,7 @@ export function WebRTCFileReceive({
                     </div>
                     <Button
                       onClick={() => onDownloadFile(file.id)}
-                      disabled={isDownloading || (!canSaveLocally && (!isConnected || isCompleted))}
+                      disabled={isResuming || isDownloading || (!canSaveLocally && (!isConnected || isCompleted))}
                       className={`px-6 py-2 rounded-lg font-medium shadow-lg transition-all duration-200 hover:shadow-xl ${
                         canSaveLocally 
                           ? 'bg-gradient-to-r from-blue-500 to-indigo-500 hover:from-blue-600 hover:to-indigo-600 text-white'
@@ -215,14 +221,14 @@ export function WebRTCFileReceive({
                       }`}
                     >
                       <Download className="w-4 h-4 mr-2" />
-                      {isDownloading ? '传输中...' : canSaveLocally ? '保存文件' : isTransferDone ? '已完成' : '开始传输'}
+                      {isResuming ? '校验断点…' : isDownloading ? '传输中...' : canSaveLocally ? '保存文件' : isTransferDone ? '已完成' : paused ? '继续传输' : '开始传输'}
                     </Button>
                   </div>
                   
-                  {(isDownloading || isCompleted) && currentProgress > 0 && (
+                  {(isDownloading || isCompleted || paused) && currentProgress > 0 && (
                     <div className="mt-3 space-y-1.5">
                       <div className="flex justify-between items-center text-[11px] sm:text-xs text-slate-600">
-                        <span>{isTransferDone ? '传输完成' : '正在传输...'}</span>
+                        <span>{isTransferDone ? '传输完成' : paused ? '已暂停，进度已保存' : '正在传输...'}</span>
                         <span className="inline-flex items-center justify-center tabular-nums font-mono text-[11px] sm:text-xs font-semibold text-slate-700 bg-slate-100 rounded-md px-2 py-0.5 min-w-[56px]">
                           {currentProgress.toFixed(1)}%
                         </span>
@@ -266,7 +272,7 @@ export function WebRTCFileReceive({
   return (
     <div>
       {/* 功能标题和状态 */}
-      <div className="flex items-center justify-between mb-4 sm:mb-6">
+      <div className="transfer-heading mb-4 sm:mb-6">
         <div className="flex items-center space-x-3">
           <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
             <Download className="w-5 h-5 text-white" />
