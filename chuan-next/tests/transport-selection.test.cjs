@@ -30,13 +30,16 @@ function loader(timers, posts) {
   const context = vm.createContext({
     console: { log() {}, info() {}, warn() {}, error() {} },
     WebSocket: Socket, URLSearchParams, TextEncoder, TextDecoder, ArrayBuffer,
-    Uint8Array, Blob, DOMException, queueMicrotask,
+    Uint8Array, Blob, DOMException, AbortController, queueMicrotask,
     setTimeout(callback, delay) {
       const timer = { callback, delay };
       timers.push(timer);
       return timer;
     },
-    fetch: async (url, options) => { posts.push({ url, options }); },
+    fetch: async (url, options) => {
+      if (options?.method === 'POST') posts.push({ url, options });
+      return { ok: true, json: async () => ({ success: true, servers: [] }) };
+    },
     clearTimeout: timer => { if (timer) timer.cancelled = true; },
   });
   function load(file) {
@@ -62,6 +65,11 @@ function loader(timers, posts) {
   }
   return name => load(path.join(root, name));
 }
+
+const ready = ws => ws.onmessage({ data: JSON.stringify({
+  type: 'session-ready', origin: 'chuan-server-control-v1',
+  payload: { protocolVersion: 2, relayToken: 'fixture' },
+}) });
 
 function endpoint(role = 'sender') {
   const timers = [], posts = [];
@@ -216,6 +224,7 @@ test('actual core retry keeps the room P2P lock; only explicit disconnect resets
     const ws = core.getWebSocket();
     ws.readyState = Socket.OPEN;
     ws.onopen();
+    await ready(ws);
     await pending;
   };
   await openSignaling(core.connect('same-room', 'sender'));
@@ -270,6 +279,7 @@ test('reconnect timeout retires only the current room and cannot kill a later co
     const ws = core.getWebSocket();
     ws.readyState = Socket.OPEN;
     ws.onopen();
+    await ready(ws);
     await pending;
     return ws;
   };
@@ -303,8 +313,8 @@ async function connectedSender() {
   });
   const pending = core.connect('room', 'sender');
   const first = open();
-  await pending;
   await accept(first);
+  await pending;
   return { ...e, core, first, open, accept, message };
 }
 
@@ -351,4 +361,118 @@ test('a released room ends automatic retries', async () => {
   assert.equal(e.core.getCurrentRoom(), null);
   assert.equal(e.state.closedRoomCode, 'room');
   assert.equal(e.state.canRetry, false);
+});
+
+function receiverSession() {
+  const e = endpoint('receiver');
+  const core = e.load('hooks/connection/useWebRTCConnectionCore').useWebRTCConnectionCore(
+    e.stateManager, e.manager, { setPeerConnection() {}, setWebSocket() {} }, e.state,
+  );
+  const open = () => {
+    const pending = core.connect('room', 'receiver');
+    const ws = core.getWebSocket();
+    ws.readyState = Socket.OPEN;
+    ws.onopen();
+    return { pending, ws };
+  };
+  return { ...e, core, open };
+}
+
+test('only session-ready admits a receiver, server rejection survives socket close', async () => {
+  const e = receiverSession();
+  const { pending, ws } = e.open();
+  assert.equal(e.state.isConnecting, true);
+  assert.equal(e.state.isConnected, false);
+  const rejected = assert.rejects(pending, /房间已过期/);
+  const close = ws.onclose;
+  await ws.onmessage({ data: JSON.stringify({ type:'error', origin:'chuan-server-control-v1',
+    code:'room-expired', error:'房间已过期' }) });
+  close({ code:1006 });
+  await rejected;
+  assert.equal(e.state.error, '房间已过期');
+  assert.equal(e.state.isConnected, false);
+  assert.equal(e.state.isConnecting, false);
+  assert.equal(e.state.isWebSocketConnected, false);
+});
+
+test('loss before catalog delivery clears all flags and permits rejoining', async () => {
+  for (const code of [1000, 1006]) {
+    const e = receiverSession();
+    const { pending, ws } = e.open();
+    await ready(ws);
+    await pending;
+    const close = ws.onclose;
+    close({ code });
+    for (const key of ['isConnected','isWebSocketConnected','isPeerConnected','isConnecting']) {
+      assert.equal(e.state[key], false, key);
+    }
+    assert.equal(e.state.canRetry, true);
+    const next = e.open();
+    await ready(next.ws);
+    await next.pending;
+    close({code:1006});
+    assert.equal(e.state.isConnected, true);
+    assert.equal(e.state.error, null);
+  }
+});
+
+test('a usable receiver data channel survives signaling loss without changing its epoch', async () => {
+  const e = receiverSession();
+  const { pending, ws } = e.open();
+  await ready(ws);
+  await pending;
+  const channel = new Channel();
+  const pc = { connectionState: 'connected' };
+  e.manager.createDataChannel(pc, 'receiver');
+  pc.ondatachannel({channel});
+  channel.open();
+  e.state.transferActive = true;
+  const epoch = e.manager.transportEpoch;
+  ws.onclose({code:1006});
+  assert.equal(e.state.isWebSocketConnected,false);
+  assert.equal(e.state.isConnected,true);
+  assert.equal(e.state.isPeerConnected,true);
+  assert.equal(e.state.error,null);
+  assert.equal(e.state.transferActive,true);
+  assert.equal(e.manager.transportEpoch,epoch);
+  assert.equal(e.manager.sendData(new ArrayBuffer(8),epoch),true);
+  channel.close();
+  assert.equal(e.state.isConnected,false);
+  assert.equal(e.state.isPeerConnected,false);
+  assert.equal(e.state.canRetry,true);
+});
+
+test('admission timeout invalidates late session-ready and leaves the next attempt usable', async () => {
+  const e = receiverSession();
+  const { ws, pending } = e.open();
+  const late = ws.onmessage;
+  const rejected = assert.rejects(pending, /超时/);
+  e.timers.at(-1).callback();
+  await rejected;
+  assert.equal(e.state.isConnected, false);
+  assert.equal(e.state.isConnecting, false);
+  assert.equal(e.state.canRetry, true);
+  const retry = e.open();
+  await ready({ onmessage: late });
+  assert.equal(e.state.isConnected, false);
+  await ready(retry.ws);
+  await retry.pending;
+  assert.equal(e.state.isConnected, true);
+  assert.equal(e.state.canRetry, false);
+});
+
+test('protocol mismatch and invalid session-ready reject registration without reporting online', async () => {
+  for (const [message, expected] of [
+    [{ type: 'error', code: 'protocol-version-mismatch' }, /协议版本不一致/],
+    [{ type: 'session-ready', payload: { protocolVersion: 2 } }, /凭据无效/],
+  ]) {
+    const e = receiverSession();
+    const { ws, pending } = e.open();
+    const rejected = assert.rejects(pending, expected);
+    await ws.onmessage({ data: JSON.stringify({ ...message, origin: 'chuan-server-control-v1' }) });
+    await rejected;
+    assert.equal(e.state.isConnected, false);
+    assert.equal(e.state.isWebSocketConnected, false);
+    assert.match(e.state.error, expected);
+  }
 });

@@ -47,3 +47,18 @@ export function transitionSignalingLifecycle(
       };
   }
 }
+
+// Signaling and data can disappear independently. Publish a complete set of
+// flags in one update, so consumers never see a stale flag from a prior phase.
+export type RoomPhase = 'joining' | 'registered' | 'recovering' | 'offline' | 'data-only';
+
+export function roomConnectionState(phase: RoomPhase, error: string | null = null) {
+  return {
+    isConnecting: phase === 'joining',
+    isConnected: phase === 'registered' || phase === 'data-only',
+    isWebSocketConnected: phase === 'registered',
+    isPeerConnected: phase === 'data-only',
+    canRetry: phase === 'offline',
+    error,
+  };
+}

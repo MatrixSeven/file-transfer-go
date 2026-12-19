@@ -206,12 +206,18 @@ func firstForwardedAddress(r *http.Request) netip.Addr {
 }
 
 func observationsSharePublicEgress(left, right networkObservation) bool {
-	if (left.forwarded && !left.forwardedTrusted) || (right.forwarded && !right.forwardedTrusted) {
-		return false
+	return publicEgressRelation(left, right) == "same"
+}
+
+func publicEgressRelation(left, right networkObservation) string {
+	if (left.forwarded && !left.forwardedTrusted) || (right.forwarded && !right.forwardedTrusted) ||
+		!isPublicEgressAddress(left.observedClient) || !isPublicEgressAddress(right.observedClient) {
+		return "unknown"
 	}
-	return isPublicEgressAddress(left.observedClient) &&
-		isPublicEgressAddress(right.observedClient) &&
-		left.observedClient.Unmap() == right.observedClient.Unmap()
+	if left.observedClient.Unmap() == right.observedClient.Unmap() {
+		return "same"
+	}
+	return "different"
 }
 
 func isDirectLocalObservation(observation networkObservation) bool {

@@ -245,7 +245,10 @@ func TestConnectedRoomProtectsLargeTransferAndResume(t *testing.T) {
 		v.Bytes += 1 << 30
 		at := now.Add(-time.Duration(i) * 20 * time.Minute)
 		r.recordProgress(v, at)
-		ws.cleanupRooms(at.Add(19 * time.Minute))
+		if i > 0 {
+			// Advance through the gap before the next report, never past the last one.
+			ws.cleanupRooms(at.Add(19 * time.Minute))
+		}
 		if ws.rooms[code] != r {
 			t.Fatal("long transfer was expired")
 		}
@@ -309,7 +312,8 @@ func TestStalledProgressDoesNotExpireLiveRoom(t *testing.T) {
 	}
 	ws.monitor(r.Sender, monitorReport{Route: "webrtc", Active: true})
 	ws.cleanupRooms(time.Now())
-	if ws.rooms[code] == nil || r.progress["file"].Updated != old {
+	checkpoint, ok := r.pausedFiles.get("file")
+	if ws.rooms[code] == nil || !ok || checkpoint.Updated != old || checkpoint.Bytes != 98 {
 		t.Fatal("data must renew room without updating progress")
 	}
 	ws.cleanupRooms(time.Now().Add(time.Hour))

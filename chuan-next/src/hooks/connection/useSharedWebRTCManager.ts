@@ -36,6 +36,7 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
     getState: () => {
       const state = useWebRTCStore.getState();
       return {
+        connectionPhase: state.connectionPhase,
         isConnected: state.isConnected,
         isConnecting: state.isConnecting,
         isWebSocketConnected: state.isWebSocketConnected,
@@ -80,12 +81,17 @@ export function useCreateWebRTCConnection(): OwnedWebRTCConnection {
     const active = !progress && (dataChannelManager.takeRoomActivity() ||
       connectionCore.getPeerConnection()?.getSenders().some(({ track }) => track?.readyState === 'live'));
     if (role === 'sender' && !active) return;
-    const kind = state.routeSnapshot.kind;
+    const { kind, localCandidateType, remoteCandidateType, candidateProtocol, currentRttMs, privatePair, transportEpoch } = state.routeSnapshot;
+    const ice = state.transportMode === 'p2p' && transportEpoch === dataChannelManager.transportEpoch
+      && localCandidateType && remoteCandidateType ? {
+        local: localCandidateType, remote: remoteCandidateType, protocol: candidateProtocol, privatePair,
+        rttMs: currentRttMs === undefined ? undefined : Math.round(currentRttMs * 10) / 10,
+      } : undefined;
     const route = state.transportMode === 'relay'
       ? (kind.startsWith('relay-') ? kind : 'relay')
       : (kind.startsWith('p2p-') ? kind : 'webrtc');
     try {
-      socket.send(JSON.stringify({ type: 'transfer-monitor', payload: { route, active, ...progress } }));
+      socket.send(JSON.stringify({ type: 'transfer-monitor', payload: { route, active, ...progress, ice } }));
     } catch { /* Monitoring must never interrupt delivery. */ }
   }, [connectionCore, dataChannelManager, stateManager]);
 

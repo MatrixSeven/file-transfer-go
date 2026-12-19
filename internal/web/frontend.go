@@ -253,10 +253,10 @@ type spaHandler struct {
 }
 
 func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// 清理路径
+	// embed.FS 不接受以斜杠结尾的路径，静态导出的页面使用目录索引。
 	upath := strings.TrimPrefix(r.URL.Path, "/")
-	if upath == "" {
-		upath = "index.html"
+	if upath == "" || strings.HasSuffix(upath, "/") {
+		upath += "index.html"
 	}
 
 	// 尝试打开请求的文件

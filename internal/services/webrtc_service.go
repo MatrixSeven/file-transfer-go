@@ -28,10 +28,15 @@ type WebRTCService struct {
 type WebRTCRoom struct {
 	monitorID, kind, route string
 	progress               map[string]Progress
-	retiredAttempts        map[string]struct{}
+	finishedFiles          monitorCache[completionMarker]
+	pausedFiles            monitorCache[Progress]
+	retiredAttempts        monitorCache[struct{}]
+	nextProgressSweep      time.Time
 	completedFiles         int
 	lastActivity, lastData time.Time
 	receiverLeft           bool
+	pairedOnce             bool // guarded by signalingMux; never delay candidates on a rejoin
+	ice                    *MonitorICE
 	senderToken            string
 	lastRelay              atomic.Int64
 	relayInFlight          atomic.Int32
@@ -287,6 +292,7 @@ func (ws *WebRTCService) removeClientFromRoom(code string, clientID string) {
 		delete(ws.rooms, code)
 	} else {
 		room.lastActivity, room.lastData, room.route = now, time.Time{}, ""
+		room.ice = nil
 		for id, v := range room.progress {
 			if v.Status == "transferring" && now.Sub(v.Updated) <= monitorIdle {
 				v.Status, v.Speed, v.Updated = "reconnecting", 0, now
@@ -453,20 +459,22 @@ func (ws *WebRTCService) GetRoomStatus(code string) map[string]interface{} {
 
 // RoomInfo 房间信息（用于 Dashboard 展示）
 type RoomInfo struct {
-	ID           string     `json:"id"`
-	Kind         string     `json:"kind"`
-	Route        string     `json:"route"`
-	SenderIP     string     `json:"sender_ip"`
-	ReceiverIP   string     `json:"receiver_ip"`
-	Transfers    []Progress `json:"transfers"`
-	Completed    int        `json:"completed"`
-	Code         string     `json:"code"`
-	HasSender    bool       `json:"has_sender"`
-	HasReceiver  bool       `json:"has_receiver"`
-	CreatedAt    time.Time  `json:"created_at"`
-	Status       string     `json:"status"`
-	LastActivity time.Time  `json:"last_activity"`
-	ExpiresAt    *time.Time `json:"expires_at"`
+	Egress       string      `json:"egress,omitempty"`
+	ICE          *MonitorICE `json:"ice,omitempty"`
+	ID           string      `json:"id"`
+	Kind         string      `json:"kind"`
+	Route        string      `json:"route"`
+	SenderIP     string      `json:"sender_ip"`
+	ReceiverIP   string      `json:"receiver_ip"`
+	Transfers    []Progress  `json:"transfers"`
+	Completed    int         `json:"completed"`
+	Code         string      `json:"code"`
+	HasSender    bool        `json:"has_sender"`
+	HasReceiver  bool        `json:"has_receiver"`
+	CreatedAt    time.Time   `json:"created_at"`
+	Status       string      `json:"status"`
+	LastActivity time.Time   `json:"last_activity"`
+	ExpiresAt    *time.Time  `json:"expires_at"`
 }
 
 func maskRoomCode(code string) string {

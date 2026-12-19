@@ -554,6 +554,9 @@ export const WebRTCFileTransfer: React.FC = () => {
     sendMode={sendMode}
     receiveType={receiveType}
     onTabChange={handleTabChange}
+    onRejoin={pickupCode && connection.canRetry && !isConnected && !isConnecting && !isWebSocketConnected
+      ? () => void originalJoinRoom(pickupCode)
+      : undefined}
     fileUpload={{
       selectedFiles,
       fileList,

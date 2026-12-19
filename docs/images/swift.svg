@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title">
+  <title id="title">File Transfer Go</title>
+  <defs>
+    <linearGradient id="wing" x1="7" y1="18" x2="83" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#14d6f6"/>
+      <stop offset="1" stop-color="#078afa"/>
+    </linearGradient>
+    <linearGradient id="body" x1="117" y1="37" x2="53" y2="87" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1262fa"/>
+      <stop offset="1" stop-color="#3130df"/>
+    </linearGradient>
+    <linearGradient id="tail" x1="67" y1="65" x2="21" y2="110" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5142ff"/>
+      <stop offset="1" stop-color="#9550ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#tail)" d="M69 63 52 90 18 112 46 83 14 92Z"/>
+  <path fill="#4828dc" d="M46 83q5-1 11 1l-5 6-34 22Z"/>
+  <path fill="url(#body)" d="m52 90 15-23-2-2 39-26q1.5-1 3.5-.7L121 40l-12 6-15 21q-1.4 2-4 3.3Z"/>
+  <path fill="url(#wing)" d="m6 18 68 12q3.5.6 6 3.6L94 51 67 67C61 54 36 35 6 18Z"/>
+</svg>

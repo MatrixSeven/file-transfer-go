@@ -739,11 +739,14 @@ function IceServersPanel({
       {/* 说明 */}
       <div className="rounded-lg bg-gray-50 p-4">
         <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
-          说明
+          连接协商顺序
         </h4>
-        <ul className="text-sm text-gray-600 space-y-1 list-disc list-inside">
-          <li>STUN 服务器用于 NAT 穿透发现公网地址，通常免费</li>
-          <li>TURN 服务器用于 P2P 直连失败时的数据中继，需要自行部署</li>
+        <ol className="text-sm text-gray-700 space-y-2 list-decimal list-inside">
+          <li>文件房间首次配对时，检测到同一公网出口或双方直接访问内网服务，会先尝试本地直连。</li>
+          <li>浏览器通过 ICE 检查可用路径。STUN 用于发现映射地址，TURN 可提供 WebRTC 中继。</li>
+          <li>文件和文本首次 WebRTC 建连失败时，按「中继设置」决定是否使用 WS。已建立的传输不会自动切换到 WS。</li>
+        </ol>
+        <ul className="mt-3 text-xs text-gray-600">
           <li>此配置为全局默认，用户可在本地额外添加自定义服务器</li>
         </ul>
       </div>
