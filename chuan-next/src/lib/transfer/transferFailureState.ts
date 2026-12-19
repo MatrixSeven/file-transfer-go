@@ -1,8 +1,6 @@
 export type TransferFailureKind =
   | 'recovery'
-  | 'completion-ack'
-  | 'completion-delete'
-  | 'completion-final-ack';
+  | 'completion-delete';
 
 export interface ScopedTransferFailure {
   fileId: string;
@@ -48,16 +46,6 @@ export function reduceTransferFailures(
         current?.generation === action.failure.generation
         && current.kind === action.failure.kind
         && current.reason === action.failure.reason
-      ) return state;
-      const priority: Record<TransferFailureKind, number> = {
-        'completion-ack': 1,
-        'completion-final-ack': 2,
-        'completion-delete': 3,
-        recovery: 4,
-      };
-      if (
-        current?.generation === action.failure.generation
-        && priority[current.kind] > priority[action.failure.kind]
       ) return state;
       return {
         ...state,

@@ -2,11 +2,10 @@ package handlers
 
 import (
 	"net/netip"
-	"path"
-	"regexp"
 	"strings"
 
 	"chuan/internal/database"
+	"chuan/internal/services"
 )
 
 func maskMiddle(text string) string {
@@ -19,19 +18,6 @@ func maskMiddle(text string) string {
 	return string(r[:keep]) + strings.Repeat("*", min(n-2*keep, 4)) + string(r[n-keep:])
 }
 
-var extension = regexp.MustCompile(`^\.[a-zA-Z0-9]{1,8}$`)
-
-func maskName(name string) string {
-	if name == "" {
-		return ""
-	}
-	base := path.Base(strings.ReplaceAll(name, "\\", "/"))
-	ext := path.Ext(base)
-	if !extension.MatchString(ext) || base == ext {
-		ext = ""
-	}
-	return maskMiddle(strings.TrimSuffix(base, ext)) + ext
-}
 func maskIP(ip string) string {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
@@ -49,7 +35,7 @@ func maskIP(ip string) string {
 func maskEvent(l *database.AuditLog) {
 	l.RoomCode = maskMiddle(l.RoomCode)
 	l.ClientIP = maskIP(l.ClientIP)
-	l.FileName = maskName(l.FileName)
+	l.FileName = services.MaskFileName(l.FileName)
 	// Arbitrary user-supplied MIME strings can also contain filenames.
 	l.FileType = ""
 	switch l.FeatureType {

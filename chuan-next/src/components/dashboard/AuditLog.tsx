@@ -1,4 +1,5 @@
 "use client";
+import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
 import { useCallback, useState, useEffect } from "react";
 import {
   ChevronLeft,
@@ -126,15 +127,16 @@ function EventRow({
 function Timeline({ id }: { id: number }) {
   const [page, go] = useState(1);
   const load = useCallback(
-    () => dashboardApi.getAuditLogs(page, pageSize, { group_id: String(id) }),
+    (signal: AbortSignal) => dashboardApi.getAuditLogs(page, pageSize, { group_id: String(id) }, signal),
     [id, page],
   );
   const { data, error } = useLive(load, 15000);
+  if (!data && !error) return <DashboardSkeleton layout="timeline" />;
   return (
     <div className="bg-slate-50/80 border-t border-slate-100 px-4 py-3 rounded-xl">
       <div className="text-xs font-semibold text-slate-500 mb-1">
         {error ||
-          (data ? "当日完整时间线 · " + data.total + " 条事件" : "读取中…")}
+          (data && "当日完整时间线 · " + data.total + " 条事件")}
       </div>
       {data?.logs?.map((e) => (
         <EventRow event={e} key={e.id} detail />
@@ -208,7 +210,7 @@ export default function AuditLog() {
   const [clearing, busy] = useState(false);
   const [message, notify] = useState("");
   const load = useCallback(
-    () => dashboardApi.getAuditLogs(page, pageSize, { ...filters, view }),
+    (signal: AbortSignal) => dashboardApi.getAuditLogs(page, pageSize, { ...filters, view }, signal),
     [page, filters, view],
   );
   const live = useLive(load, 15000);
@@ -254,6 +256,7 @@ export default function AuditLog() {
       busy(false);
     }
   }
+  if (!d && !live.error) return <DashboardSkeleton />;
   return (
     <div className="ops-stack">
       <div className="ops-heading">

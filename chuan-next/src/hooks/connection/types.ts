@@ -1,3 +1,4 @@
+import type { IdleDrainOptions } from '@/lib/transfer/transportEpoch';
 import type { MonitorReport } from '@/lib/transfer/monitorProgress';
 import type { TransportMode } from '../ui/webRTCStore';
 import type { RouteSnapshot, ServerNetworkHint } from './networkRoute';
@@ -85,7 +86,9 @@ export interface WebRTCConnection {
   /** 当前双方/中继协商出的单条二进制消息上限；Infinity 表示 SCTP 不限。 */
   getMaxMessageSize(): number | null;
   getBufferedAmount(): number;
-  waitForBufferDrain(threshold?: number, expectedEpoch?: number): Promise<void>;
+  /** 读取截至当前入队位置的剩余字节，通道失效时返回 0。仅用于观测进度。 */
+  captureBufferedSend(): () => number;
+  waitForBufferDrain(threshold?: number, expectedEpoch?: number, idle?: IdleDrainOptions): Promise<void>;
 
   // ── 媒体轨道（支持多监听器） ──
   addTrack(track: MediaStreamTrack, stream: MediaStream): RTCRtpSender | null;

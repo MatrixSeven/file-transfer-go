@@ -280,7 +280,7 @@ export function WebRTCFolderSend({
     <div className="space-y-4 sm:space-y-6">
       {payload.files.length === 0 && !pickupCode ? (
         <>
-          <div className="flex items-center justify-between mb-4 sm:mb-6">
+          <div className="transfer-heading mb-4 sm:mb-6">
             <div className="flex items-center space-x-3">
               <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
                 <FolderSync className="w-5 h-5 text-white" />
@@ -328,7 +328,7 @@ export function WebRTCFolderSend({
         </>
       ) : (
         <>
-          <div className="flex items-center justify-between mb-4 sm:mb-6">
+          <div className="transfer-heading mb-4 sm:mb-6">
             <div className="flex items-center space-x-3">
               <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
                 <FolderSync className="w-5 h-5 text-white" />

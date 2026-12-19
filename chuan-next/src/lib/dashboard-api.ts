@@ -71,6 +71,7 @@ export interface RoomTransfer {
   name?: string;
   status: "transferring" | "paused" | "reconnecting" | "failed" | "completed";
   resumes: number;
+  lastIssue?: string;
   bytes: number;
   total: number;
   speed: number;
@@ -154,6 +155,7 @@ export interface StatsResponse extends ApiResponse {
 }
 
 interface RoomsResponse extends ApiResponse {
+  can_close: boolean;
   rooms: RoomInfo[];
 }
 
@@ -255,13 +257,13 @@ export const dashboardApi = {
       body: JSON.stringify({ configs }),
     }),
 
-  getStats: (days = 7) => apiRequest<StatsResponse>(`/api/dashboard/stats?days=${days}`),
+  getStats: (days = 7, signal?: AbortSignal) => apiRequest<StatsResponse>(`/api/dashboard/stats?days=${days}`, { signal }),
 
   closeRoom: (id: string) => apiRequest<ApiResponse>(`/api/dashboard/rooms/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  getActiveRooms: () => apiRequest<RoomsResponse>('/api/dashboard/rooms'),
+  getActiveRooms: (signal?: AbortSignal) => apiRequest<RoomsResponse>('/api/dashboard/rooms', { signal }),
 
-  getAuditLogs: (page = 1, pageSize = 20, query: AuditLogsQuery = {}) => {
+  getAuditLogs: (page = 1, pageSize = 20, query: AuditLogsQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams({
       page: String(page),
       page_size: String(pageSize),
@@ -271,7 +273,7 @@ export const dashboardApi = {
         params.set(key, String(value).trim());
       }
     });
-    return apiRequest<AuditLogsResponse>(`/api/dashboard/audit-logs?${params.toString()}`);
+    return apiRequest<AuditLogsResponse>(`/api/dashboard/audit-logs?${params.toString()}`, { signal });
   },
 
   clearAuditLogs: () =>

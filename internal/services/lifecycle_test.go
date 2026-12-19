@@ -388,3 +388,25 @@ func TestReceiverSignalingLossFreesOldRelaySlot(t *testing.T) {
 		t.Fatal("replacement receiver could not receive", err)
 	}
 }
+
+func TestAdminClosesBothSignalingSockets(t *testing.T) {
+	prepareWebSocketTestDatabase(t)
+	ws, url := startWebSocketTestServer(t, "ABC123")
+	ws.rooms["ABC123"].monitorID = newMonitorID()
+	sender := dialWebSocketTestClient(t, url, "ABC123", "sender", "2")
+	readSignalingTestMessage(t, sender)
+	receiver := dialWebSocketTestClient(t, url, "ABC123", "receiver", "2")
+	readSignalingTestMessage(t, receiver)
+	readSignalingTestMessage(t, sender) // peer-joined
+	readSignalingTestMessage(t, sender) // network-hint
+	readSignalingTestMessage(t, receiver)
+	if !ws.CloseRoom(ws.GetActiveRoomList()[0].ID) || ws.roomByCode("ABC123") != nil {
+		t.Fatal("room still active after admin close")
+	}
+	for _, client := range []*websocket.Conn{sender, receiver} {
+		_, _, err := client.ReadMessage()
+		if !websocket.IsCloseError(err, 4003) {
+			t.Fatalf("missing terminal admin close: %v", err)
+		}
+	}
+}

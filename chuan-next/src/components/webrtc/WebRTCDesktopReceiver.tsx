@@ -197,7 +197,7 @@ export default function WebRTCDesktopReceiver({ className, initialCode, onConnec
           {!desktopShare.isViewing ? (
             // 输入房间代码界面 - 与文本消息风格一致
             <div>
-              <div className="flex items-center justify-between mb-6 sm:mb-8">
+              <div className="transfer-heading mb-6 sm:mb-8">
                 <div className="flex items-center space-x-3">
                   <div className="w-10 h-10 bg-gradient-to-br from-purple-500 to-indigo-500 rounded-xl flex items-center justify-center">
                     <Monitor className="w-5 h-5 text-white" />
@@ -259,7 +259,7 @@ export default function WebRTCDesktopReceiver({ className, initialCode, onConnec
           ) : (
             // 已连接，显示桌面观看界面
             <div className="space-y-6">
-              <div className="flex items-center justify-between mb-6">
+              <div className="transfer-heading mb-6">
                 <div className="flex items-center space-x-3">
                   <div className="w-10 h-10 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-xl flex items-center justify-center">
                     <Monitor className="w-5 h-5 text-white" />

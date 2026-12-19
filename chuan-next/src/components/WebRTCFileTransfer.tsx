@@ -14,7 +14,6 @@ import {
   useDirectoryAccessSupport,
   useFileTransferEventBindings,
   useFolderDownloadQueue,
-  useResumeRetry,
   useTransferRoomCreation,
   useTransferDownloads,
 } from '@/hooks/file-transfer';
@@ -46,12 +45,7 @@ export const WebRTCFileTransfer: React.FC = () => {
   const [sendMode, setSendMode] = useState<'file' | 'folder'>('file');
   const [receiveType, setReceiveType] = useState<'unknown' | 'file' | 'folder'>('unknown');
   const [pickupCode, setPickupCode] = useState('');
-  const [currentTransferFile, setCurrentTransferFile] = useState<{
-    fileId: string;
-    fileName: string;
-    progress: number;
-  } | null>(null);
-  
+
   // 文件大小超限弹窗状态
   const [fileSizeDialog, setFileSizeDialog] = useState<{
     open: boolean;
@@ -178,7 +172,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     enabled: mode === 'receive',
     roomCode: pickupCode,
     isConnected,
-    isDataChannelReady: getChannelState() === 'open',
+    isDataChannelReady: isPeerConnected && getChannelState() === 'open',
     transportEpoch,
     noteResumeProgress: connection.noteResumeProgress,
     onSendResumeRequest: requestResume,
@@ -190,7 +184,6 @@ export const WebRTCFileTransfer: React.FC = () => {
     pendingTransfers,
     showResumeDialog,
     resumingTransfer,
-    checkPendingTransfers,
     initTransfer,
     discardTransfer,
     resumeTransfer,
@@ -199,27 +192,11 @@ export const WebRTCFileTransfer: React.FC = () => {
     closeResumeDialog,
   } = resume;
 
-  const { clearResumeRetry, scheduleResumeRetry } = useResumeRetry({
-    mode,
-    isConnected,
-    getChannelState,
-    checkPendingTransfers,
-    resumeTransfer,
-    updateFileStatus,
-    showToast,
-  });
-
   const { joinRoom: originalJoinRoom } = useRoomConnection({
     connect,
     isConnecting,
     isConnected
   });
-
-  useEffect(() => {
-    if (mode !== 'receive' || !pickupCode) return;
-    if (!isConnected || !isPeerConnected) return;
-    void checkPendingTransfers();
-  }, [mode, pickupCode, isConnected, isPeerConnected, transportMode, checkPendingTransfers]);
 
   // 包装joinRoom函数以便设置pickupCode
   const joinRoom = useCallback(async (code: string) => {
@@ -290,7 +267,6 @@ export const WebRTCFileTransfer: React.FC = () => {
     console.log('=== 开始请求文件 ===');
     console.log('文件信息:', { name: fileInfo.name, id: fileId, size: fileInfo.size });
     console.log('当前文件状态:', fileInfo.status);
-    console.log('WebRTC连接状态:', { isConnected, isTransferring: !!currentTransferFile });
 
     setFileList(prev => {
       if (!prev.some(item => item.id === fileId)) {
@@ -320,7 +296,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       ));
       return false;
     }
-  }, [mode, isConnected, connectionError, fileList, receivedFolderPayload.files, transportMode, currentTransferFile, requestFileFromHook, showToast, setFileList]);
+  }, [mode, isConnected, connectionError, fileList, receivedFolderPayload.files, transportMode, requestFileFromHook, showToast, setFileList]);
 
   const {
     enqueue: enqueueFolderDownloads,
@@ -339,6 +315,16 @@ export const WebRTCFileTransfer: React.FC = () => {
     showToast,
   });
 
+  const handleResumeTransfer = useCallback(async (info: PendingTransferInfo) => {
+    const ok = await resumeTransfer(info);
+    if (ok) {
+      updateFileStatus(info.fileId, 'downloading', Math.min(99.9, info.progress));
+    } else {
+      showToast(`恢复请求失败: ${info.fileName}`, 'error');
+    }
+    return ok;
+  }, [resumeTransfer, updateFileStatus, showToast]);
+
   const { handleDownloadRequest, handleSyncFolderAll } = useTransferDownloads({
     receiveType,
     supportsDirectoryAccessApi,
@@ -350,6 +336,7 @@ export const WebRTCFileTransfer: React.FC = () => {
     receivedFolderPayload,
     business: fileTransferBusiness,
     resume,
+    onResume: handleResumeTransfer,
     requestFile,
     enqueueFolderDownloads,
     showToast,
@@ -358,7 +345,6 @@ export const WebRTCFileTransfer: React.FC = () => {
   // 重置连接状态 (用于连接失败后重新输入)
   const clearTransferState = useCallback(() => {
     setPickupCode('');
-    setCurrentTransferFile(null);
     setSelectedFiles([]);
     setFileList([]);
     setDownloadedFiles(new Map());
@@ -404,12 +390,9 @@ export const WebRTCFileTransfer: React.FC = () => {
     setReceivedFolderPayload,
     setSelectedFolderPath,
     setStreamedFiles,
-    setCurrentTransferFile,
     setFolderFileProgress,
     setFileSizeDialog,
     getRelayMaxFileSize,
-    clearResumeRetry,
-    scheduleResumeRetry,
     completeFolderDownload,
     failFolderDownload,
     supportsDirectoryAccessApi,
@@ -453,11 +436,14 @@ export const WebRTCFileTransfer: React.FC = () => {
       isConnected,
       connectionError,
     });
-    if (isDisconnected && (fileList.length > 0 || currentTransferFile)) {
+    if (isDisconnected && (fileList.length > 0 || receivedFolderPayload.files.length > 0)) {
       if (!connectionError && !isWebSocketConnected) {
         showToast('与服务器的连接已断开，请重新连接', "error");
       }
-      setCurrentTransferFile(null);
+      setFolderFileProgress(prev => {
+        if (![...prev.values()].some(entry => entry.progress < 100)) return prev;
+        return new Map([...prev].filter(([, entry]) => entry.progress >= 100));
+      });
       clearFolderDownloads();
       setFileList(prev => {
         const hasDownloading = prev.some(item => item.status === 'downloading');
@@ -466,7 +452,7 @@ export const WebRTCFileTransfer: React.FC = () => {
           : prev;
       });
     }
-  }, [clearFolderDownloads, connectionError, error, isConnected, isConnecting, isWebSocketConnected, pickupCode, showToast, currentTransferFile, fileList.length, setFileList]);
+  }, [clearFolderDownloads, connectionError, error, isConnected, isConnecting, isWebSocketConnected, pickupCode, showToast, receivedFolderPayload.files.length, fileList.length, setFileList]);
 
   // 复制取件码
   const copyCode = () => {
@@ -483,7 +469,7 @@ export const WebRTCFileTransfer: React.FC = () => {
 
   // 重置状态
   const resetRoom = () => {
-    console.log('=== 重置房间 ===');
+    if (pickupCode && !window.confirm('关闭房间后，正在进行的传输将中断，原取件码将失效。确认关闭？')) return;
     leaveCurrentRoom();
   };
 
@@ -537,18 +523,6 @@ export const WebRTCFileTransfer: React.FC = () => {
 
   const pickupLink = pickupCode ? generateShortUrl(typeof window !== 'undefined' ? window.location.origin : '', { type: 'webrtc', mode: 'receive', code: pickupCode }) : '';
 
-  const handleResumeFromDialog = useCallback(async (info: PendingTransferInfo) => {
-    clearResumeRetry(info.fileId);
-    const ok = await resumeTransfer(info);
-    if (ok) {
-      updateFileStatus(info.fileId, 'downloading', info.progress);
-      showToast(`已请求恢复 ${info.fileName}，等待发送方确认`, 'success');
-    } else {
-      showToast(`恢复请求失败: ${info.fileName}`, 'error');
-    }
-    return ok;
-  }, [resumeTransfer, updateFileStatus, showToast, clearResumeRetry]);
-
   return <WebRTCFileTransferView
     mode={mode}
     sendMode={sendMode}
@@ -570,7 +544,7 @@ export const WebRTCFileTransfer: React.FC = () => {
       onRemoveFile: setSelectedFiles,
       onClearFiles: clearFiles,
       onReset: resetRoom,
-      disabled: Boolean(currentTransferFile),
+      disabled: isConnected && fileTransferBusiness.isTransferring,
     }}
     folderSend={{
       pickupCode,
@@ -590,12 +564,16 @@ export const WebRTCFileTransfer: React.FC = () => {
       onSelectFolderPath: setSelectedFolderPath,
       onSyncFolderAll: handleSyncFolderAll,
       onDownloadSingle: handleDownloadRequest,
+      pendingById: resume.pendingById,
+      resumingFileId: resumingTransfer?.fileId,
       fileProgress: folderFileProgress,
     }}
     fileReceive={{
       onJoinRoom: joinRoom,
       files: fileList,
       onDownloadFile: handleDownloadRequest,
+      pendingById: resume.pendingById,
+      resumingFileId: resumingTransfer?.fileId,
       isConnected,
       isConnecting,
       downloadedFiles,
@@ -621,7 +599,7 @@ export const WebRTCFileTransfer: React.FC = () => {
         pendingTransfers,
         current: resumingTransfer,
       },
-      onResume: handleResumeFromDialog,
+      onResume: handleResumeTransfer,
       onResumeSkip: skipResume,
       onResumeSkipAll: skipAllResume,
       onResumeClose: closeResumeDialog,

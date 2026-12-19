@@ -135,12 +135,19 @@ const systemClock: BufferDrainClock = {
   clearInterval: (timer) => clearInterval(timer),
 };
 
+/** Opt in only for the final file queue, where a slow drain may take minutes. */
+export interface IdleDrainOptions {
+  readonly idleTimeoutMs: number;
+  readonly signal: AbortSignal;
+}
+
 export interface WaitForTransportBufferDrainOptions {
   readonly epochs: TransportEpochController;
   readonly target: BufferDrainTarget;
   readonly expectedEpoch?: number;
   readonly threshold?: number;
   readonly timeoutMs?: number;
+  readonly idle?: IdleDrainOptions;
   readonly pollIntervalMs?: number;
   readonly clock?: BufferDrainClock;
 }
@@ -274,7 +281,8 @@ export function waitForTransportBufferDrain({
   target,
   expectedEpoch,
   threshold = 1024 * 1024,
-  timeoutMs = 5000,
+  idle,
+  timeoutMs = idle?.idleTimeoutMs ?? 5000,
   pollIntervalMs = 50,
   clock = systemClock,
 }: WaitForTransportBufferDrainOptions): Promise<void> {
@@ -287,12 +295,15 @@ export function waitForTransportBufferDrain({
   }
 
   const capturedEpoch = expectedEpoch ?? epochs.capture();
+  let lowest: number;
   try {
+    if (idle?.signal.aborted) throw idle.signal.reason ?? new Error('文件发送已取消');
     epochs.assertUsable(target.identity, capturedEpoch);
     if (!target.isOpen()) {
       throw new TransportError('channel-closed', 'The active transport is closed');
     }
-    if (target.getBufferedAmount() <= threshold) {
+    lowest = target.getBufferedAmount();
+    if (lowest <= threshold) {
       // The fast path still re-checks immediately before reporting success.
       epochs.assertUsable(target.identity, capturedEpoch);
       return Promise.resolve();
@@ -316,6 +327,7 @@ export function waitForTransportBufferDrain({
       if (timers.interval !== undefined) {
         clock.clearInterval(timers.interval);
       }
+      idle?.signal.removeEventListener('abort', onAbort);
       unsubscribe();
     };
 
@@ -330,28 +342,43 @@ export function waitForTransportBufferDrain({
       }
     };
 
-    const check = () => {
+    const onAbort = () => settle(idle?.signal.reason ?? new Error('文件发送已取消'));
+    const check = (expired = false) => {
+      if (settled) return;
       try {
         epochs.assertUsable(target.identity, capturedEpoch);
         if (!target.isOpen()) {
           throw new TransportError('channel-closed', 'The active transport closed while draining');
         }
-        if (target.getBufferedAmount() <= threshold) {
+        const pending = target.getBufferedAmount();
+        if (pending <= threshold) {
           // This is the post-await epoch check consumed by send loops.
           epochs.assertUsable(target.identity, capturedEpoch);
           settle();
+        } else if (idle && pending < lowest) {
+          // Other messages share the queue. Oscillation above the low is not progress.
+          lowest = pending;
+          if (timers.timeout !== undefined) clock.clearTimeout(timers.timeout);
+          timers.timeout = clock.setTimeout(onTimeout, timeoutMs);
+        } else if (expired) {
+          failTimeout();
         }
       } catch (error) {
         settle(error);
       }
     };
 
-    timers.timeout = clock.setTimeout(() => {
+    const failTimeout = () => {
       settle(new TransportError(
         'buffer-drain-timeout',
-        `The transport buffer did not drain below ${threshold} bytes within ${timeoutMs}ms`,
+        idle ? `发送队列连续 ${timeoutMs / 1000} 秒没有进展`
+          : `The transport buffer did not drain below ${threshold} bytes within ${timeoutMs}ms`,
       ));
-    }, timeoutMs);
+    };
+    // A throttled tab can run the deadline before a queued poll.
+    const onTimeout = idle ? () => check(true) : failTimeout;
+    idle?.signal.addEventListener('abort', onAbort, { once: true });
+    timers.timeout = clock.setTimeout(onTimeout, timeoutMs);
     timers.interval = clock.setInterval(check, pollIntervalMs);
     unsubscribe = epochs.subscribe((transition) => {
       if (transition.code === 'channel-closed' && transition.previous === target.identity) {

@@ -1,4 +1,5 @@
 "use client";
+import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
 import { useCallback, useState } from "react";
 import Link from "next/link";
 import {
@@ -130,7 +131,7 @@ function History({
 }
 export default function Overview() {
   const [days, range] = useState(7);
-  const load = useCallback(() => dashboardApi.getStats(days), [days]);
+  const load = useCallback((signal: AbortSignal) => dashboardApi.getStats(days, signal), [days]);
   const live = useLive(load, 5000);
   const stats = live.data;
   const u = stats?.usage;
@@ -166,6 +167,7 @@ export default function Overview() {
           },
         ]
       : [];
+  if (!stats && !live.error) return <DashboardSkeleton layout="overview" />;
   return (
     <div className="ops-stack">
       <div className="ops-heading">

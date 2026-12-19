@@ -394,3 +394,95 @@ describe('strict buffer drain', () => {
     assert.equal(clock.clearedIntervals, 2);
   });
 });
+
+describe('file tail drain', () => {
+  function tail() {
+    const epochs = new TransportEpochController();
+    const identity = {};
+    const state = { open: true, bufferedAmount: 8 * 1024 * 1024 };
+    const cancel = new AbortController();
+    epochs.activate(identity);
+    const promise = waitForTransportBufferDrain({
+      epochs, target: target(identity, state), threshold: 0,
+      idle: { idleTimeoutMs: 30_000, signal: cancel.signal },
+    });
+    return { state, epochs, cancel, promise };
+  }
+
+  for (const speed of [100, 500, 535.95, 2048, 102400]) {
+    it(`allows a continuously draining 8 MiB tail at ${speed} KiB/s`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+      const { state, promise } = tail();
+      while (state.bufferedAmount > 0) {
+        state.bufferedAmount = Math.max(0, state.bufferedAmount - speed * 1024 / 10);
+        t.mock.timers.tick(100);
+      }
+      await promise;
+    });
+  }
+
+  it('continues after a 20 second pause but times out 30 seconds after the last low', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const { state, promise } = tail();
+    t.mock.timers.tick(20_000);
+    state.bufferedAmount = 512;
+    t.mock.timers.tick(50);
+    let failed = false;
+    void promise.catch(() => { failed = true; });
+    t.mock.timers.tick(20_000);
+    state.bufferedAmount = 1024;
+    t.mock.timers.tick(50);
+    state.bufferedAmount = 512;
+    t.mock.timers.tick(9_949);
+    await Promise.resolve();
+    assert.equal(failed, false);
+    t.mock.timers.tick(1);
+    await assert.rejects(promise, expectTransportError('buffer-drain-timeout'));
+  });
+
+  it('checks the queue again if a background tab runs the timeout before its poll', async () => {
+    const epochs = new TransportEpochController();
+    const identity = {};
+    epochs.activate(identity);
+    const clock = new ManualClock();
+    const state = { open: true, bufferedAmount: 12 };
+    const promise = waitForTransportBufferDrain({
+      epochs, target: target(identity, state), threshold: 0, clock,
+      idle: { idleTimeoutMs: 30_000, signal: new AbortController().signal },
+    });
+    state.bufferedAmount = 6;
+    clock.fireTimeouts();
+    assert.equal(clock.timeouts.size, 1);
+    state.bufferedAmount = 0;
+    clock.fireTimeouts();
+    await promise;
+    assert.equal(clock.intervals.size, 0);
+    assert.equal(clock.timeouts.size, 0);
+  });
+
+  it('aborts immediately on cancellation, close, or transport switch', async () => {
+    const a = tail();
+    const b = tail();
+    const c = tail();
+    a.cancel.abort(new Error('cancelled'));
+    b.epochs.close();
+    c.epochs.activate({});
+    await Promise.all([
+      assert.rejects(a.promise, /cancelled/),
+      assert.rejects(b.promise, expectTransportError('channel-closed')),
+      assert.rejects(c.promise, expectTransportError('transport-changed')),
+    ]);
+  });
+
+  it('retains the 5 second fixed deadline for ordinary drain callers even with progress', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const epochs = new TransportEpochController();
+    const identity = {};
+    epochs.activate(identity);
+    const state = { open: true, bufferedAmount: 20 };
+    const promise = waitForTransportBufferDrain({ epochs, target: target(identity, state), threshold: 8 });
+    state.bufferedAmount = 10;
+    t.mock.timers.tick(5_000);
+    await assert.rejects(promise, expectTransportError('buffer-drain-timeout'));
+  });
+});

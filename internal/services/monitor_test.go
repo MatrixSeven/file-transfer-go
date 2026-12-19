@@ -53,7 +53,7 @@ func TestMonitorKeepsLatestFileAttempt(t *testing.T) {
 		t.Fatal("exposed wire ID", err)
 	}
 	ws.removeClientFromRoom(code, receiver.ID)
-	if row().Status != "reconnecting" || row().Speed != 0 {
+	if row().Status != "reconnecting" || row().Speed != 0 || row().LastIssue != "signal-disconnected" {
 		t.Fatal("disconnect should retain paused progress")
 	}
 	receiver = &WebRTCClient{ID: "c", Room: code, Role: "receiver", ProtocolVersion: 2}
@@ -273,5 +273,61 @@ func TestMonitorSelectedRouteAndEgress(t *testing.T) {
 	ws.removeClientFromRoom(code, "receiver")
 	if r = ws.GetActiveRoomList()[0]; r.ICE != nil || r.Route != "" || r.Egress != "" {
 		t.Fatal("stale route after disconnect")
+	}
+}
+
+func TestMonitorFileNameMasking(t *testing.T) {
+	for raw, want := range map[string]string{
+		"目录/项目.zip":                      "**.zip",
+		"C:\\test\\张三丰.doc":              "张**.doc",
+		"会议纪要":                           "会**要",
+		"计划书草稿.pdf":                      "计***稿.pdf",
+		"😀中间文档":                          "😀***档",
+		"12345678.txt":                   "1******8.txt",
+		"1234567890.txt":                 "1***5***9*.txt",
+		"abcdefghijklmnopqrstuvwxyz.zip": "a***e***i***m***.zip",
+	} {
+		if got := MaskFileName(raw); got != want {
+			t.Errorf("MaskFileName(%q) = %q, want %q", raw, got, want)
+		}
+		room := WebRTCRoom{kind: "file_transfer", progress: map[string]Progress{}}
+		room.recordProgress(monitorReport{ID: "f", Name: want, Total: 10}, time.Now())
+		if got := room.progress["f"].Name; got != want {
+			t.Errorf("monitor returned %q, want %q", got, want)
+		}
+	}
+	room := WebRTCRoom{kind: "file_transfer", progress: map[string]Progress{}}
+	room.recordProgress(monitorReport{ID: "f", Name: "二月**报告.pdf", Total: 10}, time.Now())
+	if got := room.progress["f"].Name; got != "二****告.pdf" {
+		t.Errorf("legacy name was not masked: %q", got)
+	}
+}
+
+func TestMonitorIssueIsScopedAndSanitized(t *testing.T) {
+	room := WebRTCRoom{kind: "file_transfer"}
+	now := time.Now()
+	report := func(v monitorReport) Progress {
+		t.Helper()
+		room.recordProgress(v, now)
+		return room.progress["file"]
+	}
+	report(monitorReport{ID: "file:a", Total: 100, Bytes: 99})
+	report(monitorReport{ID: "file:a", Status: "reconnecting", Issue: "send-timeout"})
+	p := report(monitorReport{ID: "file:b", Total: 100, Start: 95, Bytes: 96})
+	if p.LastIssue != "send-timeout" || p.Resumes != 1 || p.Bytes != 96 {
+		t.Fatal(p)
+	}
+	if p = report(monitorReport{ID: "file:a", Status: "failed", Issue: "integrity"}); p.LastIssue != "send-timeout" {
+		t.Fatal("old failure overwrote live attempt")
+	}
+	if p = report(monitorReport{ID: "file:b", Status: "failed", Issue: "private/path.zip"}); p.LastIssue != "" {
+		t.Fatal("unsafe reason published")
+	}
+	report(monitorReport{ID: "file:c", Total: 100, Start: 95, Bytes: 100})
+	if p = report(monitorReport{ID: "file:c", Status: "failed", Issue: "integrity"}); p.LastIssue != "integrity" || p.Done {
+		t.Fatal(p)
+	}
+	if p = report(monitorReport{ID: "file:d", Total: 100, Start: 95, Bytes: 100, Done: true}); p.LastIssue != "" || !p.Done {
+		t.Fatal(p)
 	}
 }

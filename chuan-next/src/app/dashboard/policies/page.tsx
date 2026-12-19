@@ -1,4 +1,5 @@
 "use client";
+import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
 import { useEffect, useState } from "react";
 import { Gauge, ShieldCheck, ScrollText, Save } from "lucide-react";
 import { dashboardApi } from "@/lib/dashboard-api";
@@ -16,7 +17,7 @@ const numeric = [
   "audit_max_mib",
 ];
 const keys = [...numeric, "audit_enabled", "ip_allow", "ip_deny"];
-const load = () => dashboardApi.getStats();
+const load = (signal: AbortSignal) => dashboardApi.getStats(7, signal);
 export default function Policies() {
   const [values, set] = useState<Settings>({});
   const [initial, remember] = useState<Settings>({});
@@ -94,7 +95,7 @@ export default function Policies() {
       </label>
     );
   }
-  if (!Object.keys(initial).length) return <p>{status || "加载中…"}</p>;
+  if (!Object.keys(initial).length) return status ? <p role="alert">{status}</p> : <DashboardSkeleton layout="settings" />;
   return (
     <form
       onSubmit={(e) => {
@@ -195,8 +196,7 @@ export default function Policies() {
             {number("audit_max_mib", "SQLite 容量目标", "MiB")}
           </div>
           <p className="ops-note">
-            日志列表对文件名、房间号和 IP
-            中间打码。原始元数据保留在数据库中。时间和容量条件独立生效，填 0
+            日志列表对文件名、房间号和 IP 打码，文件名最多显示 4 个字和扩展名。原始元数据保留在数据库中。时间和容量条件独立生效，填 0
             关闭对应限制。每分钟先清理超期记录，再按时间从旧到新清理，直到
             SQLite
             主库达到容量目标。账号、配置和每日统计不会被清理，可能使主库超出目标。

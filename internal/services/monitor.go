@@ -34,15 +34,16 @@ func newMonitorID() string {
 }
 
 type Progress struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name,omitempty"`
-	Status  string    `json:"status"`
-	Resumes int       `json:"resumes"`
-	Bytes   int64     `json:"bytes"`
-	Total   int64     `json:"total"`
-	Speed   int64     `json:"speed"`
-	Done    bool      `json:"done"`
-	Updated time.Time `json:"updated"`
+	LastIssue string    `json:"lastIssue,omitempty"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name,omitempty"`
+	Status    string    `json:"status"`
+	Resumes   int       `json:"resumes"`
+	Bytes     int64     `json:"bytes"`
+	Total     int64     `json:"total"`
+	Speed     int64     `json:"speed"`
+	Done      bool      `json:"done"`
+	Updated   time.Time `json:"updated"`
 
 	attempt string // Wire ID (file:generation), never exposed to the dashboard.
 }
@@ -78,6 +79,7 @@ func (ice *MonitorICE) validFor(route string) bool {
 }
 
 type monitorReport struct {
+	Issue  string      `json:"issue,omitempty"`
 	ICE    *MonitorICE `json:"ice,omitempty"`
 	Active bool        `json:"active"`
 	Route  string      `json:"route"`
@@ -93,7 +95,7 @@ type monitorReport struct {
 }
 
 var monitorIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}(:[a-zA-Z0-9_-]{1,128})?$`)
-var maskedNamePattern = regexp.MustCompile(`^[^*/\\\p{C}]{0,2}\*{1,4}[^*/\\\p{C}]{0,2}(\.[a-zA-Z0-9]{1,8})?$`)
+var legacyMaskedNamePattern = regexp.MustCompile(`^[^*/\\\p{C}]{0,2}\*{1,4}[^*/\\\p{C}]{0,2}(\.[a-zA-Z0-9]{1,8})?$`)
 
 const monitorIdle = 8 * time.Second
 
@@ -131,6 +133,13 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.
 		if exists && !p.Done && p.Status != "failed" && p.Status != v.Status && p.attempt == v.ID {
 			room.lastActivity = now
 			p.Status, p.Speed, p.Updated = v.Status, 0, now
+			// Never publish arbitrary client errors (they may contain paths or filenames).
+			switch v.Issue {
+			case "send-timeout", "ack-timeout", "integrity", "retry-limit", "sender-abort", "receive-failed", "recovery-failed":
+				p.LastIssue = v.Issue
+			default:
+				p.LastIssue = ""
+			}
 			room.storeProgress(fileID, p, now)
 		}
 		return usage
@@ -167,8 +176,12 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.
 		}
 		p.attempt = v.ID
 	}
-	if maskedNamePattern.MatchString(v.Name) {
-		p.Name = v.Name
+	if v.Name != "" {
+		// Older clients exposed up to two characters at each end.
+		masked := MaskFileName(v.Name)
+		if masked == v.Name || legacyMaskedNamePattern.MatchString(v.Name) {
+			p.Name = masked
+		}
 	}
 	room.lastActivity = now
 	p.Bytes, p.Speed, p.Done, p.Updated = v.Bytes, v.Speed, v.Done, now
@@ -176,7 +189,7 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.
 	usage.Day = database.Day(now)
 	if v.Done {
 		room.completedFiles++
-		p.Status, p.Speed = "completed", 0
+		p.Status, p.Speed, p.LastIssue = "completed", 0, ""
 		usage.Files, usage.FileBytes = 1, v.Total
 	}
 	room.route, room.ice = v.Route, v.ICE

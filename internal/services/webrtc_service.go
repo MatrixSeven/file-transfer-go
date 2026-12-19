@@ -296,6 +296,7 @@ func (ws *WebRTCService) removeClientFromRoom(code string, clientID string) {
 		for id, v := range room.progress {
 			if v.Status == "transferring" && now.Sub(v.Updated) <= monitorIdle {
 				v.Status, v.Speed, v.Updated = "reconnecting", 0, now
+				v.LastIssue = "signal-disconnected"
 				room.progress[id] = v
 			}
 		}

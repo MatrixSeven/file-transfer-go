@@ -8,10 +8,10 @@ describe('file transfer session runtime', () => {
     const second = createFileTransferRuntime();
 
     first.activeOutgoingTransfers.add('file-1');
-    first.pendingControlMessages.set('file-list', { type: 'file-list', payload: [] });
+    first.savedGenerations.set('file-1', 'g1');
 
     assert.equal(second.activeOutgoingTransfers.size, 0);
-    assert.equal(second.pendingControlMessages.size, 0);
+    assert.equal(second.savedGenerations.size, 0);
   });
 
   it('groups receiver, sender, control, and event ownership in one lifecycle', () => {

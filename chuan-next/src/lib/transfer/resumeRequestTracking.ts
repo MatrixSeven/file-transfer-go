@@ -1,4 +1,4 @@
-export type ResumeRequestOrigin = 'manual' | 'metadata-restart' | 'abort-recovery';
+export type ResumeRequestOrigin = 'manual' | 'abort-recovery';
 
 export interface TrackedResumeRequest<TCheckpoint extends { fileId: string }> {
   checkpoint: TCheckpoint;

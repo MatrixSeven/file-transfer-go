@@ -1,5 +1,5 @@
 import type {
-  CompletionConfirmedCallback,
+  FileSavedCallback,
   FileFailedCallback,
   FileListReceivedCallback,
   FileProgressCallback,
@@ -10,7 +10,6 @@ import type {
   FolderListRequestedCallback,
   ProgressUpdateCallback,
   ResumeAcceptCallback,
-  ResumeRejectCallback,
   ResumeRequestCallback,
   TransferKindCallback,
 } from './fileTransferEvents';
@@ -34,10 +33,9 @@ export function createFileTransferSubscriptions(events: FileTransferEvents) {
     ),
     onResumeRequest: (callback: ResumeRequestCallback) => events.resumeRequest.subscribe(callback),
     onResumeAccept: (callback: ResumeAcceptCallback) => events.resumeAccept.subscribe(callback),
-    onResumeReject: (callback: ResumeRejectCallback) => events.resumeReject.subscribe(callback),
     onProgressUpdate: (callback: ProgressUpdateCallback) => events.progressUpdate.subscribe(callback),
-    onCompletionConfirmed: (callback: CompletionConfirmedCallback) => (
-      events.completionConfirmed.subscribe(callback)
+    onFileSaved: (callback: FileSavedCallback) => (
+      events.fileSaved.subscribe(callback)
     ),
   };
 }

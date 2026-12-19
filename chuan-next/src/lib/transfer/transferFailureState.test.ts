@@ -43,13 +43,13 @@ describe('transfer failure state', () => {
   it('clears only the exact file error after its retry succeeds', () => {
     let state = reduceTransferFailures(createTransferFailureState(), {
       type: 'file-failed',
-      failure: { fileId: 'file_1', generation: 'generation_new', kind: 'completion-ack', reason: 'ack send failed' },
+      failure: { fileId: 'file_1', generation: 'generation_new', kind: 'recovery', reason: 'resume failed' },
     });
     state = reduceTransferFailures(state, {
       type: 'file-recovered',
       fileId: 'file_1',
       generation: 'generation_old',
-      kind: 'completion-ack',
+      kind: 'recovery',
     });
     assert.equal(state.fileFailures.file_1?.generation, 'generation_new');
 
@@ -57,7 +57,7 @@ describe('transfer failure state', () => {
       type: 'file-recovered',
       fileId: 'file_1',
       generation: 'generation_new',
-      kind: 'completion-ack',
+      kind: 'recovery',
     });
     assert.equal(state.fileFailures.file_1, undefined);
   });
@@ -75,7 +75,7 @@ describe('transfer failure state', () => {
     }), true);
   });
 
-  it('does not clear a durable-delete failure when only an ACK retry succeeds', () => {
+  it('does not clear a durable-delete failure when a different recovery succeeds', () => {
     let state = reduceTransferFailures(createTransferFailureState(), {
       type: 'file-failed',
       failure: {
@@ -90,7 +90,7 @@ describe('transfer failure state', () => {
       type: 'file-recovered',
       fileId: 'file_1',
       generation: 'generation_1',
-      kind: 'completion-ack',
+      kind: 'recovery',
     });
 
     assert.equal(state.fileFailures.file_1?.kind, 'completion-delete');

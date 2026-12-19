@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 )
 
 var DB *sql.DB
+var auditReader *sql.DB
 var sessionCleanupStop chan struct{}
 
 // Init 初始化数据库
@@ -55,6 +57,13 @@ func Init(dataDir string) (err error) {
 		return err
 	}
 
+	// Heavy audit reads must not queue authentication, signaling and configuration
+	// behind a dashboard scan. Keep the writer single-connection in WAL mode.
+	auditReader, err = sql.Open("sqlite", dbPath+"?_pragma=query_only(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	auditReader.SetMaxOpenConns(2)
 	sessionCleanupStop = make(chan struct{})
 	go cleanupSessionsLoop(DB, sessionCleanupStop)
 
@@ -64,6 +73,10 @@ func Init(dataDir string) (err error) {
 
 // Close 关闭数据库连接
 func Close() {
+	if auditReader != nil {
+		auditReader.Close()
+		auditReader = nil
+	}
 	if sessionCleanupStop != nil {
 		close(sessionCleanupStop)
 		sessionCleanupStop = nil
@@ -132,6 +145,7 @@ func createTables() error {
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_when ON audit_logs(` + auditStamp + `,id)`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_day_room ON audit_logs(` + auditStampDay + ` DESC,room_code,` + auditStamp + ` DESC,id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_logs_room_code ON audit_logs(room_code)`,
@@ -529,6 +543,10 @@ func InsertAuditLog(roomCode, clientIP, role, featureType, fileName string, file
 
 // GetAuditLogs 分页查询运行日志
 func GetAuditLogs(q AuditLogQuery) ([]AuditLog, int, error) {
+	return GetAuditLogsContext(context.Background(), q)
+}
+
+func GetAuditLogsContext(ctx context.Context, q AuditLogQuery) ([]AuditLog, int, error) {
 	if q.Page < 1 {
 		q.Page = 1
 	}
@@ -539,7 +557,7 @@ func GetAuditLogs(q AuditLogQuery) ([]AuditLog, int, error) {
 	whereSQL, args := q.where()
 	countSQL := "SELECT COUNT(*) FROM audit_logs" + whereSQL
 	var total int
-	if err := DB.QueryRow(countSQL, args...).Scan(&total); err != nil {
+	if err := auditReader.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -548,7 +566,7 @@ func GetAuditLogs(q AuditLogQuery) ([]AuditLog, int, error) {
  FROM audit_logs` + whereSQL + " ORDER BY " + auditStamp + " DESC,id DESC LIMIT ? OFFSET ?"
 	queryArgs := append(args, q.PageSize, offset)
 
-	rows, err := DB.Query(querySQL, queryArgs...)
+	rows, err := auditReader.QueryContext(ctx, querySQL, queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}

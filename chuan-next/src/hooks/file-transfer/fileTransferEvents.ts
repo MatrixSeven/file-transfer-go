@@ -3,7 +3,6 @@ import type {
   PersistedResumeIdentity,
   ResumeCheckpointV2,
 } from '@/lib/transfer/resumeCheckpoint';
-import type { ResumeRequestOrigin } from '@/lib/transfer/resumeRequestTracking';
 
 type Listener<Args extends unknown[], Result = void> = (...args: Args) => Result;
 
@@ -24,8 +23,15 @@ export class CallbackChannel<Args extends unknown[], Result = void> {
     }
   }
 
-  async emitAsync(...args: Args): Promise<void> {
-    await Promise.all([...this.listeners].map(listener => listener(...args)));
+  snapshot() {
+    const listeners = [...this.listeners];
+    return async (...args: Args): Promise<void> => {
+      await Promise.all(listeners.map(listener => listener(...args)));
+    };
+  }
+
+  emitAsync(...args: Args): Promise<void> {
+    return this.snapshot()(...args);
   }
 
   clear(): void {
@@ -67,14 +73,6 @@ export type ResumeRejectPayload = {
 };
 export type ResumeRequestCallback = (payload: ResumeRequestPayload) => void;
 export type ResumeAcceptCallback = (payload: ResumeAcceptPayload) => void;
-export type ResumeRejectCallback = (
-  payload: ResumeRejectPayload & {
-    ownerGeneration: string;
-    checkpointGeneration: string | null;
-    origin: ResumeRequestOrigin;
-  },
-  phase: 'before-dispose' | 'after-dispose',
-) => void | Promise<void>;
 export type ProgressUpdateCallback = (
   fileId: string,
   checkpoint: ResumeCheckpointV2,
@@ -82,12 +80,12 @@ export type ProgressUpdateCallback = (
   generation?: string,
   transition?: { expectedGeneration: string | null; resetAwaitingCompletion?: boolean },
 ) => void | Promise<void>;
-export type CompletionConfirmedCallback = (fileId: string, generation: string) => Promise<void>;
+export type FileSavedCallback = (fileId: string, generation: string) => Promise<void>;
 export type FileFailedCallback = (payload: {
   fileId: string;
   generation: string;
   reason: string;
-  origin: 'abort-recovery' | 'metadata-restart' | 'automatic-resume-reject';
+  origin: 'send' | 'receive' | 'metadata' | 'abort-recovery' | 'resume-reject';
 }) => void | Promise<void>;
 
 /** All outward notifications owned by one file-transfer hook instance. */
@@ -101,9 +99,8 @@ export class FileTransferEvents {
   readonly folderListRequested = new CallbackChannel<Parameters<FolderListRequestedCallback>>();
   readonly resumeRequest = new CallbackChannel<Parameters<ResumeRequestCallback>>();
   readonly resumeAccept = new CallbackChannel<Parameters<ResumeAcceptCallback>>();
-  readonly resumeReject = new CallbackChannel<Parameters<ResumeRejectCallback>, void | Promise<void>>();
   readonly progressUpdate = new CallbackChannel<Parameters<ProgressUpdateCallback>, void | Promise<void>>();
-  readonly completionConfirmed = new CallbackChannel<Parameters<CompletionConfirmedCallback>, Promise<void>>();
+  readonly fileSaved = new CallbackChannel<Parameters<FileSavedCallback>, Promise<void>>();
   readonly fileFailed = new CallbackChannel<Parameters<FileFailedCallback>, void | Promise<void>>();
 
   clear(): void {
@@ -117,9 +114,8 @@ export class FileTransferEvents {
       this.folderListRequested,
       this.resumeRequest,
       this.resumeAccept,
-      this.resumeReject,
       this.progressUpdate,
-      this.completionConfirmed,
+      this.fileSaved,
       this.fileFailed,
     ] as Array<CallbackChannel<never[], unknown>>) {
       channel.clear();

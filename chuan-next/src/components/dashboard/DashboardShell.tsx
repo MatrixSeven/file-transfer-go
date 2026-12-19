@@ -1,4 +1,5 @@
 "use client";
+import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
 
 import { SiteLogo } from "@/components/SiteAppearance";
 import React, { useState, useEffect, useCallback } from "react";
@@ -187,18 +188,16 @@ export default function DashboardShell({ children }: { children: React.ReactNode
     }
   }, [passwordForm, resetPasswordDialog, router, showToast]);
 
-  if (!mounted) {
-    return null;
-  }
+  if (isLoginPage) return <>{children}</>;
 
-  if (isLoginPage) {
-    return <>{children}</>;
-  }
-
-  if (!authChecked) {
+  if (!mounted || !authChecked) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-pulse text-slate-400">验证登录状态...</div>
+      <div className="flex h-full bg-slate-50">
+        <div className="hidden w-60 border-r border-slate-200 bg-white lg:block" />
+        <div className="min-w-0 flex-1">
+          <div className="mb-6 h-16 border-b border-slate-200 bg-white" />
+          <div className="px-5"><DashboardSkeleton layout={activeNav === "overview" ? "overview" : "table"} /></div>
+        </div>
       </div>
     );
   }

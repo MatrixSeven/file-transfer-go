@@ -1,4 +1,5 @@
 "use client";
+import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
 import { useState } from "react";
 import Image from "next/image";
 import {
@@ -191,7 +192,7 @@ export default function AppearancePage() {
     }
   }
   if (!loaded)
-    return <p>{error ? "外观读取失败，请刷新后重试" : "正在读取站点外观…"}</p>;
+    return error ? <p role="alert">外观读取失败，请刷新后重试</p> : <DashboardSkeleton layout="settings" />;
   return (
     <form
       className="ops-stack"

@@ -39,13 +39,3 @@ export class ResumeSuppressionRegistry {
     this.identities.clear();
   }
 }
-
-export async function prepareExactResumeRetry<T>(
-  registry: ResumeSuppressionRegistry,
-  fileId: string,
-  ownerGeneration: string,
-  refresh: () => Promise<T[]>,
-): Promise<T[] | undefined> {
-  if (!registry.releaseExact(fileId, ownerGeneration)) return undefined;
-  return refresh();
-}

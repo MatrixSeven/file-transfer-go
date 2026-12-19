@@ -16,7 +16,6 @@ export interface FileTransferState {
   progress: number;
   error: string | null;
   fileFailures: Record<string, ScopedTransferFailure>;
-  receivedFiles: Array<{ id: string; file: File }>;
 }
 
 export const FILE_TRANSFER_CHANNEL = 'file-transfer';
@@ -30,16 +29,8 @@ export const FLOW_ACK_WAIT_TIMEOUT_MS = 15_000;
 export const CONTROL_RETRY_DELAY_MS = 250;
 export const CONTROL_MAX_RETRY = 20;
 export const CONTROL_BUFFER_DRAIN_THRESHOLD = 1024 * 1024;
-export const FILE_COMPLETION_ACK_TIMEOUT_MS = 30_000;
-export const COMPLETION_RESPONDER_TTL_MS = 60_000;
-export const COMPLETION_RECEIPT_TTL_MS = 90_000;
-export const COMPLETION_CONFIRM_RETRY_MAX = Math.ceil(
-  COMPLETION_RESPONDER_TTL_MS / CONTROL_RETRY_DELAY_MS,
-);
-export const COMPLETION_ACK_RETRY_MAX = Math.ceil(
-  COMPLETION_RECEIPT_TTL_MS / CONTROL_RETRY_DELAY_MS,
-);
-
+export const FILE_DRAIN_IDLE_MS = 30_000;
+export const FILE_RESULT_IDLE_MS = 30_000;
 export function checkpointFromReceiveState(
   state: FileReceiveTransferState,
   awaitingCompletion: boolean,
@@ -62,6 +53,7 @@ export class ScopedFileDataError extends Error {
   constructor(fileId: string, cause: unknown, ownerScope?: ReceiveOwnerScope<object>) {
     super(cause instanceof Error ? cause.message : String(cause));
     this.name = 'ScopedFileDataError';
+    this.cause = cause;
     this.fileId = fileId;
     this.ownerScope = ownerScope;
   }
