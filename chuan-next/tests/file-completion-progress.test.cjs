@@ -379,11 +379,14 @@ test('a concurrent active file cannot block completion of a fully received file'
   assert.equal(p.failures.length, 0);
 });
 
-test('lost result stops as unknown, never aborts, retries or claims delivery', async () => {
+test('lost result stops as unknown, never aborts, retries or claims delivery', { timeout: 10000 }, async () => {
   let pending = 8 * 1024 ** 2;
   const p = transferPair({ dropResult: true, queued: () => pending });
+  const received = deferred();
+  p.receiver.onFileReceived(() => received.resolve());
   const result = p.send('example', Buffer.from('abc'));
-  for (let n = 0; n < 100 && !p.files.length; n++) await flush();
+  await received.promise;
+  await p.peers.receiver.settled();
   assert.equal(p.files.length, 1);
   for (let n = 0; n < 9; n++) {
     pending = Math.max(0, pending - 32 * 1024 * 30);
