@@ -64,6 +64,7 @@ tmp/
 temp/
 .tmp
 promo/
+production/
 screenshot-*.png
 internal/web/frontend/
 

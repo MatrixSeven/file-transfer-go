@@ -294,11 +294,6 @@
     "@jridgewell/resolve-uri" "^3.1.0"
     "@jridgewell/sourcemap-codec" "^1.4.14"
 
-"@microsoft/clarity@^1.0.2":
-  version "1.0.2"
-  resolved "https://registry.npmmirror.com/@microsoft/clarity/-/clarity-1.0.2.tgz#9d95c81c3d6976229aa81e296362c6eae55f262d"
-  integrity sha512-9EZYROFpJxEGmQpHvUFqvD3ZJ7QQSqnibYSWmS+1xusoZfG1QQ1/Al9yVBBc11DWMbJrs1pe1hLT273it/skJg==
-
 "@napi-rs/wasm-runtime@^0.2.11":
   version "0.2.12"
   resolved "https://registry.npmmirror.com/@napi-rs/wasm-runtime/-/wasm-runtime-0.2.12.tgz#3e78a8b96e6c33a6c517e1894efbd5385a7cb6f2"
@@ -1260,11 +1255,6 @@ chownr@^3.0.0:
   version "3.0.0"
   resolved "https://registry.npmmirror.com/chownr/-/chownr-3.0.0.tgz#9855e64ecd240a9cc4267ce8a4aa5d24a1da15e4"
   integrity sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==
-
-clarity-js@^0.8.65:
-  version "0.8.65"
-  resolved "https://registry.npmmirror.com/clarity-js/-/clarity-js-0.8.65.tgz#e4a58f57d018d93692a3dfdafeea19ec8c8701d7"
-  integrity sha512-7j6rVkYx/57pDOCJd/VcNZl7idEQ2Jlj0UdNw4WR0x1/dxFc/vj88AAKtO5Dkgi87lOBfbh3oFJaegUHRMCYjg==
 
 class-variance-authority@^0.7.1:
   version "0.7.1"
