@@ -1,5 +1,5 @@
 
-name: 🐳 Build and Push Docker Image (AMD64)
+name: 🐳 Build and Push Docker Image (AMD64 / ARM64)
 
 on:
   # 手动触发
@@ -8,7 +8,7 @@ on:
       version:
         description: '版本号 (例如: v1.0.5)'
         required: true
-        default: 'v1.0.5'
+        default: 'v2.0.0'
         type: string
       push_to_hub:
         description: '推送到 Docker Hub'
@@ -34,6 +34,8 @@ jobs:
     name: 🏗️ Build & Push Docker Image
     runs-on: ubuntu-latest
 
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
@@ -49,6 +51,7 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
+            type=ref,event=tag
             type=ref,event=branch
             type=ref,event=pr
             type=semver,pattern={{version}}
@@ -56,6 +59,11 @@ jobs:
             type=semver,pattern={{major}}
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=${{ inputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
+
+      - name: Set up QEMU for ARM64 runtime
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
 
       - name: 🔧 Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -76,9 +84,10 @@ jobs:
       - name: 🏗️ Set build platform
         id: platforms
         run: |
-          echo "platforms=linux/amd64" >> $GITHUB_OUTPUT
+          echo "platforms=linux/amd64,linux/arm64" >> $GITHUB_OUTPUT
 
       - name: 🐳 Build and push Docker image
+        id: build
         uses: docker/build-push-action@v5
         with:
           context: .
@@ -118,21 +127,24 @@ jobs:
     name: 🔍 Security Scan
     runs-on: ubuntu-latest
     needs: build
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_to_hub)
+    permissions:
+      contents: read
+      security-events: write
 
     steps:
       - name: 📥 Checkout code
         uses: actions/checkout@v4
 
       - name: 🔍 Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest'
+          image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}'
           format: 'sarif'
           output: 'trivy-results.sarif'
 
       - name: 📤 Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: 'trivy-results.sarif'

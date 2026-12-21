@@ -326,6 +326,7 @@ main() {
     build_frontend
     copy_frontend_files
     build_backend
+    cp "$PROJECT_ROOT/LICENSE" "$PROJECT_ROOT/COMMERCIAL.md" "$DIST_DIR/"
     verify_build
     show_summary
 }

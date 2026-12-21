@@ -26,6 +26,20 @@ import { useToast } from "@/components/ui/toast-simple";
 // === 子标签类型 ===
 type ConfigTab = "features" | "relay" | "ice" | "security" | "wechat";
 
+const roomTypes = [
+  { key: "file_transfer", label: "文件传输", Icon: Upload },
+  { key: "text_transfer", label: "文本传输", Icon: MessageSquare },
+  { key: "desktop_share", label: "桌面共享", Icon: Monitor },
+];
+
+const panelKeys: Record<ConfigTab, string[]> = {
+  features: [],
+  relay: ["relay_enabled", "relay_auto_fallback", "relay_max_file_size"],
+  ice: ["ice_servers"],
+  security: ["security_password_enabled", "security_password_global", ...roomTypes.map(({ key }) => `security_password_${key}`)],
+  wechat: ["wechat_enabled", "wechat_title", "wechat_subtitle", "wechat_qr_url"],
+};
+
 // === 图标/颜色映射 ===
 const featureIcons: Record<string, React.ReactNode> = {
   file_transfer: <Upload className="w-5 h-5" />,
@@ -82,7 +96,8 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
   const [updating, setUpdating] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedConfig, setSavedConfig] = useState<Record<string, string>>({});
-  const configDirty = Object.keys(config).some((key) => config[key] !== savedConfig[key]);
+  const changed = panelKeys[tab].filter((key) => config[key] !== savedConfig[key]);
+  const configDirty = changed.length > 0;
 
   const fetchAll = useCallback(async () => {
     try {
@@ -143,12 +158,14 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
   };
 
   const saveConfig = async () => {
+    if (saving || !configDirty) return;
     if (demoMode) { showToast("当前为演示环境，不允许修改配置", "info"); return; }
+    const patch = Object.fromEntries(changed.map((key) => [key, config[key]]));
     setSaving(true);
     try {
-      const res = await dashboardApi.updateSiteConfig(Object.fromEntries(Object.entries(config).filter(([key]) => /^(relay_(enabled|auto_fallback|max_file_size)$|ice_servers$|security_|wechat_)/.test(key))));
+      const res = await dashboardApi.updateSiteConfig(patch);
       if (res.success) {
-        setSavedConfig(config);
+        setSavedConfig((prev) => ({ ...prev, ...patch }));
         showToast("配置保存成功", "success");
       } else {
         showToast(res.message || "保存失败", "error");
@@ -197,7 +214,7 @@ export default function FeatureManagement({ demoMode = false }: { demoMode?: boo
     <div className="space-y-4">
       <div>
         <h2 className="text-xl font-bold text-gray-800">功能与策略配置</h2>
-        <p className="mt-1 text-sm text-gray-500">功能开关即时保存，其他配置点击保存后生效。</p>
+        <p className="mt-1 text-sm text-gray-500">功能开关即时保存。其他配置仅保存当前标签页的修改。</p>
       </div>
       {/* 子标签导航 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -758,12 +775,6 @@ function IceServersPanel({
 }
 
 // === 安全设置面板 ===
-
-const roomTypes = [
-  { key: "file_transfer", label: "文件传输", Icon: Upload },
-  { key: "text_transfer", label: "文本传输", Icon: MessageSquare },
-  { key: "desktop_share", label: "桌面共享", Icon: Monitor },
-];
 
 function RoomPasswordInput({
   label, value, placeholder, onChange,

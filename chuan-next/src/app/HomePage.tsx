@@ -43,7 +43,10 @@ export default function HomePage() {
     };
     // A delayed first ping also avoids double counting React development remounts.
     const initial = window.setTimeout(() => ping(true), 0);
-    const heartbeat = window.setInterval(visibility, 25_000);
+    // Hidden pages report the transition once. Transfer heartbeats are independent.
+    const heartbeat = window.setInterval(() => {
+      if (!document.hidden) ping();
+    }, 25_000);
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pagehide', pageHide);
     window.addEventListener('pageshow', pageShow);

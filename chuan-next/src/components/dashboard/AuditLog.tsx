@@ -18,6 +18,7 @@ import {
   AuditLog as Event,
   AuditGroup,
 } from "@/lib/dashboard-api";
+import { DiagnosticDetails } from "./TransferDiagnostic";
 import { bytes, Refresh, useLive } from "./DashboardData";
 const features: Record<string, string> = {
   webrtc: "WebRTC",
@@ -31,6 +32,8 @@ const actions: Record<string, string> = {
   p2p_success: "建连成功",
   p2p_failed: "建连失败",
   ws_fallback_success: "WS 接管",
+  transfer_issue: "传输中断",
+  transfer_resume: "传输恢复",
   file_send: "发送文件",
   file_receive: "接收文件",
   text_send: "发送文本",
@@ -95,7 +98,7 @@ function EventRow({
         <i
           className={
             "size-2 shrink-0 rounded-full " +
-            (e.action === "p2p_failed"
+            (e.action === "p2p_failed" || e.action === "transfer_issue"
               ? "bg-red-500"
               : e.action.includes("file")
                 ? "bg-teal-500"
@@ -110,17 +113,28 @@ function EventRow({
         {!detail && e.room_code + " · "}
         {roles[e.role] || "—"} · {features[e.feature_type] || "其他"}
       </span>
-      <span className="truncate">
-        {e.file_name ? (
-          <>
-            {e.file_name}{" "}
-            <small className="text-slate-500">{bytes(e.file_size || 0)}</small>
-          </>
-        ) : (
-          ""
-        )}
-      </span>
-      <span className="font-mono text-xs text-slate-500">{e.client_ip}</span>
+      {e.diagnostic ? (
+        <div className="col-span-2">
+          <DiagnosticDetails data={e.diagnostic} />
+          <span className="font-mono text-xs text-slate-500">
+            #{e.diagnostic.transfer.slice(0, 8)} · {bytes(e.file_size || 0)}
+          </span>
+        </div>
+      ) : (
+        <>
+          <span className="truncate">
+            {e.file_name ? (
+              <>
+                {e.file_name}{" "}
+                <small className="text-slate-500">{bytes(e.file_size || 0)}</small>
+              </>
+            ) : (
+              ""
+            )}
+          </span>
+          <span className="font-mono text-xs text-slate-500">{e.client_ip}</span>
+        </>
+      )}
     </div>
   );
 }
@@ -166,7 +180,7 @@ function Session({ g }: { g: AuditGroup }) {
         <span className="tabular-nums text-slate-500 text-xs">{g.latest}</span>
         <div className="min-w-0 truncate">
           <span className="font-medium">
-            {g.name ||
+            {g.name || (g.diagnostics ? "文件传输诊断" : "") ||
               (g.shared ? "桌面共享" : g.messages ? "图文聊天" : "连接事件")}
           </span>
           {g.files > 0 && (
@@ -187,7 +201,10 @@ function Session({ g }: { g: AuditGroup }) {
               WS 中继
             </span>
           )}
-          {!g.failures && !g.relay && <span className="text-slate-400">—</span>}
+          {!!g.diagnostics && (
+            <span className="rounded-md bg-amber-50 text-amber-800 text-xs px-2 py-1">诊断 × {g.diagnostics}</span>
+          )}
+          {!g.failures && !g.relay && !g.diagnostics && <span className="text-slate-400">—</span>}
         </span>
       </button>
       {expanded && <Timeline id={g.id} />}
@@ -197,6 +214,7 @@ function Session({ g }: { g: AuditGroup }) {
 const tabs = [
   ["", "全部"],
   ["files", "文件传输"],
+  ["diagnostics", "传输诊断"],
   ["connections", "连接"],
   ["collaboration", "消息与共享"],
   ["failures", "建连失败"],

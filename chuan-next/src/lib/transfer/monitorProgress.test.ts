@@ -32,3 +32,14 @@ test('resume reports keep the file identity and distinguish the new attempt', ()
     start: 61440, bytes: 122880, total: 150000, speed: 568, done: false,
   });
 });
+
+test('only bounded timing and known causes can be included in diagnostics', async () => {
+  const { abortIssue, senderIssue, safeWaitMs } = await import('./monitorProgress.ts');
+  const { TransportError } = await import('./transportEpoch.ts');
+  assert.equal(senderIssue(new TransportError('buffer-drain-timeout', 'private'), 'sending'), 'send-timeout');
+  assert.equal(senderIssue(new Error('private'), 'waiting-progress'), 'ack-timeout');
+  assert.equal(senderIssue(new Error('private', { cause: 'file-read' }), 'sending'), 'file-read');
+  assert.equal(abortIssue('/private/path'), 'sender-abort');
+  assert.equal(safeWaitMs(30001), 30001);
+  for (const value of [-1, 1e12, Infinity, 'secret', {}]) assert.equal(safeWaitMs(value), undefined);
+});

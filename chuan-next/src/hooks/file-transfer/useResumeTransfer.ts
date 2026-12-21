@@ -409,7 +409,7 @@ export function useResumeTransfer({
         return false;
       }
 
-      // 任何磁盘读取、大小或完整性校验失败都必须先持久化为零断点，绝不沿用非零记录。
+      // 只有文件过短或已保存部分的摘要不匹配才重置。读取异常保留原断点。
       const { checkpoint: safeCheckpoint, reset } = await resolveSafeResumeCheckpoint(record, {
         readCommittedFile: () => record.fileHandle.getFile(),
         calculateIntegrity: (file, committedChunks) => calculateFileIntegrity(
@@ -418,31 +418,16 @@ export function useResumeTransfer({
           record.chunkSize,
           () => { if (isCurrentAttempt()) noteResumeProgress(attemptEpoch); },
         ),
-        persistReset: checkpoint => transferStorage.updateCheckpoint(
-          record.id,
-          checkpoint,
-          true,
-          attemptGeneration,
-          {
-            expectedGeneration: record.generation,
-            ...(record.awaitingCompletion ? { resetAwaitingCompletion: true } : {}),
-          },
-        ),
       });
       assertCurrentAttempt();
-      if (!reset) {
-        await transferStorage.updateCheckpoint(
-          record.id,
-          safeCheckpoint,
-          false,
-          attemptGeneration,
-          { expectedGeneration: record.generation },
-        );
-        assertCurrentAttempt();
-      }
+      await transferStorage.updateCheckpoint(record.id, safeCheckpoint, reset, attemptGeneration, {
+        expectedGeneration: record.generation,
+        resetAwaitingCompletion: reset && record.awaitingCompletion,
+      });
+      assertCurrentAttempt();
       retryInfo = { ...info, generation: attemptGeneration, progress: reset ? 0 : info.progress };
       if (reset) {
-        console.warn('[useResumeTransfer] 磁盘断点无法验证，已持久化为零并安全重启:', record.fileId);
+        console.warn('[useResumeTransfer] 本地文件与断点不符，已重置进度:', record.fileId);
       }
 
       // 注册写入器到业务层

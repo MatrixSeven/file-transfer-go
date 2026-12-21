@@ -7,26 +7,17 @@ export interface ResumeRecoveryRecord extends ResumeCheckpointV2 {
 export interface ResumeRecoveryDependencies {
   readCommittedFile(): Promise<Blob>;
   calculateIntegrity(file: Blob, committedChunks: number): Promise<string>;
-  persistReset(checkpoint: ResumeCheckpointV2): Promise<void>;
 }
 
 export async function resolveSafeResumeCheckpoint(
   record: ResumeRecoveryRecord,
   dependencies: ResumeRecoveryDependencies,
 ): Promise<{ checkpoint: ResumeCheckpointV2; reset: boolean }> {
-  let verified = false;
-  try {
-    const committedFile = await dependencies.readCommittedFile();
-    if (committedFile.size >= record.committedBytes) {
-      const integrityHash = await dependencies.calculateIntegrity(
-        committedFile.slice(0, record.committedBytes),
-        record.committedChunks,
-      );
-      verified = integrityHash === record.integrityHash;
-    }
-  } catch {
-    verified = false;
-  }
+  // Let read and digest errors reach the retry UI without changing the saved prefix.
+  const file = await dependencies.readCommittedFile();
+  const verified = file.size >= record.committedBytes
+    && await dependencies.calculateIntegrity(file.slice(0, record.committedBytes), record.committedChunks)
+      === record.integrityHash;
 
   if (verified) {
     return {
@@ -43,7 +34,5 @@ export async function resolveSafeResumeCheckpoint(
     };
   }
 
-  const checkpoint = createEmptyCheckpoint(record.fileSize, record.chunkSize);
-  await dependencies.persistReset(checkpoint);
-  return { checkpoint, reset: true };
+  return { checkpoint: createEmptyCheckpoint(record.fileSize, record.chunkSize), reset: true };
 }

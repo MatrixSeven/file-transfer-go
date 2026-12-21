@@ -1,5 +1,5 @@
 import type { MutableRefObject } from 'react';
-import { WEBRTC_PROTOCOL_VERSION } from './types';
+import { type RelayPeerListener, WEBRTC_PROTOCOL_VERSION } from './types';
 import { initialSignalingLifecycleState } from './signalingLifecycle';
 import { SignalingAttemptController } from './signalingAttempt';
 import { SessionIceConfigController } from './sessionIceConfig';
@@ -50,11 +50,10 @@ export function createConnectionCoreRuntime() {
     isRelayFallbackInProgress: ref(false),
     p2pFailureTimeout: ref<ReturnType<typeof setTimeout> | null>(null),
     iceDisconnectedTimeout: ref<ReturnType<typeof setTimeout> | null>(null),
-    relayRequestSent: ref(false),
-    initiateRelayFallbackRef: ref<() => void>(() => {}),
-    doRelayFallbackRef: ref<() => void>(() => {}),
+    pendingRelayDecision: ref<'local' | 'peer' | null>(null),
+    initiateRelayFallbackRef: ref<(source?: 'local' | 'peer') => void>(() => {}),
     relayFallbackInterceptorRef: ref<RelayFallbackInterceptor | null>(null),
-    p2pFailedNotifyRef: ref<((reason: 'fallback-notify' | 'p2p-failed') => void) | null>(null),
+    p2pFailedNotifyRef: ref<RelayPeerListener | null>(null),
     p2pFailureHandled: ref(false),
     peerConnectedTimeout: ref<ReturnType<typeof setTimeout> | null>(null),
     p2pSuccessReported: ref(false),

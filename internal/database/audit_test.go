@@ -131,3 +131,42 @@ func TestAuditGroupPagesAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAuditDiagnosticMigrationAndRetention(t *testing.T) {
+	if err := Init(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer Close()
+	if _, err := DB.Exec("ALTER TABLE audit_logs DROP COLUMN diagnostic; INSERT INTO audit_logs(room_code) VALUES ('old')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := createTables(); err != nil {
+		t.Fatal(err)
+	}
+	if err := createTables(); err != nil {
+		t.Fatal(err)
+	}
+	d := TransferDiagnostic{Transfer: "sample", Issue: "file-read", Offset: 123}
+	if err := RecordTransferDiagnostic(DB, "room", 150, d); err != nil {
+		t.Fatal(err)
+	}
+	if logs, n, err := GetAuditLogs(AuditLogQuery{}); err != nil || n != 1 || logs[0].Diagnostic != nil || logs[0].RoomCode != "old" {
+		t.Fatal(logs, n, err)
+	}
+	if err := UpdateSiteConfig("audit_enabled", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordTransferDiagnostic(DB, "room", 150, d); err != nil {
+		t.Fatal(err)
+	}
+	q := AuditLogQuery{Page: 1, PageSize: 10, Category: "diagnostics"}
+	if g, n, err := GetAuditGroups(q); err != nil || n != 1 || g[0].Diagnostics != 1 || g[0].Files != 0 || g[0].Bytes != 0 {
+		t.Fatal(g, n, err)
+	}
+	if err := RetainAudit(DB, time.Now().AddDate(0, 0, 10), 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, n, err := GetAuditLogs(q); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}

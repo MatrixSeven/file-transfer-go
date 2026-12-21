@@ -66,7 +66,21 @@ export interface Feature {
   sort_order: number;
 }
 
+export interface TransferDiagnostic {
+  transfer: string;
+  issue?: string;
+  resumeKind?: 'live' | 'disk' | 'receipt' | 'unknown';
+  offset: number;
+  start?: number;
+  durableBytes?: number;
+  waitMs?: number;
+  checkpointMs?: number;
+  route?: string;
+  rttMs?: number;
+}
+
 export interface RoomTransfer {
+  diagnostic?: TransferDiagnostic;
   id: string;
   name?: string;
   status: "transferring" | "paused" | "reconnecting" | "failed" | "completed";
@@ -168,9 +182,10 @@ export interface Appearance {
 
 export interface AuditGroup {
  id:number;room:string;day:string;latest:string;events:number;files:number;bytes:number;
- messages:number;failures:number;relay:boolean;shared:boolean;name:string;
+ messages:number;failures:number;diagnostics?:number;relay:boolean;shared:boolean;name:string;
 }
 export interface AuditLog {
+  diagnostic?: TransferDiagnostic;
   id: number;
   room_code: string;
   client_ip: string;

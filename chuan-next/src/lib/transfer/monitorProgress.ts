@@ -1,3 +1,4 @@
+import { TransportError } from './transportEpoch.ts';
 import type { FileReceiveTransferState } from './fileTransferState';
 
 // Never put a path or the unmasked filename in a monitoring message.
@@ -29,6 +30,10 @@ export function monitorProgress(state: FileReceiveTransferState, speed: number, 
 // Forward only known codes. Peer-supplied messages can contain filenames or paths.
 export function abortIssue(value: unknown) {
   switch (value) {
+    case 'queue-full':
+    case 'frame-send':
+    case 'file-read':
+    case 'channel-closed':
     case 'send-timeout':
     case 'ack-timeout':
       return value;
@@ -37,9 +42,28 @@ export function abortIssue(value: unknown) {
   }
 }
 
-export type MonitorReport = ReturnType<typeof monitorProgress>
+export function senderIssue(error: unknown, phase: string) {
+  if (error instanceof TransportError) {
+    return error.code === 'buffer-drain-timeout' ? 'send-timeout' : 'channel-closed';
+  }
+  if (phase === 'waiting-progress') return 'ack-timeout';
+  return abortIssue(error instanceof Error ? error.cause : undefined);
+}
+
+export function safeWaitMs(value: unknown) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 3600_000
+    ? value : undefined;
+}
+
+export type ReceiveIssue = 'receive-failed' | 'receive-write' | 'checkpoint-save' | 'checkpoint-reopen';
+
+export type MonitorReport = (ReturnType<typeof monitorProgress> & { resumeKind?: 'live' | 'disk' | 'receipt' })
   | {
       id: string;
       status: 'reconnecting' | 'failed';
-      issue?: ReturnType<typeof abortIssue> | 'integrity' | 'retry-limit' | 'receive-failed' | 'recovery-failed';
+      bytes?: number;
+      durableBytes?: number;
+      waitMs?: number;
+      checkpointMs?: number;
+      issue?: ReturnType<typeof abortIssue> | ReceiveIssue | 'integrity' | 'retry-limit' | 'recovery-failed' | 'resume-rejected';
     };

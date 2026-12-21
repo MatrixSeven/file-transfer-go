@@ -33,11 +33,13 @@ You can also exchange text, paste images, and share your screen over WebRTC.
 
 ## NAS deployment
 
-Devices on the same LAN need no internet-facing port forwarding. Use Docker Compose on x86-64 or the standalone binary on ARM64.
+Devices on the same LAN need no internet-facing port forwarding. Both x86-64 and ARM64 NAS devices support Docker Compose and standalone binaries.
 
-### Docker Compose · x86-64
+### Docker Compose · x86-64 and ARM64
 
-Copy this version of the source to your NAS. Run the following commands from the directory containing [docker-compose.yml](docker-compose.yml). Compose builds the local source and needs internet access to download dependencies on the first build.
+Pull the multi-platform image with `docker pull matrixseven/file-transfer-go:v2.0.0`.
+
+To build from source, copy this version of the source to your NAS. Run the following commands from the directory containing [docker-compose.yml](docker-compose.yml). Compose builds the local source and needs internet access to download dependencies on the first build.
 
 ```bash
 docker compose up -d --build
@@ -62,7 +64,7 @@ docker compose exec file-transfer-go cat /app/data/initial-admin-password
 <details>
 <summary>Standalone binary · ARM64 NAS and other platforms</summary>
 
-The included [Dockerfile](Dockerfile) currently builds for Linux AMD64. For an ARM64 NAS, use the Linux ARM64 executable. Check the [releases](https://github.com/MatrixSeven/file-transfer-go/releases) for your platform or [build from source](#development). Older releases may have a different feature set.
+On an ARM64 NAS, you can run the Linux ARM64 executable directly. Check the [releases](https://github.com/MatrixSeven/file-transfer-go/releases) for your platform or [build from source](#development). Older releases may have a different feature set.
 
 ```bash
 chmod +x ./file-transfer-server-linux-arm64
@@ -132,7 +134,7 @@ Open `/dashboard/` on your instance. For a home NAS, you can enable just file tr
 
 | Section | Controls and data |
 | --- | --- |
-| Overview | Online users, page views, unique visitors, completed files, WebRTC file traffic, and WS egress over 7, 30, or 90 days. |
+| Overview | Browsers with a visible transfer page, page views, unique visitors, completed files, WebRTC file traffic, and WS egress over 7, 30, or 90 days. |
 | Live transfers | Inspect room type, both peers, transport, progress, and speed. Close a room to invalidate its code. |
 | Feature management | Toggle file transfer, text transfer, and screen sharing in the UI. Configure global STUN/TURN servers, WS fallback, and the maximum file size for relaying. |
 | Feature management → Security settings | Require a password to create rooms. A per-type password overrides the global password. If both are empty, creation is unrestricted. Joining a room does not require its creation password. |
@@ -169,6 +171,20 @@ The build script embeds the frontend in the Go binary and writes Linux, macOS, a
 
 The [website and help center](https://github.com/MatrixSeven/file-transfer-go-website) are built and deployed separately. Self-hosting the transfer app requires no website build. Set `CHUAN_WEBSITE_URL` to point the website and help links to your own site.
 
+## Dual licensing
+
+File Transfer Go offers two licensing options. Commercial use under the AGPL requires no separate purchase.
+
+### Open source
+
+[AGPL-3.0-only](LICENSE) allows personal use, NAS deployments, business use, and paid services. When distributing the software, retain the notices and provide source code as required by the license. If you modify the program and run it as a network service, Section 13 requires a prominent offer of free access to that version's Corresponding Source for everyone who interacts with it remotely.
+
+### Commercial license
+
+If you want to distribute a proprietary modified version or offer a modified service while keeping its source private, see the [commercial licensing guide](COMMERCIAL.md#english) and [contact the author](https://x.com/_MatrixSeven) for a separate agreement.
+
+Earlier versions released under MIT remain under MIT. Third-party components retain their own licenses.
+
 ---
 
-[MIT license](LICENSE) · [Release notes](https://github.com/MatrixSeven/file-transfer-go/releases) · [Follow the author](https://x.com/_MatrixSeven) · [Logo SVG](docs/images/swift.svg) · [PNG](docs/images/swift.png)
+[AGPL-3.0 text](LICENSE) · [Commercial license](COMMERCIAL.md#english) · [Release notes](https://github.com/MatrixSeven/file-transfer-go/releases) · [Follow the author](https://x.com/_MatrixSeven) · [Logo SVG](docs/images/swift.svg) · [PNG](docs/images/swift.png)

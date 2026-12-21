@@ -28,6 +28,7 @@ export function connectionStatusView(state: StatusState, role?: 'sender' | 'rece
   if (error && (state.canRetry || (!signaling && phase === 'idle'))) return { title: '连接中断', detail: error, tone: 'error' as const };
   if (phase === 'recovering') return pending('正在重连', '请保持页面打开');
   if (phase === 'relay-connecting') return pending('正在连接 WS 中转', '等待中转通道就绪');
+  if (phase === 'relay-waiting-peer') return pending('等待对方加入中转', '请保持页面打开');
   if (phase === 'signaling' || state.isConnecting) return pending('正在加入房间', '等待服务端确认');
   if (!role) return { title: '未连接', detail: '', tone: 'idle' as const };
   if (!signaling) return { title: '已断开', detail: error ?? '', tone: 'idle' as const };
