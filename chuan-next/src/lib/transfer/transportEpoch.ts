@@ -117,6 +117,7 @@ export class TransportEpochController {
 
 export interface BufferDrainTarget {
   readonly identity: object;
+  readonly dataChannel?: RTCDataChannel;
   isOpen(): boolean;
   getBufferedAmount(): number;
 }
@@ -139,6 +140,7 @@ const systemClock: BufferDrainClock = {
 export interface IdleDrainOptions {
   readonly idleTimeoutMs: number;
   readonly signal: AbortSignal;
+  readonly checkpointRemaining?: () => number;
 }
 
 export interface WaitForTransportBufferDrainOptions {
@@ -270,12 +272,26 @@ export function shutdownCurrentTransport<T extends object>(
   return true;
 }
 
-/**
- * Polling is deliberate: RTCDataChannel.bufferedAmountLowThreshold is shared
- * mutable state, so multiple consumers cannot safely install independent low
- * thresholds. Polling supports concurrent waiters without overwriting channel
- * callbacks while epoch subscriptions provide synchronous switch/close aborts.
- */
+// Files and control messages share one threshold. Wake at the next crossing
+// (the highest outstanding threshold), then re-arm for the remaining waiters.
+const drainThresholds = new WeakMap<RTCDataChannel, Map<() => void, number>>();
+
+function listenForBufferLow(channel: RTCDataChannel, threshold: number, notify: () => void) {
+  let waiters = drainThresholds.get(channel);
+  if (!waiters) {
+    waiters = new Map();
+    drainThresholds.set(channel, waiters);
+  }
+  waiters.set(notify, threshold);
+  channel.addEventListener('bufferedamountlow', notify);
+  channel.bufferedAmountLowThreshold = Math.max(...waiters.values());
+  return () => {
+    channel.removeEventListener('bufferedamountlow', notify);
+    waiters.delete(notify);
+    channel.bufferedAmountLowThreshold = Math.max(0, ...waiters.values());
+  };
+}
+
 export function waitForTransportBufferDrain({
   epochs,
   target,
@@ -319,6 +335,7 @@ export function waitForTransportBufferDrain({
       interval?: ReturnType<typeof setInterval>;
     } = {};
     let unsubscribe: () => void = () => {};
+    let stopListening: (() => void) | undefined;
 
     const cleanup = () => {
       if (timers.timeout !== undefined) {
@@ -328,6 +345,7 @@ export function waitForTransportBufferDrain({
         clock.clearInterval(timers.interval);
       }
       idle?.signal.removeEventListener('abort', onAbort);
+      stopListening?.();
       unsubscribe();
     };
 
@@ -361,7 +379,9 @@ export function waitForTransportBufferDrain({
           if (timers.timeout !== undefined) clock.clearTimeout(timers.timeout);
           timers.timeout = clock.setTimeout(onTimeout, timeoutMs);
         } else if (expired) {
-          failTimeout();
+          const saving = idle?.checkpointRemaining?.() ?? 0;
+          if (saving > 0) timers.timeout = clock.setTimeout(onTimeout, saving);
+          else failTimeout();
         }
       } catch (error) {
         settle(error);
@@ -379,6 +399,8 @@ export function waitForTransportBufferDrain({
     const onTimeout = idle ? () => check(true) : failTimeout;
     idle?.signal.addEventListener('abort', onAbort, { once: true });
     timers.timeout = clock.setTimeout(onTimeout, timeoutMs);
+    // WebSocket needs polling. For RTC it also tracks slow progress between
+    // crossings and covers a missed event, but does not gate the next send.
     timers.interval = clock.setInterval(check, pollIntervalMs);
     unsubscribe = epochs.subscribe((transition) => {
       if (transition.code === 'channel-closed' && transition.previous === target.identity) {
@@ -390,5 +412,9 @@ export function waitForTransportBufferDrain({
         `Transport changed from epoch ${capturedEpoch} to ${transition.epoch}`,
       ));
     });
+    if (target.dataChannel) {
+      stopListening = listenForBufferLow(target.dataChannel, threshold, () => check());
+      check();
+    }
   });
 }

@@ -486,3 +486,21 @@ describe('file tail drain', () => {
     await assert.rejects(promise, expectTransportError('buffer-drain-timeout'));
   });
 });
+
+it('keeps the queue deadline bounded when the receiver is saving', async () => {
+  const epochs = new TransportEpochController();
+  const identity = {};
+  epochs.activate(identity);
+  const clock = new ManualClock();
+  let remaining = 36000;
+  const promise = waitForTransportBufferDrain({
+    epochs, target: target(identity, { open: true, bufferedAmount: 10 }), threshold: 8, clock,
+    idle: { idleTimeoutMs: 30000, signal: new AbortController().signal, checkpointRemaining: () => remaining },
+  });
+  clock.fireTimeouts();
+  assert.equal(clock.timeouts.size, 1);
+  remaining = 0;
+  clock.fireTimeouts();
+  await assert.rejects(promise, expectTransportError('buffer-drain-timeout'));
+  assert.equal(clock.intervals.size, 0);
+});

@@ -57,7 +57,11 @@ export function safeWaitMs(value: unknown) {
 
 export type ReceiveIssue = 'receive-failed' | 'receive-write' | 'checkpoint-save' | 'checkpoint-reopen';
 
-export type MonitorReport = (ReturnType<typeof monitorProgress> & { resumeKind?: 'live' | 'disk' | 'receipt' })
+export type MonitorReport = (ReturnType<typeof monitorProgress> & {
+      resumeKind?: 'live' | 'disk' | 'receipt';
+      checkpointWaitMs?: number;
+      durableBytes?: number;
+    })
   | {
       id: string;
       status: 'reconnecting' | 'failed';

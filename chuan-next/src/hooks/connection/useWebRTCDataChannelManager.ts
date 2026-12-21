@@ -712,6 +712,7 @@ export function useWebRTCDataChannelManager(
       epochs: transportEpochController,
       target: {
         identity: transport,
+        dataChannel: transport instanceof WebSocket ? undefined : transport,
         isOpen: () => transport instanceof WebSocket
           ? transport.readyState === WebSocket.OPEN
           : transport.readyState === 'open',

@@ -3,6 +3,7 @@ import {
   validateCompletionAck,
   type FileSendTransferState,
 } from './fileTransferState.ts';
+import { checkpointWaitMs } from './transferTuning.ts';
 
 export type SendPhase = 'sending' | 'waiting-progress' | 'awaiting-result' | 'delivered' | 'unknown' | 'failed';
 
@@ -16,6 +17,8 @@ export class FileSendSession {
   private currentPhase: SendPhase = 'sending';
   get phase() { return this.currentPhase; }
   private wake?: () => void;
+  private savingChunk = 0;
+  private savingUntil = 0;
   private readonly controller: AbortController;
 
   constructor(state: FileSendTransferState, controller: AbortController) {
@@ -29,10 +32,22 @@ export class FileSendSession {
     this.controller.abort(reason);
   }
 
+  // A save notice can extend an existing wait, never open the flow window.
+  saving(chunk: number, previousMs: number) {
+    if (!Number.isSafeInteger(chunk) || chunk <= Math.max(this.savingChunk, this.state.acknowledgedChunks)
+      || chunk > this.state.sentChunks || chunk >= this.state.metadata.totalChunks
+      || !Number.isSafeInteger(previousMs) || previousMs < 0) return;
+    this.savingChunk = chunk;
+    this.savingUntil = performance.now() + checkpointWaitMs(previousMs);
+  }
+
+  checkpointRemaining = () => Math.max(0, this.savingUntil - performance.now());
+
   progress(payload: unknown) {
     if (this.phase === 'delivered' || this.phase === 'unknown' || this.phase === 'failed') return;
     const previous = this.state.acknowledgedChunks;
     this.state = applyFlowAck(this.state, payload);
+    if (this.state.acknowledgedChunks >= this.savingChunk) this.savingUntil = 0;
     if (this.phase === 'waiting-progress' && this.state.acknowledgedChunks > previous) {
       this.currentPhase = 'sending';
       this.wake?.();
@@ -77,6 +92,11 @@ export class FileSendSession {
         if (next < pending) {
           pending = next;
           timer = setTimeout(expired, timeoutMs);
+          return;
+        }
+        const saving = this.checkpointRemaining();
+        if (saving > 0) {
+          timer = setTimeout(expired, saving);
           return;
         }
         cleanup();

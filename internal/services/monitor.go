@@ -33,7 +33,14 @@ func newMonitorID() string {
 	return hex.EncodeToString(b[:])
 }
 
+type CheckpointSave struct {
+	WaitMs       int64 `json:"waitMs"`
+	ElapsedMs    int64 `json:"elapsedMs"`
+	DurableBytes int64 `json:"durableBytes"`
+}
+
 type Progress struct {
+	Saving     *CheckpointSave              `json:"saving,omitempty"`
 	Diagnostic *database.TransferDiagnostic `json:"diagnostic,omitempty"`
 	LastIssue  string                       `json:"lastIssue,omitempty"`
 	ID         string                       `json:"id"`
@@ -80,23 +87,24 @@ func (ice *MonitorICE) validFor(route string) bool {
 }
 
 type monitorReport struct {
-	ResumeKind   string      `json:"resumeKind"`
-	WaitMs       int64       `json:"waitMs"`
-	CheckpointMs int64       `json:"checkpointMs"`
-	DurableBytes *int64      `json:"durableBytes"`
-	Issue        string      `json:"issue,omitempty"`
-	ICE          *MonitorICE `json:"ice,omitempty"`
-	Active       bool        `json:"active"`
-	Route        string      `json:"route"`
-	ID           string      `json:"id"`
-	Name         string      `json:"maskedName"`
-	Status       string      `json:"status"`
-	Resume       *bool       `json:"resume"`
-	Start        int64       `json:"start"`
-	Bytes        int64       `json:"bytes"`
-	Total        int64       `json:"total"`
-	Speed        int64       `json:"speed"`
-	Done         bool        `json:"done"`
+	CheckpointWaitMs int64       `json:"checkpointWaitMs"`
+	ResumeKind       string      `json:"resumeKind"`
+	WaitMs           int64       `json:"waitMs"`
+	CheckpointMs     int64       `json:"checkpointMs"`
+	DurableBytes     *int64      `json:"durableBytes"`
+	Issue            string      `json:"issue,omitempty"`
+	ICE              *MonitorICE `json:"ice,omitempty"`
+	Active           bool        `json:"active"`
+	Route            string      `json:"route"`
+	ID               string      `json:"id"`
+	Name             string      `json:"maskedName"`
+	Status           string      `json:"status"`
+	Resume           *bool       `json:"resume"`
+	Start            int64       `json:"start"`
+	Bytes            int64       `json:"bytes"`
+	Total            int64       `json:"total"`
+	Speed            int64       `json:"speed"`
+	Done             bool        `json:"done"`
 }
 
 var monitorIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}(:[a-zA-Z0-9_-]{1,128})?$`)
@@ -151,6 +159,7 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) progressU
 		if exists && !p.Done && p.Status != "failed" && p.Status != v.Status && p.attempt == v.ID {
 			room.lastActivity = now
 			p.Status, p.Speed, p.Updated = v.Status, 0, now
+			p.Saving = nil
 			// Never publish arbitrary client errors (they may contain paths or filenames).
 			p.Diagnostic = nil
 			switch v.Issue {
@@ -191,7 +200,10 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) progressU
 
 	offset := v.Start
 	if p.attempt == v.ID {
-		if p.Done || p.Status == "failed" || v.Bytes < p.Bytes || (v.Bytes == p.Bytes && !v.Done) {
+		// Reopening finishes at the same offset. Accept that transition once,
+		// without counting the bytes again or renewing duplicate save notices.
+		reopened := p.Saving != nil && v.CheckpointWaitMs == 0
+		if p.Done || p.Status == "failed" || v.Bytes < p.Bytes || (v.Bytes == p.Bytes && !v.Done && !reopened) {
 			return usage
 		}
 		offset = max(offset, p.Bytes)
@@ -249,6 +261,12 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) progressU
 	room.lastActivity = now
 	p.Bytes, p.Speed, p.Done, p.Updated = v.Bytes, v.Speed, v.Done, now
 	p.Status = "transferring"
+	p.Saving = nil
+	if !v.Done && v.Bytes < v.Total && v.CheckpointWaitMs >= 60000 && v.CheckpointWaitMs <= 600000 &&
+		v.DurableBytes != nil && *v.DurableBytes >= 0 && *v.DurableBytes < v.Bytes {
+		p.Saving = &CheckpointSave{WaitMs: v.CheckpointWaitMs, DurableBytes: *v.DurableBytes}
+		p.Speed = 0
+	}
 	usage.Day = database.Day(now)
 	if v.Done {
 		room.completedFiles++
@@ -263,6 +281,11 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) progressU
 	return usage
 }
 
+func (p Progress) activeAt(now time.Time) bool {
+	age := now.Sub(p.Updated)
+	return p.Status == "transferring" && (age <= monitorIdle || p.Saving != nil && age.Milliseconds() < p.Saving.WaitMs)
+}
+
 func (p Progress) visibleAt(now time.Time) (Progress, bool) {
 	age := now.Sub(p.Updated)
 	switch p.Status {
@@ -270,6 +293,16 @@ func (p Progress) visibleAt(now time.Time) (Progress, bool) {
 		return p, age < 12*time.Second
 	case "failed":
 		return p, age < time.Minute
+	}
+	if p.Saving != nil {
+		if p.activeAt(now) {
+			saving := *p.Saving
+			saving.ElapsedMs = max(0, age.Milliseconds())
+			p.Saving = &saving
+			return p, true
+		}
+		age -= time.Duration(p.Saving.WaitMs) * time.Millisecond
+		p.Saving, p.Status = nil, "paused"
 	}
 	if age > monitorIdle {
 		p.Status, p.Speed = "paused", 0

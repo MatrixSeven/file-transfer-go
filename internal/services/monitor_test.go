@@ -400,3 +400,33 @@ func TestInvalidDiagnosticValuesDoNotReachHistory(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestCheckpointSaveVisibilityAndAccounting(t *testing.T) {
+	room := &WebRTCRoom{kind: "file_transfer"}
+	now := time.Now()
+	durable := int64(50)
+	report := monitorReport{ID: "test:a", Total: 150, Bytes: 100, DurableBytes: &durable, CheckpointWaitMs: 109000}
+	if usage := room.recordProgress(report, now); usage.RTCBytes != 100 {
+		t.Fatal("missing bytes", usage)
+	}
+	p := room.progress["test"]
+	at := now.Add(70 * time.Second)
+	visible, ok := p.visibleAt(at)
+	if !ok || visible.Saving == nil || visible.Saving.ElapsedMs != 70000 || !p.activeAt(at) || visible.Saving.DurableBytes != 50 {
+		t.Fatal("save should remain visible", visible)
+	}
+	if usage := room.recordProgress(report, at); usage.RTCBytes != 0 || room.progress["test"].Updated != now {
+		t.Fatal("a duplicate must not extend the deadline or double count")
+	}
+	if expired, ok := p.visibleAt(now.Add(110 * time.Second)); !ok || expired.Status != "paused" || expired.Saving != nil {
+		t.Fatal("expired save", expired)
+	}
+	report.CheckpointWaitMs = 0
+	if usage := room.recordProgress(report, at); usage.RTCBytes != 0 || room.progress["test"].Saving != nil {
+		t.Fatal("reopened at the same offset", usage)
+	}
+	report.Done, report.Bytes = true, 150
+	if usage := room.recordProgress(report, at); usage.RTCBytes != 50 || usage.Files != 1 {
+		t.Fatal("completion", usage)
+	}
+}

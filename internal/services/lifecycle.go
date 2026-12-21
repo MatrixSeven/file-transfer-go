@@ -74,7 +74,7 @@ func (room *WebRTCRoom) status(now time.Time) string {
 		return "transferring"
 	}
 	for _, p := range room.progress {
-		if p.Status == "transferring" && now.Sub(p.Updated) <= monitorIdle {
+		if p.activeAt(now) {
 			return "transferring"
 		}
 	}

@@ -42,7 +42,9 @@ function FileProgress({
   detailed?: boolean;
 }) {
   const status = file.status ?? (file.done ? "completed" : "transferring");
-  const { label, color } = states[status];
+  const { label, color } = file.saving
+    ? { label: "正在保存还原点", color: "text-blue-700" }
+    : states[status];
   const percent = progressPercent(file);
   const name = file.name || "文件 " + file.id.slice(0, 6);
   const speed = status === "transferring" && file.speed > 0 ? bytes(file.speed) + "/s" : "";
@@ -73,7 +75,12 @@ function FileProgress({
         />
         <span className="shrink-0">{percent}%</span>
       </span>
-      {detailed && (file.diagnostic ? (
+      {detailed && file.saving && (
+        <span className="text-blue-700">
+          已持久化 {bytes(file.saving.durableBytes)} · 本次已等待 {Math.floor(file.saving.elapsedMs / 1000)} 秒 · 等待上限 {Math.ceil(file.saving.waitMs / 1000)} 秒
+        </span>
+      )}
+      {detailed && !file.saving && (file.diagnostic ? (
         <DiagnosticDetails data={file.diagnostic} />
       ) : file.lastIssue && issues[file.lastIssue] && (
         <span className="text-amber-800">最近异常 · {issues[file.lastIssue]}</span>

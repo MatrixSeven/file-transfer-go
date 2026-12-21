@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { FILE_CHUNK_SIZE } from './protocolV2.ts';
-import { calculateTransferTuning, shouldSaveReceiveCheckpoint } from './transferTuning.ts';
+import type { RouteSnapshot } from '../../hooks/connection/networkRoute';
+import { type FastWindow, calculateTransferTuning, checkpointWaitMs, preferFastLan, shouldSaveReceiveCheckpoint } from './transferTuning.ts';
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -99,5 +100,63 @@ describe('rolling receive checkpoints', () => {
     assert.equal(due(32 * MIB, 120_000, 0, 64 * MIB - 1), false);
     assert.equal(due(32 * MIB, 60_000, 0, 64 * MIB), true);
     assert.equal(due(2 * GIB, 60_000, 8 * GIB), false);
+  });
+});
+
+describe('checkpoint timing and fast LAN', () => {
+  it('bounds the wait and adapts to measured reopen costs', () => {
+    assert.deepEqual([0, 37606, 46318, 66102, 500000].map(checkpointWaitMs),
+      [60000, 66409, 79477, 109153, 600000]);
+  });
+
+  function series() {
+    const samples: FastWindow[] = [];
+    let now = 0;
+    return (rtt: number, speed = 28, extra: Partial<RouteSnapshot> = {}, same = false, size = 11 * GIB) => {
+      now += 2000;
+      const route: RouteSnapshot = { kind: 'p2p-lan', confidence: 'likely', privatePair: true,
+        currentRttMs: rtt, transportEpoch: 1, observedAt: now, ...extra };
+      return preferFastLan(samples, size, route, same, 1, now, speed * MIB);
+    };
+  }
+
+  it('tolerates 1 / 10 / 1 ms while requiring sustained high throughput', () => {
+    const sample = series();
+    assert.deepEqual([1, 10, 1, 1, 1, 10, 10].map(rtt => sample(rtt)),
+      [false, false, true, true, true, true, false]);
+    assert.equal(sample(1), false);
+    assert.equal(sample(1), true);
+    assert.equal(sample(1, 20), false);
+    assert.equal(sample(1), false);
+  });
+
+  it('rejects stale or duplicate samples, relays and insufficient speed', () => {
+    for (const invalid of [
+      { kind: 'p2p-direct' }, { kind: 'relay-lan' }, { kind: 'p2p-turn' }, { transportEpoch: 2 },
+      { privatePair: undefined }, { observedAt: 0 }, { observedAt: 4000 },
+    ] as Partial<RouteSnapshot>[]) {
+      const sample = series();
+      sample(1); sample(1);
+      assert.equal(sample(1, 80, invalid), false);
+    }
+    const small = series();
+    const same = series();
+    for (let n = 0; n < 4; n++) {
+      assert.equal(small(1, 30, {}, true, 10 * GIB), false);
+      assert.equal(same(1, 80, { privatePair: undefined }, true), n >= 2);
+    }
+  });
+
+  it('allows fast direct routes of any size without requiring a shared public IP', () => {
+    for (const kind of ['p2p-direct', 'p2p-lan', 'p2p-turn', 'relay-lan', 'relay-wan', 'unknown'] as const) {
+      const sample = series();
+      const direct = kind === 'p2p-direct' || kind === 'p2p-lan';
+      const window = (rtt: number, speed = 31) => sample(rtt, speed, { kind, privatePair: undefined }, false, GIB);
+      assert.deepEqual([window(1), window(10), window(1)], [false, false, direct]);
+      assert.equal(window(1, 30), false);
+      assert.equal(window(1), false);
+      assert.equal(window(11), false);
+      assert.equal(window(12), false);
+    }
   });
 });

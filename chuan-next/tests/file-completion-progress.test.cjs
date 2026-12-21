@@ -69,7 +69,7 @@ function harness(overrides = {}) {
     }
     return fired;
   };
-  return { load, refs, timers, tick, setNow: ms => { now = ms; }, flushEffects: () => { for (const effect of effects.splice(0)) effect(); } };
+  return { load, refs, timers, tick, setNow: ms => { now = ms; }, useWallClock: () => { context.Date = { now: () => now }; }, flushEffects: () => { for (const effect of effects.splice(0)) effect(); } };
 }
 
 function fixture({ size = 729.5 * 1024 * 1024, streamed = true, close = async () => {}, persist = async () => {}, cleanup = async () => {}, notify = true } = {}) {
@@ -457,8 +457,9 @@ test('room monitor offers close only when explicitly allowed by the service', ()
 
 // Use real v2 frames and hashing. Only the clock, network queue and disk are
 // simulated. Set TRANSFER_STRESS_GIB to exercise a full multi-GiB stream.
-async function streamAtRate(size, kibPerSecond, interruptions = 0) {
+async function streamAtRate(size, kibPerSecond, interruptions = 0, lan = false) {
   const p = transferPair();
+  if (lan) p.h.useWallClock();
   const { createEmptyCheckpoint } = p.h.load('lib/transfer/resumeCheckpoint');
   const { TransportEpochController, waitForTransportBufferDrain } = p.h.load('lib/transfer/transportEpoch');
   const { createHash } = require('node:crypto');
@@ -492,7 +493,16 @@ async function streamAtRate(size, kibPerSecond, interruptions = 0) {
       assert.equal(receive.chunks.length, 0, 'streamed file data must never accumulate in memory mode');
       assert.equal(position, saved);
       saved += data.byteLength;
-      p.h.setNow(saved * 1000 / (kibPerSecond * 1024));
+      const now = saved * 1000 / (kibPerSecond * 1024);
+      p.h.setNow(now);
+      if (lan) {
+        const conn = p.peers.receiver.conn;
+        conn.transportMode = 'p2p';
+        conn.routeSnapshot = {
+          kind: lan === 'direct' ? 'p2p-direct' : 'p2p-lan', privatePair: lan !== 'direct', currentRttMs: Math.floor(now / 2000) % 3 === 1 ? 10 : 1, transportEpoch: 1, observedAt: now,
+        };
+        if (lan === 'change' && saved > 2 * 1024 ** 3 + chunkSize) conn.transportMode = 'relay';
+      }
       destination.update(data);
     },
     async truncate(length) { assert.equal(length, saved); },
@@ -522,7 +532,8 @@ async function streamAtRate(size, kibPerSecond, interruptions = 0) {
   await p.peers.sender.message({ type: 'file-request', payload: { fileId: 'stream', maxChunkSize: chunkSize } });
   const conn = p.peers.sender.conn;
   const epochs = new TransportEpochController();
-  epochs.activate(conn);
+  const channel = new EventTarget();
+  epochs.activate(channel);
   const send = conn.sendData;
   let queued = 0;
   let elapsed = 0;
@@ -550,11 +561,15 @@ async function streamAtRate(size, kibPerSecond, interruptions = 0) {
     const started = elapsed;
     const drain = waitForTransportBufferDrain({
       epochs, expectedEpoch, idle, threshold, clock,
-      target: { identity: conn, isOpen: () => true, getBufferedAmount: () => queued },
+      target: { identity: channel, dataChannel: channel, isOpen: () => true, getBufferedAmount: () => queued },
     });
     while (poll) {
       elapsed += 50;
       queued = Math.max(0, queued - kibPerSecond * 1024 / 20);
+      if (queued <= channel.bufferedAmountLowThreshold) {
+        channel.dispatchEvent(new Event('bufferedamountlow'));
+        assert.equal(poll, undefined, 'the event must wake the sender before the next poll');
+      }
       if (timeout?.at <= elapsed) timeout.fn();
       poll?.();
     }
@@ -661,7 +676,7 @@ for (const failure of ['close', 'persist', 'reopen', 'disconnect', 'switch-on-re
       'switch-on-reopen': ['close', 'persist', 'reopen', 'abort'],
     }[failure]);
     assert.deepEqual(persisted, ['close', 'persist'].includes(failure) ? [0] : [0, count * chunkSize]);
-    assert.deepEqual(p.calls.map(m => m.type), peer.conn.transportEpoch === 1 ? ['file-error'] : []);
+    assert.deepEqual(p.calls.map(m => m.type), peer.conn.transportEpoch === 1 ? ['file-checkpoint', 'file-error'] : ['file-checkpoint']);
     assert.equal(p.files.length, 0);
   });
 }
@@ -683,6 +698,21 @@ if (process.env.TRANSFER_STRESS_GIB) test('a fast stream rolls at the first full
   t.diagnostic(JSON.stringify(stats));
   assert.equal(stats.savedCheckpoints, 2);
   assert.equal(stats.maxCheckpointGap, Math.ceil(2 * 1024 ** 3 / (240 * 1024)) * 240 * 1024);
+});
+
+if (process.env.TRANSFER_STRESS_GIB) test('fast direct P2P skips the 2 GiB rotation even below 10 GiB', async t => {
+  const stats = await streamAtRate(2 * 1024 ** 3 + 1024 ** 2, 50 * 1024, 0, 'direct');
+  t.diagnostic(JSON.stringify(stats));
+  assert.equal(stats.savedCheckpoints, 1);
+});
+
+if (process.env.TRANSFER_STRESS_GIB) test('private fast LAN skips rotation but saves after leaving LAN', async t => {
+  for (const lan of [true, 'change']) {
+    const stats = await streamAtRate(10 * 1024 ** 3 + 1024 ** 2, 100 * 1024, 0, lan);
+    t.diagnostic(JSON.stringify({ lan, ...stats }));
+    assert.equal(stats.savedCheckpoints, lan === true ? 1 : 5);
+    if (lan === 'change') assert.equal(stats.maxCheckpointGap, 8740 * 240 * 1024);
+  }
 });
 
 for (const mode of ['frame-send', 'queue-full', 'ack-timeout', 'short-pause']) {
@@ -713,7 +743,7 @@ for (const mode of ['frame-send', 'queue-full', 'ack-timeout', 'short-pause']) {
         received += data.byteLength;
         // After 17 chunks the clock is due but the new prefix is still under 4 MiB.
         if (received === 17 * chunkSize) p.h.setNow(60_000);
-        if (received === 35 * chunkSize) p.h.setNow(120_000);
+        if (received === 35 * chunkSize) p.h.setNow(mode === 'short-pause' ? 166318 : 120_000);
       },
       async truncate(length) { received = length; },
       async seek() { assert.fail('live recovery must not seek'); },
@@ -731,6 +761,11 @@ for (const mode of ['frame-send', 'queue-full', 'ack-timeout', 'short-pause']) {
     const { sender } = p.peers;
     await sender.message({ type: 'file-request', payload: { fileId: 'resume', maxChunkSize: chunkSize } });
     p.sender.trackSentFile(file, 'resume');
+    if (mode === 'ack-timeout') {
+      // Legacy receivers send no checkpoint notice.
+      const send = p.peers.receiver.conn.sendMessage;
+      p.peers.receiver.conn.sendMessage = m => m.type === 'file-checkpoint' || send(m);
+    }
     const sent = sender.conn.sendData;
     let attempted = 0;
     sender.conn.sendData = (data, epoch, full) => {
@@ -751,6 +786,13 @@ for (const mode of ['frame-send', 'queue-full', 'ack-timeout', 'short-pause']) {
         p.h.setNow(90000);
         p.h.tick(30000);
         await sending;
+      } else {
+        p.h.setNow(90000);
+        assert.equal(p.h.tick(30000), 1);
+        await flush();
+        assert.equal(p.calls.some(m => m.type === 'file-abort'), false);
+        assert.equal(attempted, 274, 'the notice must not open the send window');
+        p.h.setNow(106318);
       }
       hold.resolve();
     }
@@ -760,7 +802,11 @@ for (const mode of ['frame-send', 'queue-full', 'ack-timeout', 'short-pause']) {
     assert.equal(closed, opened + 1);
     assert.deepEqual(checkpoints, mode === 'ack-timeout' ? [0, 18, 301] : [0, 18, 36, 301]);
     const issue = reports.find(r => r.issue);
-    if (mode === 'short-pause') assert.equal(issue, undefined);
+    if (mode === 'short-pause') {
+      assert.equal(issue, undefined);
+      assert.deepEqual(reports.filter(r => r.checkpointWaitMs).map(r => r.checkpointWaitMs), [60000, 79477]);
+      assert.deepEqual(p.calls.filter(m => m.type === 'file-checkpoint').map(m => m.payload.previousMs), [0, 46318]);
+    }
     else {
       assert.equal(issue.issue, mode);
       assert.equal(issue.bytes, (mode === 'ack-timeout' ? 274 : 21) * chunkSize);
@@ -1058,4 +1104,29 @@ test('rejection of live recovery aborts only the temporary stream and preserves 
   assert.deepEqual(steps,['abort']);
   assert.equal(f.runtime.pendingStreamWriters.size, 0);
   assert.equal(f.reports.at(-1).issue,'resume-rejected');
+});
+
+test('a late save notice extends only the matching wait, never acknowledges data or renews on replay', async () => {
+  for (const tail of [false, true]) {
+    const h = harness();
+    const { FileSendSession } = h.load('lib/transfer/fileSendSession');
+    const state = { acknowledgedChunks: 4, sentChunks: 10, metadata: { totalChunks: tail ? 10 : 20 },
+      sentBytes: 100, acknowledgedBytes: 40 };
+    const flow = new FileSendSession(state, new AbortController());
+    const pending = tail ? flow.submitted(() => 0, 30000) : flow.waitForProgress(30000);
+    h.setNow(10000);
+    flow.saving(4, 66102);
+    flow.saving(11, 66102);
+    assert.equal(flow.checkpointRemaining(), 0);
+    flow.saving(6, 66102);
+    h.setNow(30000);
+    flow.saving(6, 500000);
+    assert.equal(h.tick(30000), 1);
+    assert.equal(flow.checkpointRemaining(), 89153);
+    assert.equal(flow.state.acknowledgedChunks, 4);
+    h.setNow(119153);
+    assert.equal(h.tick(89153), 1);
+    await assert.rejects(pending, tail ? /结果未知/ : /进度长时间未更新/);
+    assert.equal(h.timers.size, 0);
+  }
 });

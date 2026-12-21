@@ -1,4 +1,5 @@
 import { FILE_CHUNK_SIZE } from './protocolV2.ts';
+import type { RouteSnapshot } from '../../hooks/connection/networkRoute';
 
 const MIB = 1024 * 1024;
 const FLOW_ACK_BYTES_NORMAL = 16 * MIB;
@@ -10,6 +11,44 @@ const CHECKPOINT_MIN_BYTES = 4 * MIB;
 const CHECKPOINT_MAX_BYTES = 2 * 1024 * MIB;
 const CHECKPOINT_INTERVAL_MS = 60_000;
 const GIB = 1024 * MIB;
+
+export function checkpointWaitMs(previousMs = 0): number {
+  return Math.min(600_000, Math.max(60_000, Math.ceil(previousMs * 1.5 + 10_000)));
+}
+
+export interface FastWindow {
+  observedAt: number;
+  lowRtt: boolean;
+  speed: number;
+}
+
+// Keep just three fast windows. An occasional RTT spike should not force
+// an expensive reopen, and the same ICE observation must not vote twice.
+export function preferFastLan(
+  samples: FastWindow[],
+  fileSize: number,
+  route: RouteSnapshot | undefined,
+  sameEgress: boolean,
+  epoch: number,
+  now: number,
+  speed: number | undefined,
+): boolean {
+  // A fast direct route can skip rotations without relabelling it as LAN.
+  const likelyLan = route?.kind === 'p2p-lan' && (route.privatePair || sameEgress);
+  const minimum = fileSize > 10 * GIB && likelyLan ? 20 * MIB : 30 * MIB;
+  if (!route || (route.kind !== 'p2p-lan' && route.kind !== 'p2p-direct')
+    || route.transportEpoch !== epoch || now < route.observedAt || now - route.observedAt > 5000
+    || (speed !== undefined && !(speed > minimum))) {
+    samples.length = 0;
+    return false;
+  }
+  if (speed !== undefined && samples.at(-1)?.observedAt !== route.observedAt) {
+    samples.push({ observedAt: route.observedAt, lowRtt: (route.currentRttMs ?? Infinity) < 5, speed });
+    if (samples.length > 3) samples.shift();
+  }
+  return samples.length === 3 && samples.every(s => s.speed > minimum)
+    && samples.filter(s => s.lowRtt).length >= 2;
+}
 
 // Each chunk is already written. Only rotate the writer at a complete chunk
 // boundary, leaving the final close to the verified completion path.

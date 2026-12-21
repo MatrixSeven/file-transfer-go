@@ -1,3 +1,4 @@
+import type { FastWindow } from '@/lib/transfer/transferTuning';
 import type { FileSendSession } from '@/lib/transfer/fileSendSession';
 import type { FileMetadataV2 } from '@/lib/transfer/protocolV2';
 import type { FileReceiveTransferState } from '@/lib/transfer/fileTransferState';
@@ -13,6 +14,7 @@ import { IntegrityCheckpointCache } from '../../lib/transfer/integrityCheckpoint
 import { FileTransferEvents } from './fileTransferEvents.ts';
 
 export interface FileReceiveProgress extends TransferStatus {
+  fastLanSamples: FastWindow[];
   progress: number;
   fileSize: number;
   startTime: number;
@@ -49,7 +51,7 @@ export interface ReceivingFile {
   completionOnly: boolean;
 }
 
-export type LiveContinuation = Pick<ReceivingFile, 'durableCheckpoint' | 'lastCheckpointAt' | 'retriesAtCheckpoint'>;
+export type LiveContinuation = Pick<ReceivingFile, 'durableCheckpoint' | 'lastCheckpointAt' | 'checkpointMs' | 'retriesAtCheckpoint'>;
 
 interface PendingStreamWriter {
   continuation?: LiveContinuation;

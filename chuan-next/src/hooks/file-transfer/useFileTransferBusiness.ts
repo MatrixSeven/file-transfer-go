@@ -19,7 +19,7 @@ import {
   calculateLocalFileChunkLimit,
   negotiateFileChunkSize,
 } from '@/lib/transfer/fileChunkNegotiation';
-import { calculateTransferTuning, shouldSaveReceiveCheckpoint } from '@/lib/transfer/transferTuning';
+import { calculateTransferTuning, checkpointWaitMs, preferFastLan, shouldSaveReceiveCheckpoint } from '@/lib/transfer/transferTuning';
 import {
   FileIntegrityError,
   ZERO_INTEGRITY_HASH,
@@ -410,6 +410,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             retriesAtCheckpoint: continuation?.retriesAtCheckpoint ?? 0,
             durableCheckpoint,
             lastCheckpointAt: continuation?.lastCheckpointAt ?? performance.now(),
+            checkpointMs: continuation?.checkpointMs,
             flowAckInterval: tuning.flowAckIntervalChunks,
             writeChain: Promise.resolve(),
             completionOnly: acceptedCompletionOnly,
@@ -431,6 +432,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
             ? Math.min(99.9, (protocolState.committedChunks / metadata.totalChunks) * 100)
             : 0;
           runtime.receiveProgress.set(metadata.id, {
+            fastLanSamples: [],
             fileId: metadata.id,
             fileName: metadata.name,
             totalChunks: metadata.totalChunks,
@@ -489,6 +491,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         break;
       }
 
+      case 'file-checkpoint':
       case 'file-complete-ack':
       case 'file-error':
       case 'file-flow-ack': {
@@ -497,7 +500,9 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         if (!flow || flow.state.generation !== generation
           || flow.state.transportEpoch !== connectionRef.current.transportEpoch) break;
         try {
-          if (message.type === 'file-error' || message.payload.success === false) {
+          if (message.type === 'file-checkpoint') {
+            flow.saving(message.payload.committedChunks, message.payload.previousMs);
+          } else if (message.type === 'file-error' || message.payload.success === false) {
             const reason = message.payload.error;
             flow.fail(new Error(typeof reason === 'string' ? reason : '接收方拒绝了文件'));
           } else if (message.type === 'file-flow-ack') {
@@ -570,7 +575,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
               registerWriter: () => {
                 takeReceiveFile(fileId, generation);
                 return registerPendingWriter(fileId, streamWriter, streamHandle, expected, receive.transportEpoch, {
-                  durableCheckpoint, lastCheckpointAt, retriesAtCheckpoint: retriesAtCheckpoint + 1,
+                  durableCheckpoint, lastCheckpointAt, checkpointMs: receive.checkpointMs, retriesAtCheckpoint: retriesAtCheckpoint + 1,
                 });
               },
               sendRequest: ownerGeneration => sendTrackedResumeRequest(
@@ -799,8 +804,10 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
       assertCurrentOwner();
       const nextProtocolState = await commitReceivedChunk(fileInfo.protocolState, frame);
       assertCurrentOwner();
+      const progressInfo = runtime.receiveProgress.get(fileId);
+      let savedCheckpoint = false;
+      const { streamWriter: activeWriter, streamHandle } = fileInfo;
       if (nextProtocolState.streaming) {
-        const { streamWriter: activeWriter, streamHandle } = fileInfo;
         if (!activeWriter || !streamHandle) throw new Error('流式接收缺少有效写入器或文件句柄');
         const writePayload: Uint8Array<ArrayBuffer> = frame.payload.buffer instanceof ArrayBuffer
           ? new Uint8Array(
@@ -816,28 +823,63 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
           data: writePayload,
         });
         assertCurrentOwner();
-        if (shouldSaveReceiveCheckpoint({
-          fileSize: fileInfo.metadata.size,
-          committedBytes: nextProtocolState.committedBytes,
-          checkpointBytes: fileInfo.durableCheckpoint.committedBytes,
-          elapsedMs: performance.now() - fileInfo.lastCheckpointAt,
-        })) {
-          stage = 'checkpoint-save';
-          const started = performance.now();
-          await closeAndSaveCheckpoint(fileInfo, nextProtocolState, events.progressUpdate);
-          assertCurrentOwner();
-          stage = 'checkpoint-reopen';
-          const replacementWriter = await streamHandle.createWritable({ keepExistingData: true });
-          if (!isCurrentOwner()) {
-            await discardStaleWriter(runtime, fileId, replacementWriter);
-            return;
-          }
-          fileInfo.streamWriter = replacementWriter;
-          fileInfo.lastCheckpointAt = performance.now();
-          fileInfo.checkpointMs = Math.round(fileInfo.lastCheckpointAt - started);
-        }
       } else {
         fileInfo.chunks[chunkIndex] = frame.payload.slice().buffer;
+      }
+
+      const conn = connectionRef.current;
+      let skipCheckpoint = false;
+      if (progressInfo) {
+        const sampledAt = Date.now();
+        const elapsed = sampledAt - progressInfo.speedWindowStart;
+        progressInfo.speedWindowBytes += frame.payload.byteLength;
+        const speed = elapsed >= SPEED_WINDOW_MS ? progressInfo.speedWindowBytes * 1000 / elapsed : undefined;
+        if (nextProtocolState.streaming) {
+          const fresh = conn.transportMode === 'p2p' && sampledAt - progressInfo.lastChunkTime < SPEED_WINDOW_MS;
+          skipCheckpoint = preferFastLan(
+            progressInfo.fastLanSamples, progressInfo.fileSize, fresh ? conn.routeSnapshot : undefined,
+            conn.serverNetworkHint?.sameEgress, ownerScope.transportEpoch, sampledAt, speed,
+          );
+        }
+        progressInfo.lastChunkTime = sampledAt;
+        if (speed !== undefined) {
+          progressInfo.lastReportedSpeed = speed;
+          progressInfo.lastReportedEta = (progressInfo.fileSize - nextProtocolState.committedBytes) / speed;
+          progressInfo.speedWindowBytes = 0;
+          progressInfo.speedWindowStart = sampledAt;
+        }
+      }
+
+      if (nextProtocolState.streaming && streamHandle && !skipCheckpoint && shouldSaveReceiveCheckpoint({
+        fileSize: fileInfo.metadata.size,
+        committedBytes: nextProtocolState.committedBytes,
+        checkpointBytes: fileInfo.durableCheckpoint.committedBytes,
+        elapsedMs: performance.now() - fileInfo.lastCheckpointAt,
+      })) {
+        stage = 'checkpoint-save';
+        const started = performance.now();
+        const previousMs = fileInfo.checkpointMs ?? 0;
+        conn.sendMessage({
+          type: 'file-checkpoint',
+          payload: { fileId, generation: ownerScope.generation, committedChunks: nextProtocolState.committedChunks, previousMs },
+        }, CHANNEL_NAME, ownerScope.transportEpoch);
+        conn.reportProgress?.({
+          ...monitorProgress(nextProtocolState, 0),
+          checkpointWaitMs: checkpointWaitMs(previousMs),
+          durableBytes: fileInfo.durableCheckpoint.committedBytes,
+        });
+        await closeAndSaveCheckpoint(fileInfo, nextProtocolState, events.progressUpdate);
+        assertCurrentOwner();
+        stage = 'checkpoint-reopen';
+        const replacementWriter = await streamHandle.createWritable({ keepExistingData: true });
+        if (!isCurrentOwner()) {
+          await discardStaleWriter(runtime, fileId, replacementWriter);
+          return;
+        }
+        fileInfo.streamWriter = replacementWriter;
+        fileInfo.lastCheckpointAt = performance.now();
+        fileInfo.checkpointMs = Math.round(fileInfo.lastCheckpointAt - started);
+        savedCheckpoint = true;
       }
 
       assertCurrentOwner();
@@ -861,25 +903,13 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         if (!ackSent) throw new Error('无法发送接收进度确认，传输通道可能已切换');
       }
 
-      const progressInfo = runtime.receiveProgress.get(fileId);
       if (!progressInfo) return;
       const rawProgress = progressInfo.totalChunks > 0
         ? (nextProtocolState.committedChunks / progressInfo.totalChunks) * 100
         : 0;
       progressInfo.progress = Math.min(99.9, rawProgress);
       const now = Date.now();
-      progressInfo.speedWindowBytes += frame.payload.byteLength;
-      progressInfo.lastChunkTime = now;
-      const windowElapsed = now - progressInfo.speedWindowStart;
-      if (windowElapsed >= SPEED_WINDOW_MS && windowElapsed > 0) {
-        const speedBps = (progressInfo.speedWindowBytes / windowElapsed) * 1000;
-        const remainingBytes = Math.max(0, progressInfo.fileSize - nextProtocolState.committedBytes);
-        progressInfo.lastReportedSpeed = speedBps;
-        progressInfo.lastReportedEta = speedBps > 0 ? remainingBytes / speedBps : 0;
-        progressInfo.speedWindowBytes = 0;
-        progressInfo.speedWindowStart = now;
-      }
-      const reportSpeed = now - progressInfo.lastSpeedReportTime >= SPEED_REPORT_INTERVAL_MS;
+      const reportSpeed = savedCheckpoint || now - progressInfo.lastSpeedReportTime >= SPEED_REPORT_INTERVAL_MS;
       const emitProgress = rawProgress >= 100
         || now - progressInfo.lastProgressEmitTime >= PROGRESS_EMIT_INTERVAL_MS
         || progressInfo.progress - progressInfo.lastProgressEmitProgress >= PROGRESS_EMIT_MIN_DELTA;
@@ -1180,6 +1210,7 @@ export function useFileTransferBusiness(connection: WebRTCConnection) {
         waitStarted = performance.now();
         await connectionRef.current.waitForBufferDrain(BUFFER_HIGH_WATER, expectedEpoch, {
           idleTimeoutMs: FILE_DRAIN_IDLE_MS,
+          checkpointRemaining: flow.checkpointRemaining,
           signal: generationController.signal,
         });
 

@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { getEventListeners } = require('node:events');
 const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,9 +17,10 @@ class Socket {
   send(data) { this.sent.push(data); queueMicrotask(() => this.peer?.onmessage?.({ data })); }
   close() { this.readyState = Socket.CLOSED; }
 }
-class Channel {
+class Channel extends EventTarget {
   readyState = 'connecting';
   bufferedAmount = 0;
+  bufferedAmountLowThreshold = 0;
   sent = [];
   open() { this.readyState = 'open'; this.onopen?.(); }
   send(data) { this.sent.push(data); queueMicrotask(() => this.peer?.onmessage?.({ data })); }
@@ -684,6 +686,63 @@ for (const route of ['p2p', 'relay']) test(`${route} tracks only bytes queued th
   next.bufferedAmount = 8192;
   assert.equal(second(), 0);
   assert.equal(e.manager.captureBufferedSend()(), 8192);
+});
+
+test('P2P wakes concurrent senders at their own thresholds without a timer tick', async () => {
+  const { manager, channel } = endpoint();
+  channel.open();
+  channel.bufferedAmount = 12;
+  const drain = threshold => manager.waitForBufferDrain(threshold, manager.transportEpoch);
+  const file = drain(8);
+  const control = drain(2);
+  const otherFile = drain(8);
+  const notify = () => channel.dispatchEvent(new Event('bufferedamountlow'));
+  const listeners = () => getEventListeners(channel, 'bufferedamountlow').length;
+  assert.equal(channel.bufferedAmountLowThreshold, 8);
+  notify(); // A queued event may arrive after another send refills the buffer.
+  assert.equal(listeners(), 3);
+  channel.bufferedAmount = 8;
+  notify();
+  await Promise.all([file, otherFile]);
+  assert.equal(channel.bufferedAmountLowThreshold, 2);
+  assert.equal(listeners(), 1);
+  channel.bufferedAmount = 0;
+  notify();
+  await control;
+  assert.equal(listeners(), 0);
+  assert.equal(channel.bufferedAmountLowThreshold, 0);
+});
+
+test('P2P releases drain listeners on timeout and channel replacement', async () => {
+  const { manager, channel, timers } = endpoint();
+  channel.open();
+  channel.bufferedAmount = 12;
+  const timedOut = manager.waitForBufferDrain(8);
+  timers.findLast(t => !t.interval && !t.cancelled && t.delay === 5000).callback();
+  await assert.rejects(timedOut, { code: 'buffer-drain-timeout' });
+  assert.equal(getEventListeners(channel, 'bufferedamountlow').length, 0);
+
+  const pending = manager.waitForBufferDrain(8);
+  manager.createDataChannel({ createDataChannel: () => new Channel() }, 'sender');
+  await assert.rejects(pending, { code: 'transport-changed' });
+  assert.equal(getEventListeners(channel, 'bufferedamountlow').length, 0);
+});
+
+test('P2P cancellation re-arms the next threshold and close removes the last listener', async () => {
+  const { manager, channel } = endpoint();
+  channel.open();
+  channel.bufferedAmount = 12;
+  const cancel = new AbortController();
+  const control = manager.waitForBufferDrain(2);
+  const file = manager.waitForBufferDrain(8, manager.transportEpoch, {
+    idleTimeoutMs: 30000, signal: cancel.signal,
+  });
+  cancel.abort(new Error('cancelled'));
+  await assert.rejects(file, /cancelled/);
+  assert.equal(channel.bufferedAmountLowThreshold, 2);
+  channel.close();
+  await assert.rejects(control, { code: 'channel-closed' });
+  assert.equal(getEventListeners(channel, 'bufferedamountlow').length, 0);
 });
 
 for (const route of ['p2p', 'relay']) test(`${route} drains the actual selected queue and stops on cancellation`, async () => {

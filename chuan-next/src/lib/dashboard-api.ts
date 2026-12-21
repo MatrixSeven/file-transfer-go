@@ -80,6 +80,7 @@ export interface TransferDiagnostic {
 }
 
 export interface RoomTransfer {
+  saving?: { durableBytes: number; elapsedMs: number; waitMs: number };
   diagnostic?: TransferDiagnostic;
   id: string;
   name?: string;
