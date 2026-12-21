@@ -33,11 +33,13 @@
 
 ## NAS 私有部署
 
-在同一局域网内互传文件，无需向公网开放端口。x86-64 NAS 可以用 Docker Compose，ARM64 NAS 可直接运行单文件程序。
+在同一局域网内互传文件，无需向公网开放端口。x86-64 和 ARM64 NAS 均可使用 Docker Compose 或单文件程序。
 
-### Docker Compose · x86-64
+### Docker Compose · x86-64 和 ARM64
 
-将本版本源码放到 NAS，在含有 [docker-compose.yml](docker-compose.yml) 的目录运行以下命令。Compose 会从当前源码构建镜像，首次构建需要联网下载依赖。
+可直接拉取双架构镜像 `docker pull matrixseven/file-transfer-go:v2.0.0`。
+
+如需从源码构建，将本版本源码放到 NAS，在含有 [docker-compose.yml](docker-compose.yml) 的目录运行以下命令。Compose 会从当前源码构建镜像，首次构建需要联网下载依赖。
 
 ```bash
 docker compose up -d --build
@@ -62,7 +64,7 @@ docker compose exec file-transfer-go cat /app/data/initial-admin-password
 <details>
 <summary>单文件部署 · ARM64 NAS 等平台</summary>
 
-仓库的 [Dockerfile](Dockerfile) 当前编译 Linux AMD64 程序。ARM64 NAS 请使用对应的 Linux ARM64 二进制。可从[发布页](https://github.com/MatrixSeven/file-transfer-go/releases)选择对应版本，或按[本地开发](#本地开发)从源码构建。旧版本功能可能有所不同。
+ARM64 NAS 可直接运行 Linux ARM64 二进制文件。可从[发布页](https://github.com/MatrixSeven/file-transfer-go/releases)选择对应版本，或按[本地开发](#本地开发)从源码构建。旧版本功能可能有所不同。
 
 ```bash
 chmod +x ./file-transfer-server-linux-arm64
@@ -132,7 +134,7 @@ flowchart LR
 
 | 菜单 | 可查看或配置的内容 |
 | --- | --- |
-| 数据概览 | 在线人数、访问量、独立访客、完成文件数、WebRTC 文件流量和 WS 出站流量，支持 7、30、90 天趋势。 |
+| 数据概览 | 前台在线浏览器数、访问量、独立访客、完成文件数、WebRTC 文件流量和 WS 出站流量，支持 7、30、90 天趋势。 |
 | 传输监控 | 查看房间类型、双方连接、通道、进度和速度，必要时关闭房间并使取件码失效。 |
 | 功能管理 | 分别开关文件传输、文本传输和桌面共享入口。可配置全局 STUN/TURN、WS 回退策略和中转单文件上限。 |
 | 功能管理 → 安全设置 | 控制创建房间时的密码验证。独立密码优先，留空则沿用全局密码。两者都为空时可免密创建，加入房间无需输入创建密码。 |
@@ -169,6 +171,20 @@ go vet ./...
 
 [官网与帮助文档](https://github.com/MatrixSeven/file-transfer-go-website) 独立构建和部署。自建传输服务无需构建官网，设置 `CHUAN_WEBSITE_URL` 即可将官网和帮助入口指向自己的站点。
 
+## 双授权
+
+文件快传采用双授权。遵守 AGPL 即可商用，无需另购商业授权。
+
+### 开源授权
+
+[AGPL-3.0-only](LICENSE) 允许个人自用、NAS 部署、企业使用和收费运营。分发软件时，请按许可证要求保留相关声明并提供对应源码。如果你修改了程序并通过网络提供服务，须按第 13 条在显著位置提供入口，让所有与修改版远程交互的用户都能免费获取该版本的对应源码。
+
+### 商业授权
+
+如果你需要闭源分发修改版，或希望运营修改版但不向远程用户提供对应源码，请查看[商业授权说明](COMMERCIAL.md)并[联系作者](https://x.com/_MatrixSeven)另行签约。
+
+此前按 MIT 发布的版本仍适用原许可。第三方组件保留各自的许可证。
+
 ---
 
-[MIT 许可证](LICENSE) · [更新记录](https://github.com/MatrixSeven/file-transfer-go/releases) · [关注作者](https://x.com/_MatrixSeven) · [Logo SVG](docs/images/swift.svg) · [PNG](docs/images/swift.png)
+[AGPL-3.0 原文](LICENSE) · [商业授权](COMMERCIAL.md) · [更新记录](https://github.com/MatrixSeven/file-transfer-go/releases) · [关注作者](https://x.com/_MatrixSeven) · [Logo SVG](docs/images/swift.svg) · [PNG](docs/images/swift.png)

@@ -143,16 +143,15 @@ func (o *Operations) Maintain() func() {
 }
 
 type presencePage struct {
-	at           time.Time
-	seq          uint64
-	hidden, left bool
+	at                    time.Time
+	seq                   uint64
+	visitDay              string
+	hidden, left, unknown bool
 }
 
 type presenceCounts struct {
 	foreground, background, unknown int
 }
-
-func (c presenceCounts) total() int { return c.foreground + c.background + c.unknown }
 
 func (o *Operations) prune(now time.Time) presenceCounts {
 	o.mu.Lock()
@@ -169,7 +168,7 @@ func (o *Operations) prune(now time.Time) presenceCounts {
 				continue
 			}
 			switch {
-			case tab == "":
+			case page.unknown:
 				legacy = true
 			case page.hidden:
 				hidden = true
@@ -272,9 +271,10 @@ var visitorID = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
 
 func (o *Operations) Presence(w http.ResponseWriter, r *http.Request) {
 	var v struct {
-		ID, Tab             string
-		View, Hidden, Leave bool
-		Seq                 uint64
+		ID, Tab     string
+		View, Leave bool
+		Hidden      *bool
+		Seq         uint64
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 512)).Decode(&v) != nil || !visitorID.MatchString(v.ID) ||
 		(v.Tab != "" && (!visitorID.MatchString(v.Tab) || v.Seq == 0)) {
@@ -282,6 +282,12 @@ func (o *Operations) Presence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
+	day := database.Day(now)
+	page := presencePage{
+		at: now, seq: v.Seq, left: v.Leave,
+		hidden:  v.Hidden != nil && *v.Hidden,
+		unknown: v.Tab == "" || v.Hidden == nil,
+	}
 	o.mu.Lock()
 	pages := o.seen[v.ID]
 	if pages == nil {
@@ -291,12 +297,20 @@ func (o *Operations) Presence(w http.ResponseWriter, r *http.Request) {
 	prev := pages[v.Tab]
 	// Keep pagehide as a short-lived tombstone. A slow request from the
 	// previous tab state must not put a closed page back online.
-	if v.Tab == "" || v.Seq > prev.seq {
-		pages[v.Tab] = presencePage{at: now, seq: v.Seq, hidden: v.Hidden, left: v.Leave}
+	fresh := v.Tab == "" || v.Seq > prev.seq
+	// Hidden heartbeats can cross midnight without a new visit.
+	page.visitDay = prev.visitDay
+	visible := fresh && !page.hidden && !page.unknown
+	record := !v.Leave && (v.View || (visible && prev.visitDay != day))
+	if record {
+		page.visitDay = day
+	}
+	if fresh {
+		pages[v.Tab] = page
 	}
 	o.mu.Unlock()
-	if !v.Leave && (v.View || prev.at.IsZero() || database.Day(prev.at) != database.Day(now)) {
-		if err := database.RecordVisit(o.db, database.Day(now), v.ID, v.View); err != nil {
+	if record {
+		if err := database.RecordVisit(o.db, day, v.ID, v.View); err != nil {
 			w.WriteHeader(500)
 			return
 		}
@@ -442,6 +456,6 @@ func (o *Operations) Snapshot(days int) (map[string]any, error) {
 		}
 	}
 	p := o.policy.Load()
-	return map[string]any{"online": online.total(), "foreground": online.foreground, "background": online.background, "unknown": online.unknown,
+	return map[string]any{"online": online.foreground, "foreground": online.foreground, "background": online.background, "unknown": online.unknown,
 		"history": rows, "bps": b / 5, "quota": p.Quota, "rate": p.Rate, "limit": p.Rooms}, nil
 }

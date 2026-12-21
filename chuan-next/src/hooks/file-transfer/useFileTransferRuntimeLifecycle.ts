@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { WebRTCConnection } from '../connection/types';
+import { closeAndSaveCheckpoint } from './saveReceivedFile';
 import { disposeWriter } from '@/lib/transfer/writerOwnership';
 import type { FileTransferRuntime } from './fileTransferRuntime';
 
@@ -51,17 +52,39 @@ export function useFileTransferRuntimeLifecycle(
     return barrier;
   }, [runtime]);
 
+  const takeReceiveFile = useCallback((fileId: string, generation?: string) => {
+    const file = runtime.receivingFiles.get(fileId);
+    if (!file || (generation !== undefined && file.protocolState.generation !== generation)) return;
+    runtime.receivingFiles.delete(fileId);
+    runtime.receiveProgress.delete(fileId);
+    if (runtime.activeReceiveFile === fileId) runtime.activeReceiveFile = null;
+    if (runtime.activeMemoryReceiveFile === fileId) runtime.activeMemoryReceiveFile = null;
+    return file;
+  }, [runtime]);
+
   const disposeReceiveFile = useCallback(async (
     fileId: string,
     generation?: string,
     reason: unknown = new Error('receive transfer disposed'),
+    savePrefix = false,
   ): Promise<boolean> => {
-    const fileInfo = runtime.receivingFiles.get(fileId);
-    if (!fileInfo || (generation !== undefined && fileInfo.protocolState.generation !== generation)) {
-      return false;
-    }
-    runtime.receivingFiles.delete(fileId);
+    const fileInfo = takeReceiveFile(fileId, generation);
+    if (!fileInfo) return false;
     await fileInfo.writeChain.catch(() => undefined);
+    const state = fileInfo.protocolState;
+    // A real transport change ends this writer. Commit only verified chunks,
+    // never an unverified final file or bytes from an in-flight write.
+    if (savePrefix && fileInfo.streamWriter && state.phase === 'receiving'
+      && state.committedBytes > fileInfo.durableCheckpoint.committedBytes
+      && state.committedBytes < state.metadata.size) {
+      try {
+        await fileInfo.streamWriter.truncate(state.committedBytes);
+        await closeAndSaveCheckpoint(fileInfo, state, runtime.events.progressUpdate);
+        return true;
+      } catch (error) {
+        console.warn('[文件传输] 未能保存中断位置，将沿用上次持久化断点', error);
+      }
+    }
     if (fileInfo.streamWriter) {
       const writer = fileInfo.streamWriter;
       try {
@@ -76,12 +99,8 @@ export function useFileTransferRuntimeLifecycle(
         throw error;
       }
     }
-    if (runtime.receivingFiles.has(fileId)) return true;
-    runtime.receiveProgress.delete(fileId);
-    if (runtime.activeReceiveFile === fileId) runtime.activeReceiveFile = null;
-    if (runtime.activeMemoryReceiveFile === fileId) runtime.activeMemoryReceiveFile = null;
     return true;
-  }, [runtime]);
+  }, [runtime, takeReceiveFile]);
 
   useEffect(() => {
     const retryTimers = runtime.controlRetryTimers;
@@ -159,7 +178,10 @@ export function useFileTransferRuntimeLifecycle(
     if (lastTransportEpochRef.current === connection.transportEpoch) return;
     lastTransportEpochRef.current = connection.transportEpoch;
     for (const [fileId, receive] of runtime.receivingFiles) {
-      void disposeReceiveFile(fileId, receive.protocolState.generation, new Error('传输通道已切换'));
+      if (receive.transportEpoch !== connection.transportEpoch) {
+        void disposeReceiveFile(fileId, receive.protocolState.generation, new Error('传输通道已切换'), true)
+          .catch(error => console.warn('[文件传输] 清理旧接收任务失败', error));
+      }
     }
     runtime.requestedResumeCheckpoints.clear();
     runtime.acceptedCompletionResumes.clear();
@@ -186,5 +208,6 @@ export function useFileTransferRuntimeLifecycle(
     abortPendingWriters,
     abortOutgoingGenerations,
     disposeReceiveFile,
+    takeReceiveFile,
   };
 }

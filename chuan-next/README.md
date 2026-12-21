@@ -65,4 +65,4 @@ open http://localhost:8080
 
 ## 📄 许可证
 
-MIT License
+前端与主项目采用相同的双授权方式，可按 [AGPL-3.0-only](../LICENSE) 使用，或另行取得[商业授权](../COMMERCIAL.md)。

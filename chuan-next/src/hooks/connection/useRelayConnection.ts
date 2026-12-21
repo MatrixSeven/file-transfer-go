@@ -6,7 +6,7 @@ import type { WebRTCDataChannelManager } from './useWebRTCDataChannelManager';
 import type { ConnectionCoreRuntime } from './connectionCoreRuntime';
 import type { ConnectionPhase, RelayShutdownResult } from './connectionCoreTypes';
 import type { RelayShutdownCause } from '@/lib/transfer/transportEpoch';
-import { RELAY_CONNECT_TIMEOUT_MS } from './connectionPolicy';
+import { RELAY_CONNECT_TIMEOUT_MS, RELAY_PEER_WAIT_MS } from './connectionPolicy';
 import { WEBRTC_PROTOCOL_VERSION } from './types';
 import { isCurrentSocketEvent } from './socketEventAdmission';
 import { isReservedServerControlType, isTrustedServerControlMessage } from './serverControl';
@@ -32,8 +32,8 @@ export function useRelayConnection({
   const {
     authenticatedRelayWsRef, currentRoom, isRelayFallbackInProgress, isUserDisconnecting,
     protocolVersionRef, relayConnectTimeoutRef, relayMaxMessageBytesRef,
-    relayNetworkHintRef, relayPeerReadyRef, relayRequestSent, relayRouteAttemptRef,
-    relayTokenRef, relayWsRef, routeObserver, signalingAttempts, wsFallbackSuccessReported,
+    relayNetworkHintRef, relayPeerReadyRef, relayRouteAttemptRef,
+    relayTokenRef, relayWsRef, routeObserver, signalingAttempts, wsFallbackSuccessReported, wsRef,
   } = runtime;
   const { isRelayCandidateReady, publishAuthorizedConnectionRoute, resetConnectionRoute } = route;
 
@@ -46,7 +46,6 @@ export function useRelayConnection({
     if (stateManager.getState().transportMode !== 'relay' && !dataChannelManager.canFallbackToRelay()) {
       shutdownRelaySocket(ws, 'preserve');
       isRelayFallbackInProgress.current = false;
-      relayRequestSent.current = false;
       return false;
     }
     if (!dataChannelManager.switchToRelay(ws,
@@ -57,7 +56,6 @@ export function useRelayConnection({
     relayConnectTimeoutRef.current = null;
     routeObserver.stop();
     isRelayFallbackInProgress.current = false;
-    relayRequestSent.current = false;
     setConnectionPhase('relay-ready');
     stateManager.updateState({
       isConnected: true, isConnecting: false, isPeerConnected: true,
@@ -74,7 +72,7 @@ export function useRelayConnection({
     return true;
   }, [dataChannelManager, isRelayCandidateReady, isRelayFallbackInProgress,
     publishAuthorizedConnectionRoute, relayConnectTimeoutRef, relayMaxMessageBytesRef,
-    relayNetworkHintRef, relayPeerReadyRef, relayRequestSent, relayRouteAttemptRef,
+    relayNetworkHintRef, relayPeerReadyRef, relayRouteAttemptRef,
     relayWsRef, reportConnectionAudit, routeObserver, setConnectionPhase,
     shutdownRelaySocket, stateManager, wsFallbackSuccessReported]);
 
@@ -94,7 +92,6 @@ export function useRelayConnection({
     const token = relayTokenRef.current;
     if (!baseUrl || !token || protocolVersionRef.current !== WEBRTC_PROTOCOL_VERSION) {
       isRelayFallbackInProgress.current = false;
-      relayRequestSent.current = false;
       stateManager.updateState({ error: '中继连接凭据无效，请重新连接', isConnecting: false, canRetry: true });
       return;
     }
@@ -108,18 +105,21 @@ export function useRelayConnection({
     setConnectionPhase('relay-connecting');
     stateManager.updateState({ error: null, isConnecting: true, canRetry: false });
 
-    const fail = (ws: WebSocket, message: string) => {
+    const fail = (ws: WebSocket, message: string, timedOut = false) => {
       if (!isCurrentSocketEvent(relayWsRef.current, ws)) return;
       const preserveP2P = stateManager.getState().transportMode === 'p2p'
         && !dataChannelManager.canFallbackToRelay();
       shutdownRelaySocket(ws, preserveP2P ? 'preserve' : 'failure');
       isRelayFallbackInProgress.current = false;
-      relayRequestSent.current = false;
       if (preserveP2P || isUserDisconnecting.current) return;
       setConnectionPhase('waiting-peer');
       stateManager.updateState({
         error: message, isConnecting: false, isConnected: false, isPeerConnected: false, canRetry: true,
       });
+      // 单端占位超时，通知仍在等确认的对方撤回本轮请求。信令和房间保留。
+      if (timedOut && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'p2p-failed', payload: { reason: 'relay_timeout' } }));
+      }
     };
 
     try {
@@ -129,8 +129,14 @@ export function useRelayConnection({
       relayWsRef.current = ws;
       authenticatedRelayWsRef.current = null;
       ws.binaryType = 'arraybuffer';
-      if (relayConnectTimeoutRef.current) clearTimeout(relayConnectTimeoutRef.current);
-      relayConnectTimeoutRef.current = setTimeout(() => fail(ws, '中继连接超时，请重试'), RELAY_CONNECT_TIMEOUT_MS);
+      const armTimeout = (ms: number, message: string) => {
+        if (relayConnectTimeoutRef.current) clearTimeout(relayConnectTimeoutRef.current);
+        const timer = setTimeout(() => {
+          if (relayConnectTimeoutRef.current === timer) fail(ws, message, true);
+        }, ms);
+        relayConnectTimeoutRef.current = timer;
+      };
+      armTimeout(RELAY_CONNECT_TIMEOUT_MS, '中继连接超时，请重试');
 
       ws.onmessage = (event: MessageEvent) => {
         if (!isCurrentSocketEvent(relayWsRef.current, ws)) return;
@@ -141,8 +147,14 @@ export function useRelayConnection({
               && !isTrustedServerControlMessage(message, 'relay')) return;
             if (message.type === 'relay-ready' || message.type === 'relay-peer-joined') {
               if (message.type === 'relay-ready') {
+                if (authenticatedRelayWsRef.current === ws) return;
                 authenticatedRelayWsRef.current = ws;
                 relayPeerReadyRef.current = message.peer_connected === true;
+                // 鉴权完成后，另一端可能还在等待用户确认。
+                if (!relayPeerReadyRef.current && dataChannelManager.canFallbackToRelay()) {
+                  setConnectionPhase('relay-waiting-peer');
+                  armTimeout(RELAY_PEER_WAIT_MS, '等待对方加入中转超时，请重试');
+                }
               } else {
                 if (!isRelayCandidateReady(ws)) return;
                 relayPeerReadyRef.current = true;
@@ -182,15 +194,14 @@ export function useRelayConnection({
       ws.onclose = () => fail(ws, '中继连接断开，请重试');
     } catch {
       isRelayFallbackInProgress.current = false;
-      relayRequestSent.current = false;
       stateManager.updateState({ error: '无法建立中继连接，请重试', isConnecting: false, canRetry: true });
     }
   }, [activateRelayCandidate, authenticatedRelayWsRef, clearPendingRelayFallback,
     currentRoom, dataChannelManager, isRelayCandidateReady, isRelayFallbackInProgress,
     isUserDisconnecting, protocolVersionRef, publishAuthorizedConnectionRoute,
     relayConnectTimeoutRef, relayMaxMessageBytesRef, relayNetworkHintRef,
-    relayPeerReadyRef, relayRequestSent, relayRouteAttemptRef, relayTokenRef, relayWsRef,
-    resetConnectionRoute, setConnectionPhase, shutdownRelaySocket, signalingAttempts, stateManager]);
+    relayPeerReadyRef, relayRouteAttemptRef, relayTokenRef, relayWsRef,
+    resetConnectionRoute, setConnectionPhase, shutdownRelaySocket, signalingAttempts, stateManager, wsRef]);
 
   return { connectToRelay };
 }

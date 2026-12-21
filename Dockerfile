@@ -1,9 +1,10 @@
 # ==============================================
-# AMD64 Dockerfile - 基于 build-fullstack.sh 流程
+# AMD64 / ARM64 Dockerfile - 基于 build-fullstack.sh 流程
 # ==============================================
 
+ARG BUILDPLATFORM
 # 前端构建阶段
-FROM node:22-alpine AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder
 
 # 静态导出脚本需要 Bash；Node 官方镜像已包含 Yarn Classic。
 RUN apk add --no-cache bash
@@ -22,7 +23,7 @@ RUN NODE_ENV=production NEXT_PUBLIC_BACKEND_URL= NEXT_PUBLIC_WS_URL= NEXT_PUBLIC
 # ==============================================
 
 # Go 构建阶段
-FROM golang:1.24-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS go-builder
 
 # 安装构建依赖
 RUN apk add --no-cache git ca-certificates tzdata
@@ -31,7 +32,6 @@ ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 ENV CGO_ENABLED=0
 ENV GOOS=linux
-ENV GOARCH=amd64
 
 WORKDIR /app
 
@@ -44,8 +44,10 @@ COPY internal/ ./internal/
 # 拷贝前端构建结果
 COPY --from=frontend-builder /app/chuan-next/out ./internal/web/frontend/
 
-# 构建 Go 应用 - AMD64 架构（模拟 build-fullstack.sh 的 build_backend 函数）
-RUN go test ./... && go vet ./... && go build -trimpath -ldflags='-s -w' -o server ./cmd
+# 在构建机上运行测试，再为目标架构交叉编译。
+RUN go test ./... && go vet ./...
+ARG TARGETARCH
+RUN GOARCH="$TARGETARCH" go build -trimpath -ldflags='-s -w' -o server ./cmd
 
 # ==============================================
 
@@ -58,6 +60,7 @@ RUN apk add --no-cache ca-certificates tzdata && \
 WORKDIR /app
 RUN mkdir -p /app/data && chown appuser:appuser /app/data && chmod 750 /app/data
 COPY --from=go-builder --chown=appuser:appuser /app/server ./
+COPY LICENSE COMMERCIAL.md ./
 ENV CHUAN_DATA_DIR=/app/data CHUAN_OPEN_BROWSER=false
 VOLUME ["/app/data"]
 USER appuser

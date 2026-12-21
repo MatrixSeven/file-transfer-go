@@ -142,10 +142,9 @@ export default function Overview() {
       ? [
           {
             Icon: Users,
-            title: "在线浏览器",
-            main: u.online,
-            note: "前台可见 " + u.foreground + " · 后台驻留 " + u.background +
-              (u.unknown ? " · 状态未知 " + u.unknown : ""),
+            title: "前台在线",
+            main: u.foreground,
+            note: "首页可见 · 按浏览器去重",
           },
           {
             Icon: Globe,
@@ -279,8 +278,8 @@ export default function Overview() {
               </table>
             </div>
             <p className="ops-note mt-4">
-              在线按传输首页最近 65
-              秒有心跳的浏览器去重，刷新计一次访问。完成次数以接收端确认的文件为准。WebRTC
+              前台在线只统计首页可见且最近 65 秒有心跳的浏览器。后台传输仍计入传输中房间。
+              刷新计一次访问。完成次数以接收端确认的文件为准。WebRTC
               统计客户端上报的文件字节，包含 TURN。WS
               统计服务端实际转发的消息字节，两项不相加。无记录的日期按 0 显示。
             </p>

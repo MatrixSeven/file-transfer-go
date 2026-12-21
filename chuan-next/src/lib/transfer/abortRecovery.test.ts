@@ -8,101 +8,47 @@ import {
   type TrackedResumeRequest,
 } from './resumeRequestTracking.ts';
 
-interface FakeWriter {
-  abort(reason?: unknown): Promise<void>;
-  close(): Promise<void>;
-}
-
-function writer(events: string[]): FakeWriter {
-  return {
-    abort: async () => { events.push('abort-writer'); },
-    close: async () => { events.push('close-writer'); },
-  };
-}
-
 describe('mid-transfer abort recovery', () => {
-  it('persists the checkpoint and automatically requests resume after an exact abort', async () => {
+  it('keeps the stream open and only requests a new generation', async () => {
     const events: string[] = [];
     const result = await runAbortRecovery({
-      isCurrent: () => true,
-      disposeReceiveOwner: async () => { events.push('dispose-receive'); },
-      persistCheckpoint: async () => { events.push('persist'); },
-      createWriter: async () => { events.push('create'); return writer(events); },
-      prepareWriter: async () => { events.push('truncate-seek'); },
+      retriesAtCheckpoint: 0,
+      pause: async () => assert.fail(),
       registerWriter: async () => { events.push('register'); return 'owner-2'; },
-      sendRequest: async owner => { events.push(`send:${owner}`); return true; },
-      unregisterWriter: async owner => { events.push(`unregister:${owner}`); },
-      onFailure: async error => { events.push(`failed:${error.message}`); },
+      sendRequest: async owner => { events.push('send:' + owner); return true; },
+      unregisterWriter: async () => assert.fail(),
+      onFailure: async () => assert.fail(),
     });
-
     assert.equal(result, 'requested');
-    assert.deepEqual(events, [
-      'dispose-receive',
-      'persist',
-      'create',
-      'truncate-seek',
-      'register',
-      'send:owner-2',
-    ]);
+    assert.deepEqual(events, ['register', 'send:owner-2']);
   });
 
-  it('cleans the exact pending writer and reports failure when resume send fails', async () => {
+  it('commits once on retry exhaustion without issuing another request', async () => {
     const events: string[] = [];
     const result = await runAbortRecovery({
-      isCurrent: () => true,
-      disposeReceiveOwner: async () => { events.push('dispose-receive'); },
-      persistCheckpoint: async () => { events.push('persist'); },
-      createWriter: async () => writer(events),
-      prepareWriter: async () => undefined,
+      retriesAtCheckpoint: 3,
+      pause: async () => { events.push('save'); },
+      registerWriter: async () => assert.fail(),
+      sendRequest: async () => assert.fail(),
+      unregisterWriter: async () => assert.fail(),
+      onFailure: async () => { events.push('notify'); },
+    });
+    assert.equal(result, 'paused');
+    assert.deepEqual(events, ['save', 'notify']);
+  });
+
+  it('releases the exact pending owner after a send failure', async () => {
+    const events: string[] = [];
+    const result = await runAbortRecovery({
+      retriesAtCheckpoint: 0,
+      pause: async () => assert.fail(),
       registerWriter: async () => 'owner-9',
       sendRequest: async () => false,
-      unregisterWriter: async owner => { events.push(`unregister:${owner}`); },
-      onFailure: async error => { events.push(`failed:${error.message}`); },
-    });
-
-    assert.equal(result, 'failed');
-    assert.deepEqual(events, [
-      'dispose-receive',
-      'persist',
-      'unregister:owner-9',
-      'failed:request send failed',
-    ]);
-  });
-
-  it('reports persistence failure without creating a replacement writer', async () => {
-    const events: string[] = [];
-    const result = await runAbortRecovery({
-      isCurrent: () => true,
-      disposeReceiveOwner: async () => { events.push('dispose-receive'); },
-      persistCheckpoint: async () => { events.push('persist'); throw new Error('persist failed'); },
-      createWriter: async () => { events.push('create'); return writer(events); },
-      prepareWriter: async () => undefined,
-      registerWriter: async () => 'owner-2',
-      sendRequest: async () => true,
-      unregisterWriter: async () => undefined,
-      onFailure: async error => { events.push(`failed:${error.message}`); },
-    });
-
-    assert.equal(result, 'failed');
-    assert.deepEqual(events, ['dispose-receive', 'persist', 'failed:persist failed']);
-  });
-
-  it('has no side effects for a stale abort generation', async () => {
-    const events: string[] = [];
-    const result = await runAbortRecovery({
-      isCurrent: () => false,
-      disposeReceiveOwner: async () => { events.push('dispose-receive'); },
-      persistCheckpoint: async () => { events.push('persist'); },
-      createWriter: async () => writer(events),
-      prepareWriter: async () => undefined,
-      registerWriter: async () => 'owner-2',
-      sendRequest: async () => true,
-      unregisterWriter: async () => undefined,
+      unregisterWriter: async owner => { events.push(owner); },
       onFailure: async () => { events.push('failed'); },
     });
-
-    assert.equal(result, 'stale');
-    assert.deepEqual(events, []);
+    assert.equal(result, 'failed');
+    assert.deepEqual(events, ['owner-9', 'failed']);
   });
 
   it('advances a lazy folder exactly once when automatic resume send fails', async () => {
@@ -112,11 +58,8 @@ describe('mid-transfer abort recovery', () => {
     let starts = 0;
 
     await runAbortRecovery({
-      isCurrent: () => true,
-      disposeReceiveOwner: async () => undefined,
-      persistCheckpoint: async () => undefined,
-      createWriter: async () => writer([]),
-      prepareWriter: async () => undefined,
+      retriesAtCheckpoint: 0,
+      pause: async () => assert.fail(),
       registerWriter: async () => 'owner-2',
       sendRequest: async () => false,
       unregisterWriter: async () => undefined,

@@ -331,3 +331,72 @@ func TestMonitorIssueIsScopedAndSanitized(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestMonitorDiagnosticsOnlyRecordAcceptedTransitions(t *testing.T) {
+	ws := NewWebRTCService()
+	ws.Ops = testOps(t)
+	if err := database.UpdateSiteConfig("audit_enabled", "true"); err != nil {
+		t.Fatal(err)
+	}
+	code := ws.CreateTypedRoom("file_transfer")
+	sender := &WebRTCClient{ID: "s", Room: code, Role: "sender", ProtocolVersion: 2}
+	receiver := &WebRTCClient{ID: "r", Room: code, Role: "receiver", ProtocolVersion: 2}
+	for _, peer := range []*WebRTCClient{sender, receiver} {
+		if _, err := ws.registerClient(code, peer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := func(v map[string]any) {
+		v["route"] = "p2p-direct"
+		v["ice"] = map[string]any{"local": "srflx", "remote": "srflx", "protocol": "udp", "rttMs": 79}
+		ws.monitor(receiver, v)
+	}
+	report(map[string]any{"id": "private:a", "total": 100, "bytes": 70, "maskedName": "private.zip", "resume": false})
+	interruption := map[string]any{"id": "private:a", "bytes": 80, "status": "reconnecting", "issue": "ack-timeout", "waitMs": 30001, "checkpointMs": 240, "durableBytes": 60}
+	report(interruption)
+	report(interruption)
+	report(map[string]any{"id": "private:b", "resume": true, "resumeKind": "live", "total": 100, "start": 80, "bytes": 80})
+	report(interruption)
+	report(map[string]any{"id": "private:b", "resume": true, "total": 100, "start": 80, "bytes": 90})
+	row := ws.GetActiveRoomList()[0].Transfers[0]
+	d := row.Diagnostic
+	if row.Resumes != 1 || d == nil || d.Issue != "ack-timeout" || d.WaitMs != 30001 || d.CheckpointMs != 240 || d.Offset != 80 || *d.Start != 80 || *d.DurableBytes != 60 || *d.RTT != 79 || d.ResumeKind != "live" {
+		t.Fatal(row, d)
+	}
+	report(map[string]any{"id": "private:b", "status": "failed", "issue": "private/path.zip"})
+	report(map[string]any{"id": "private:c", "total": 100, "start": 60, "bytes": 60, "resume": true, "resumeKind": "disk"})
+	report(map[string]any{"id": "private:c", "total": 100, "start": 60, "bytes": 100, "resume": true, "done": true})
+	logs, n, err := database.GetAuditLogs(database.AuditLogQuery{Category: "diagnostics"})
+	if err != nil || n != 3 || len(logs) != 3 {
+		t.Fatal(logs, n, err)
+	}
+	if logs[0].Diagnostic.Offset-*logs[0].Diagnostic.Start != 30 || logs[1].Diagnostic.ResumeKind != "live" || logs[2].Action != "transfer_issue" || logs[2].Diagnostic.Start != nil {
+		t.Fatal(logs)
+	}
+	data, _ := json.Marshal(logs)
+	if strings.Contains(string(data), "private") {
+		t.Fatal("diagnostics leaked user-controlled text")
+	}
+	if ws.GetActiveRoomList()[0].Completed != 1 {
+		t.Fatal("diagnostics changed completion count")
+	}
+	totals, err := database.History(ws.Ops.db, time.Now(), 1)
+	if err != nil || totals[0].RTCBytes != 130 || totals[0].Files != 1 || totals[0].FileBytes != 100 {
+		t.Fatal(totals, err)
+	}
+}
+
+func TestInvalidDiagnosticValuesDoNotReachHistory(t *testing.T) {
+	r := &WebRTCRoom{kind: "file_transfer"}
+	r.recordProgress(monitorReport{ID: "f:1", Bytes: 10, Total: 50}, time.Now())
+	bad := int64(9000)
+	d := r.recordProgress(monitorReport{ID: "f:1", Status: "reconnecting", Issue: "queue-full", WaitMs: -1, CheckpointMs: 1 << 45, DurableBytes: &bad}, time.Now()).diagnostic
+	if d == nil || d.DurableBytes != nil || d.WaitMs != 0 || d.CheckpointMs != 0 {
+		t.Fatal(d)
+	}
+	resume := true
+	d = r.recordProgress(monitorReport{ID: "f:2", Start: 10, Bytes: 10, Total: 50, Resume: &resume, ResumeKind: "private"}, time.Now()).diagnostic
+	if d == nil || d.ResumeKind != "unknown" {
+		t.Fatal(d)
+	}
+}

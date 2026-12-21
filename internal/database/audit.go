@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -90,19 +91,51 @@ func RetainAudit(db *sql.DB, now time.Time, days int, limit int64) error {
 	return err
 }
 
+// Only server-assigned IDs, allowlisted codes and bounded measurements.
+// Diagnostics share the audit switch, retention limits and room timeline.
+type TransferDiagnostic struct {
+	Transfer     string   `json:"transfer"`
+	Issue        string   `json:"issue,omitempty"`
+	ResumeKind   string   `json:"resumeKind,omitempty"`
+	Offset       int64    `json:"offset"`
+	DurableBytes *int64   `json:"durableBytes,omitempty"`
+	Start        *int64   `json:"start,omitempty"`
+	WaitMs       int64    `json:"waitMs,omitempty"`
+	CheckpointMs int64    `json:"checkpointMs,omitempty"`
+	Route        string   `json:"route,omitempty"`
+	RTT          *float64 `json:"rttMs,omitempty"`
+}
+
+func RecordTransferDiagnostic(db *sql.DB, room string, total int64, d TransferDiagnostic) error {
+	action := "transfer_issue"
+	if d.ResumeKind != "" {
+		action = "transfer_resume"
+	}
+	data, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`INSERT INTO audit_logs(room_code,role,feature_type,file_size,action,diagnostic,created_at)
+        SELECT ?, 'receiver','file_transfer',?,?,?,? WHERE EXISTS
+        (SELECT 1 FROM site_config WHERE config_key='audit_enabled' AND config_value='true')`,
+		room, total, action, string(data), time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
 type AuditGroup struct {
-	ID       int64  `json:"id"`
-	Room     string `json:"room"`
-	Day      string `json:"day"`
-	Latest   string `json:"latest"`
-	Events   int    `json:"events"`
-	Files    int    `json:"files"`
-	Bytes    int64  `json:"bytes"`
-	Messages int    `json:"messages"`
-	Failures int    `json:"failures"`
-	Relay    bool   `json:"relay"`
-	Shared   bool   `json:"shared"`
-	Name     string `json:"name"`
+	ID          int64  `json:"id"`
+	Room        string `json:"room"`
+	Day         string `json:"day"`
+	Latest      string `json:"latest"`
+	Events      int    `json:"events"`
+	Files       int    `json:"files"`
+	Bytes       int64  `json:"bytes"`
+	Messages    int    `json:"messages"`
+	Failures    int    `json:"failures"`
+	Diagnostics int    `json:"diagnostics"`
+	Relay       bool   `json:"relay"`
+	Shared      bool   `json:"shared"`
+	Name        string `json:"name"`
 }
 
 func (q AuditLogQuery) where() (string, []any) {
@@ -139,6 +172,8 @@ func (q AuditLogQuery) where() (string, []any) {
 	switch q.Category {
 	case "files":
 		add("action IN ('file_send','file_receive')")
+	case "diagnostics":
+		add("action IN ('transfer_issue','transfer_resume')")
 	case "connections":
 		add("action IN ('connect','p2p_success','p2p_failed','ws_fallback_success')")
 	case "collaboration":
@@ -181,7 +216,7 @@ func GetAuditGroupsContext(ctx context.Context, q AuditLogQuery) ([]AuditGroup, 
 	}
 	rows, err := auditReader.QueryContext(ctx, prefix+`SELECT max(id),room_code,`+auditStampDay+`,max(`+auditStamp+`),count(*),
  sum(action='file_receive'),total(CASE WHEN action='file_receive' THEN file_size ELSE 0 END),
- sum(action='text_receive'),sum(action='p2p_failed'),max(feature_type='relay' OR action='ws_fallback_success'),
+ sum(action='text_receive'),sum(action='p2p_failed'),sum(action IN ('transfer_issue','transfer_resume')),max(feature_type='relay' OR action='ws_fallback_success'),
  max(feature_type='desktop_share'),coalesce(max(nullif(file_name,'')),'') FROM audit_logs`+where+groupBy+
 		" ORDER BY 4 DESC,1 DESC"+limit, append(args, q.PageSize, offset)...)
 	if err != nil {
@@ -192,7 +227,7 @@ func GetAuditGroupsContext(ctx context.Context, q AuditLogQuery) ([]AuditGroup, 
 	for rows.Next() {
 		var g AuditGroup
 		var size float64
-		if err := rows.Scan(&g.ID, &g.Room, &g.Day, &g.Latest, &g.Events, &g.Files, &size, &g.Messages, &g.Failures, &g.Relay, &g.Shared, &g.Name); err != nil {
+		if err := rows.Scan(&g.ID, &g.Room, &g.Day, &g.Latest, &g.Events, &g.Files, &size, &g.Messages, &g.Failures, &g.Diagnostics, &g.Relay, &g.Shared, &g.Name); err != nil {
 			return nil, 0, fmt.Errorf("audit group: %w", err)
 		}
 		g.Bytes = int64(size)

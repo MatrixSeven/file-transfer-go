@@ -19,6 +19,7 @@ export interface WebRTCSessionReadyPayload {
 
 /** 清理函数 / 取消订阅 */
 export type Unsubscribe = () => void;
+export type RelayPeerListener = (reason: 'p2p-failed' | 'dismiss') => void;
 
 /** WebRTC JSON 消息 */
 export interface WebRTCMessage {
@@ -79,7 +80,7 @@ export interface WebRTCConnection {
 
   // ── 数据通道（DataChannel / Relay 透明切换）──
   sendMessage(message: WebRTCMessage, channel?: string, expectedEpoch?: number): boolean;
-  sendData(data: ArrayBuffer, expectedEpoch?: number): boolean;
+  sendData(data: ArrayBuffer, expectedEpoch?: number, onQueueFull?: () => void): boolean;
   registerMessageHandler(channel: string, handler: MessageHandler): Unsubscribe;
   registerDataHandler(channel: string, handler: DataHandler): Unsubscribe;
   getChannelState(): RTCDataChannelState;
@@ -110,10 +111,6 @@ export interface WebRTCConnection {
    * 返回 true 允许降级，返回 false 阻止降级
    */
   setRelayFallbackInterceptor(interceptor: (() => Promise<boolean>) | null): void;
-  /**
-   * 设置 P2P 失败通知回调
-   * 当收到对方的 P2P 降级通知时直接调用，用于在接收方也弹出对应弹窗
-   * @param reason 'fallback-notify' - 对方正在决定是否降级; 'p2p-failed' - 对方已拒绝降级
-   */
-  setP2PFailedNotify(callback: ((reason: 'fallback-notify' | 'p2p-failed') => void) | null): void;
+  /** 对端拒绝时提示，超时或配对结束时静默关闭旧弹窗。 */
+  setP2PFailedNotify(callback: RelayPeerListener | null): void;
 }

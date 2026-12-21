@@ -9,7 +9,7 @@ import {
   type TrackedResumeRequest,
 } from '@/lib/transfer/resumeRequestTracking';
 import { captureRecoveryFailureGeneration } from '@/lib/transfer/transferFailureState';
-import type { FileTransferRuntime } from './fileTransferRuntime';
+import type { FileTransferRuntime, LiveContinuation } from './fileTransferRuntime';
 import { FILE_TRANSFER_CHANNEL } from './fileTransferBusinessTypes';
 
 /** A writer acquired during a connection switch has no current owner. */
@@ -33,7 +33,7 @@ export function usePendingWriterLifecycle(
     handle: FileSystemFileHandle,
     expected: PersistedResumeIdentity,
     expectedEpoch: number = connectionRef.current.transportEpoch,
-    retriesAtCheckpoint = 0,
+    continuation?: LiveContinuation,
   ): Promise<string> => {
     const lifecycle = runtime.pendingWriterOwnership.captureLifecycle();
     await runtime.pendingWriterCleanupBarrier;
@@ -59,7 +59,7 @@ export function usePendingWriterLifecycle(
       throw new WriterOwnershipTransferError('注册写入器时传输通道已切换');
     }
     runtime.pendingStreamWriters.set(fileId, {
-      retriesAtCheckpoint,
+      continuation,
       ownerGeneration,
       lifecycle,
       handle,

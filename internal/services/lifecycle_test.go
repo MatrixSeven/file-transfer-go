@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/http/httptest"
 	"strings"
@@ -23,26 +24,66 @@ func TestPresenceTracksPagesWithoutCountingExtraBrowsers(t *testing.T) {
 		}
 	}
 	post(`"tab":"aaaaaaaaaaaaaaaa","seq":1,"view":true,"hidden":true`)
-	post(`"tab":"bbbbbbbbbbbbbbbb","seq":1,"view":true`)
+	post(`"tab":"bbbbbbbbbbbbbbbb","seq":1,"view":true,"hidden":false`)
 	if counts := o.prune(time.Now()); counts != (presenceCounts{foreground: 1}) {
 		t.Fatal(counts)
 	}
 	post(`"tab":"bbbbbbbbbbbbbbbb","seq":3,"leave":true`)
-	post(`"tab":"bbbbbbbbbbbbbbbb","seq":2`)
+	post(`"tab":"bbbbbbbbbbbbbbbb","seq":2,"hidden":false`)
 	snapshot, err := o.Snapshot(1)
-	if err != nil || snapshot["online"] != 1 || snapshot["foreground"] != 0 || snapshot["background"] != 1 {
+	if err != nil || snapshot["online"] != 0 || snapshot["foreground"] != 0 || snapshot["background"] != 1 {
 		t.Fatal(snapshot, err)
 	}
 	post(`"tab":"aaaaaaaaaaaaaaaa","seq":2,"leave":true`)
-	if o.prune(time.Now()).total() != 0 {
+	if o.prune(time.Now()) != (presenceCounts{}) {
 		t.Fatal("last page left")
 	}
-	post(`"tab":"bbbbbbbbbbbbbbbb","seq":4`) // pageshow from back-forward cache
-	if o.prune(time.Now()).foreground != 1 || o.prune(time.Now().Add(66*time.Second)).total() != 0 {
+	post(`"tab":"bbbbbbbbbbbbbbbb","seq":4,"hidden":false`) // pageshow from back-forward cache
+	if o.prune(time.Now()).foreground != 1 || o.prune(time.Now().Add(66*time.Second)) != (presenceCounts{}) {
 		t.Fatal("incorrect restore or heartbeat expiry")
 	}
 	rows, err := database.History(o.db, time.Now(), 1)
 	if err != nil || rows[0].Views != 2 || rows[0].Visitors != 1 {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestOnlineRequiresVisiblePage(t *testing.T) {
+	o := testOps(t)
+	post := func(id, seq int, state string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"id":"browser-%08d","seq":%d,%s}`, id, seq, state)
+		w := httptest.NewRecorder()
+		o.Presence(w, httptest.NewRequest("POST", "/api/presence", strings.NewReader(body)))
+		if w.Code != 204 {
+			t.Fatal(w.Code)
+		}
+	}
+	const visible = `"tab":"aaaaaaaaaaaaaaaa","hidden":false`
+	const hidden = `"tab":"aaaaaaaaaaaaaaaa","hidden":true`
+	for i := 0; i < 5; i++ {
+		post(i, 1, visible)
+	}
+	for i := 5; i < 29; i++ {
+		post(i, 1, hidden)
+	}
+	post(29, 1, `"view":false`)
+	post(30, 1, `"tab":"aaaaaaaaaaaaaaaa"`)
+	post(31, 1, `"hidden":false`)
+	stats, err := o.Snapshot(1)
+	if err != nil || stats["online"] != 5 || stats["foreground"] != 5 || stats["background"] != 24 || stats["unknown"] != 3 {
+		t.Fatal(stats, err)
+	}
+	post(0, 3, hidden)
+	post(0, 2, visible) // delayed before the visibility change
+	if got := o.prune(time.Now()).foreground; got != 4 {
+		t.Fatal(got)
+	}
+	post(5, 2, visible)
+	post(5, 3, hidden)
+	post(5, 4, visible)
+	rows, err := database.History(o.db, time.Now(), 1)
+	if err != nil || rows[0].Visitors != 6 || rows[0].Views != 0 {
 		t.Fatal(rows, err)
 	}
 }

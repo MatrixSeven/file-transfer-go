@@ -35,6 +35,7 @@ export interface TransferStatus {
 export interface ReceivingFile {
   retriesAtCheckpoint: number;
   metadata: FileMetadataV2;
+  // The most recent verified, written chunk is the in-page resume point.
   protocolState: FileReceiveTransferState;
   transportEpoch: number;
   chunks: ArrayBuffer[];
@@ -42,13 +43,16 @@ export interface ReceivingFile {
   streamHandle?: FileSystemFileHandle;
   durableCheckpoint: ResumeCheckpointV2;
   lastCheckpointAt: number;
+  checkpointMs?: number;
   flowAckInterval: number;
   writeChain: Promise<void>;
   completionOnly: boolean;
 }
 
+export type LiveContinuation = Pick<ReceivingFile, 'durableCheckpoint' | 'lastCheckpointAt' | 'retriesAtCheckpoint'>;
+
 interface PendingStreamWriter {
-  retriesAtCheckpoint: number;
+  continuation?: LiveContinuation;
   ownerGeneration: string;
   lifecycle: number;
   handle: FileSystemFileHandle;

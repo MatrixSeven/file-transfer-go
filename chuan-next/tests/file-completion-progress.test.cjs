@@ -198,7 +198,7 @@ for (const side of ['Receive', 'Send']) test(`folder ${side} renders pending pro
   assert.match(completed, /81\.3 KB(?:<!-- -->)? \/ (?:<!-- -->)?81\.3 KB/, 'Completed byte count was rounded to a different file size');
 });
 
-test('a repeated abort stops after three automatic retries per durable offset and allows manual resume', async () => {
+test('a repeated abort stops after three automatic retries per live offset and allows manual resume', async () => {
   const f = fixture({ size: 6 * 1024 ** 3 });
   const { metadata, runtime, wire, messageHandler } = f;
   const { createEmptyCheckpoint } = f.load('lib/transfer/resumeCheckpoint');
@@ -207,6 +207,7 @@ test('a repeated abort stops after three automatic retries per durable offset an
   const current = () => runtime.receivingFiles.get(metadata.id);
   current().streamHandle = handle;
   current().durableCheckpoint = createEmptyCheckpoint(metadata.size);
+  Object.assign(current().protocolState, current().durableCheckpoint);
   current().retriesAtCheckpoint = 0;
   const abort = () => messageHandler({ type: 'file-abort', payload: {
     fileId: metadata.id, generation: current().protocolState.generation, issue: 'send-timeout',
@@ -229,9 +230,9 @@ test('a repeated abort stops after three automatic retries per durable offset an
     await accept();
     assert.equal(current().retriesAtCheckpoint, n);
   }
-  // Advancing to a new durable offset earns a fresh retry budget.
-  current().durableCheckpoint = {
-    ...current().durableCheckpoint, committedChunks: 1, committedBytes: metadata.chunkSize, integrityHash: 'c'.repeat(64),
+  // Advancing to a new live offset earns a fresh retry budget.
+  current().protocolState = {
+    ...current().protocolState, committedChunks: 1, committedBytes: metadata.chunkSize, integrityHash: 'c'.repeat(64),
   };
   for (let n = 1; n <= 3; n++) {
     await abort();
@@ -453,19 +454,24 @@ test('room monitor offers close only when explicitly allowed by the service', ()
 
 // Use real v2 frames and hashing. Only the clock, network queue and disk are
 // simulated. Set TRANSFER_STRESS_GIB to exercise a full multi-GiB stream.
-async function streamAtRate(size, kibPerSecond) {
+async function streamAtRate(size, kibPerSecond, interruptions = 0) {
   const p = transferPair();
   const { createEmptyCheckpoint } = p.h.load('lib/transfer/resumeCheckpoint');
   const { TransportEpochController, waitForTransportBufferDrain } = p.h.load('lib/transfer/transportEpoch');
   const { createHash } = require('node:crypto');
   const source = createHash('sha256');
+  let sourceEnd = 0;
   const destination = createHash('sha256');
   const chunkSize = 240 * 1024;
   const file = {
     name: 'stream.bin', type: '', size,
     slice(start, end) {
       const bytes = Buffer.alloc(end - start, (start / chunkSize) % 251);
-      source.update(bytes);
+      // Verifying an offered resume point can re-read part of the source.
+      if (start === sourceEnd) {
+        source.update(bytes);
+        sourceEnd = end;
+      }
       return { arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length) };
     },
   };
@@ -475,10 +481,11 @@ async function streamAtRate(size, kibPerSecond) {
   let lastCheckpoint = 0;
   let maxCheckpointGap = 0;
   let peakPendingBytes = 0;
-  let receive;
+  let runtime;
   const writer = () => ({
     async write({ position, data }) {
-      receive ??= p.h.refs.find(ref => ref.current?.receivingFiles?.has('stream')).current.receivingFiles.get('stream');
+      runtime ??= p.h.refs.find(ref => ref.current?.receivingFiles?.has('stream')).current;
+      const receive = runtime.receivingFiles.get('stream');
       assert.equal(receive.chunks.length, 0, 'streamed file data must never accumulate in memory mode');
       assert.equal(position, saved);
       saved += data.byteLength;
@@ -495,6 +502,8 @@ async function streamAtRate(size, kibPerSecond) {
     return writer();
   } };
   p.receiver.onProgressUpdate((id, checkpoint) => {
+    // Changing generation may rebind the persisted prefix, never advance it.
+    if (checkpoint.committedBytes === lastCheckpoint) return;
     assert.equal(checkpoint.committedBytes, saved);
     if (checkpoint.committedBytes > 0) {
       assert.equal(++savedCheckpoints, closed);
@@ -516,7 +525,10 @@ async function streamAtRate(size, kibPerSecond) {
   let elapsed = 0;
   let maxWait = 0;
   let frameCount = 0;
+  const breaks = new Set(Array.from({ length: interruptions }, (_, n) =>
+    Math.floor(size / chunkSize * (0.6 + n * 0.39 / interruptions))));
   conn.sendData = data => {
+    if (breaks.delete(frameCount)) return false;
     queued += data.byteLength;
     frameCount++;
     peakPendingBytes = Math.max(peakPendingBytes, Math.min(frameCount * chunkSize, size) - saved);
@@ -546,15 +558,28 @@ async function streamAtRate(size, kibPerSecond) {
     maxWait = Math.max(maxWait, elapsed - started);
     await drain;
   };
-  assert.equal(await p.sender.sendFile(file, 'stream'), true, JSON.stringify(p.failures));
+  const done = deferred();
+  if (interruptions) {
+    p.sender.trackSentFile(file, 'stream');
+    p.sender.onResumeRequest(request => p.sender.acceptResume(request));
+    p.sender.onFileProgress(info => { if (info.progress === 100) done.resolve(); });
+  }
+  assert.equal(await p.sender.sendFile(file, 'stream'), !interruptions, JSON.stringify(p.failures));
+  if (interruptions) {
+    assert.equal(p.failures[0]?.reason, '发送文件数据失败');
+    await done.promise;
+  }
+  assert.equal(breaks.size, 0);
+  assert.equal(sourceEnd, size);
   assert.equal(frameCount, Math.ceil(size / chunkSize));
   assert.equal(saved, size);
   assert.equal(source.digest('hex'), destination.digest('hex'));
   assert.equal(savedCheckpoints, closed);
   assert.equal(lastCheckpoint, size);
-  assert(peakPendingBytes <= Math.ceil(64 * 1024 ** 2 / chunkSize) * chunkSize);
+  assert(peakPendingBytes <= Math.ceil((interruptions ? 128 : 64) * 1024 ** 2 / chunkSize) * chunkSize);
   assert.equal(p.calls.filter(m => m.type === 'file-complete-ack').length, 1);
-  assert(!p.calls.some(m => m.type === 'file-abort' || m.type === 'resume-request'));
+  assert.equal(p.calls.filter(m => m.type === 'file-abort').length, interruptions);
+  assert.equal(p.calls.filter(m => m.type === 'resume-request').length, interruptions);
   assert.equal(p.h.timers.size, 0);
   return { saved, frameCount, savedCheckpoints, maxCheckpointGap, peakPendingBytes, maxWait };
 }
@@ -641,8 +666,13 @@ for (const failure of ['close', 'persist', 'reopen', 'disconnect', 'switch-on-re
 if (process.env.TRANSFER_STRESS_GIB) test('large streaming transfer through the throttled queue', async t => {
   const stats = await streamAtRate(Math.round(Number(process.env.TRANSFER_STRESS_GIB) * 1024 ** 3), 500);
   t.diagnostic(JSON.stringify(stats));
-  assert.equal(stats.savedCheckpoints, Math.ceil(stats.frameCount / 125));
-  assert.equal(stats.maxCheckpointGap, 125 * 240 * 1024);
+  assert(stats.savedCheckpoints <= Math.ceil(stats.frameCount / 125));
+  if (stats.saved > 2 * 1024 ** 3) assert(stats.savedCheckpoints < Math.ceil(stats.frameCount / 125));
+  assert(stats.maxCheckpointGap <= 625 * 240 * 1024);
+});
+
+if (process.env.TRANSFER_STRESS_GIB) test('seven late interruptions at 9.79 MiB/s do not resend written frames', { timeout: 180_000 }, async t => {
+  t.diagnostic(JSON.stringify(await streamAtRate(Math.round(Number(process.env.TRANSFER_STRESS_GIB) * 1024 ** 3), 9.79 * 1024, 7)));
 });
 
 if (process.env.TRANSFER_STRESS_GIB) test('a fast stream rolls at the first full chunk across 2 GiB', async t => {
@@ -652,62 +682,101 @@ if (process.env.TRANSFER_STRESS_GIB) test('a fast stream rolls at the first full
   assert.equal(stats.maxCheckpointGap, Math.ceil(2 * 1024 ** 3 / (240 * 1024)) * 240 * 1024);
 });
 
-test('interrupted stream resumes at the last saved chunk and validates the whole file once', async () => {
-  const p = transferPair();
-  const { createEmptyCheckpoint } = p.h.load('lib/transfer/resumeCheckpoint');
-  const chunkSize = 240 * 1024;
-  const bytes = Buffer.alloc(300 * chunkSize + 153);
-  for (let n = 0; n < 301; n++) bytes.fill(n % 251, n * chunkSize, Math.min(bytes.length, (n + 1) * chunkSize));
-  const file = new File([bytes], 'resume.bin');
-  const disk = Buffer.alloc(bytes.length);
-  const seeks = [];
-  const checkpoints = [];
-  p.receiver.onProgressUpdate((id, checkpoint) => {
-    if (checkpoint.committedChunks !== checkpoints.at(-1)) checkpoints.push(checkpoint.committedChunks);
+for (const mode of ['frame-send', 'queue-full', 'ack-timeout', 'short-pause']) {
+  test('live checkpoint reuses writer without replay: ' + mode, async () => {
+    const p = transferPair();
+    const { createEmptyCheckpoint } = p.h.load('lib/transfer/resumeCheckpoint');
+    const chunkSize = 240 * 1024;
+    const bytes = Buffer.alloc(300 * chunkSize + 153);
+    for (let n = 0; n < 301; n++) bytes.fill(n % 251, n * chunkSize, Math.min(bytes.length, (n + 1) * chunkSize));
+    const file = new File([bytes], 'resume.bin');
+    const disk = Buffer.alloc(bytes.length);
+    const reports = [];
+    p.peers.receiver.conn.reportProgress = r => reports.push(r);
+    const hold = deferred();
+    let opened = 0;
+    let closed = 0;
+    let writes = 0;
+    const checkpoints = [];
+    p.receiver.onProgressUpdate((id, checkpoint) => {
+      if (checkpoint.committedChunks !== checkpoints.at(-1)) checkpoints.push(checkpoint.committedChunks);
+    });
+    let received = 0;
+    const writer = () => ({
+      async write({ position, data }) {
+        assert.equal(position, received);
+        writes++;
+        disk.set(data, position);
+        received += data.byteLength;
+        // After 17 chunks the clock is due but the new prefix is still under 4 MiB.
+        if (received === 17 * chunkSize) p.h.setNow(60_000);
+        if (received === 35 * chunkSize) p.h.setNow(120_000);
+      },
+      async truncate(length) { received = length; },
+      async seek() { assert.fail('live recovery must not seek'); },
+      async close() { closed++; },
+      async abort() { assert.fail('live recovery must not abort its writer'); },
+    });
+    const handle = { createWritable: async () => {
+      if (++opened === 1 && (mode === 'ack-timeout' || mode === 'short-pause')) await hold.promise;
+      return writer();
+    } };
+    await p.receiver.registerStreamWriter('resume', writer(), handle, {
+      fileId: 'resume', fileName: file.name, fileType: file.type, fileSize: file.size,
+      checkpointGeneration: null, ...createEmptyCheckpoint(file.size),
+    });
+    const { sender } = p.peers;
+    await sender.message({ type: 'file-request', payload: { fileId: 'resume', maxChunkSize: chunkSize } });
+    p.sender.trackSentFile(file, 'resume');
+    const sent = sender.conn.sendData;
+    let attempted = 0;
+    sender.conn.sendData = (data, epoch, full) => {
+      if (++attempted === 22 && (mode === 'frame-send' || mode === 'queue-full')) {
+        if (mode === 'queue-full') full();
+        return false;
+      }
+      return sent(data);
+    };
+    const done = deferred();
+    p.sender.onFileProgress(info => { if (info.progress === 100) done.resolve(); });
+    p.sender.onResumeRequest(request => p.sender.acceptResume(request));
+    const sending = p.sender.sendFile(file, 'resume');
+    if (mode === 'ack-timeout' || mode === 'short-pause') {
+      while (![...p.h.timers].some(t => t.delay === 30000)) await flush();
+      assert.equal(attempted, 274);
+      if (mode === 'ack-timeout') {
+        p.h.setNow(90000);
+        p.h.tick(30000);
+        await sending;
+      }
+      hold.resolve();
+    }
+    assert.equal(await sending, mode === 'short-pause');
+    await done.promise;
+    assert.equal(writes, 301);
+    assert.equal(closed, opened + 1);
+    assert.deepEqual(checkpoints, mode === 'ack-timeout' ? [0, 18, 301] : [0, 18, 36, 301]);
+    const issue = reports.find(r => r.issue);
+    if (mode === 'short-pause') assert.equal(issue, undefined);
+    else {
+      assert.equal(issue.issue, mode);
+      assert.equal(issue.bytes, (mode === 'ack-timeout' ? 274 : 21) * chunkSize);
+      assert.equal(issue.durableBytes, 18 * chunkSize);
+      assert.equal(reports.find(r => r.resumeKind)?.resumeKind, 'live');
+      if (mode === 'ack-timeout') assert.equal(issue.waitMs, 30000);
+    }
+    assert.deepEqual(disk, bytes);
+    assert.equal(received, file.size);
+    const messages = type => p.calls.filter(m => m.type === type);
+    const starts = mode === 'short-pause' ? [0] : [0, mode === 'ack-timeout' ? 274 : 21];
+    assert.deepEqual(messages('file-metadata').map(m => m.payload.startChunk), starts);
+    assert.equal(messages('resume-request').length, starts.length - 1);
+    assert.equal(messages('file-abort').length, starts.length - 1);
+    assert.equal(messages('file-complete').length, 1);
+    assert.equal(messages('file-complete-ack').length, 1);
+    assert.equal(p.files.length, 1);
   });
-  let received = 0;
-  const writer = () => ({
-    async write({ position, data }) {
-      assert.equal(position, received);
-      disk.set(data, position);
-      received += data.byteLength;
-      // After 17 chunks the clock is due but the new prefix is still under 4 MiB.
-      if (received === 17 * chunkSize) p.h.setNow(60_000);
-      if (received === 35 * chunkSize) p.h.setNow(120_000);
-    },
-    async truncate(length) { received = length; },
-    async seek(position) { seeks.push(position); },
-    async close() {},
-    async abort() {},
-  });
-  const handle = { createWritable: async () => writer() };
-  await p.receiver.registerStreamWriter('resume', writer(), handle, {
-    fileId: 'resume', fileName: file.name, fileType: file.type, fileSize: file.size,
-    checkpointGeneration: null, ...createEmptyCheckpoint(file.size),
-  });
-  const { sender } = p.peers;
-  await sender.message({ type: 'file-request', payload: { fileId: 'resume', maxChunkSize: chunkSize } });
-  p.sender.trackSentFile(file, 'resume');
-  const sent = sender.conn.sendData;
-  let attempted = 0;
-  sender.conn.sendData = data => ++attempted !== 22 && sent(data);
-  const done = deferred();
-  p.sender.onFileProgress(info => { if (info.progress === 100) done.resolve(); });
-  p.sender.onResumeRequest(request => p.sender.acceptResume(request));
-  assert.equal(await p.sender.sendFile(file, 'resume'), false);
-  await done.promise;
-  assert.deepEqual(seeks, [18 * chunkSize]);
-  assert.deepEqual(checkpoints, [0, 18, 36, 301]);
-  assert.deepEqual(disk, bytes);
-  assert.equal(received, file.size);
-  const messages = type => p.calls.filter(m => m.type === type);
-  assert.deepEqual(messages('file-metadata').map(m => m.payload.startChunk), [0, 18]);
-  assert.equal(messages('resume-request').length, 1);
-  assert.equal(messages('file-abort').length, 1);
-  assert.equal(messages('file-complete').length, 1);
-  assert.equal(messages('file-complete-ack').length, 1);
-  assert.equal(p.files.length, 1);
-});
+}
 
 test('an old saved checkpoint verifies with no writer and sends no file data', async () => {
   const p = transferPair();
@@ -938,4 +1007,52 @@ test('a rejected manual resume only releases its writer and preserves the checkp
   assert.equal(failures[0].origin, 'resume-reject');
   assert.equal(f.wire.length, 1);
   assert.equal(f.timers.size, 0);
+});
+
+test('diagnostics separate the cause, recovery method and rollback without exposing a path', () => {
+  const h = harness({ './DashboardData': { bytes: n => n + ' B' } });
+  const { DiagnosticDetails } = h.load('components/dashboard/TransferDiagnostic');
+  const render = data => renderToStaticMarkup(React.createElement(DiagnosticDetails, { data }));
+  const live = render({ issue:'ack-timeout', offset: 90, start: 90, resumeKind: 'live', waitMs: 30000, checkpointMs: 5000, rttMs: 79 });
+  for (const text of ['等待接收方确认超时', '原写入流继续', '未回退', '30.0 秒', '5000 ms', 'RTT 79 ms']) assert(live.includes(text));
+  const disk = render({ issue:'queue-full', offset: 90, start: 60, resumeKind:'disk' });
+  for (const text of ['发送队列已满', '从磁盘还原点恢复', '回退 30 B']) assert(disk.includes(text));
+  assert.doesNotMatch(render({ issue: '/private/name.bak', offset: 1 }), /private/);
+});
+
+test('pause commits only the written prefix, after close, without claiming completion', async () => {
+  const steps = [];
+  const f = fixture({
+    close: async () => steps.push('close'),
+    persist: async (_, cp) => steps.push([cp.committedBytes, cp.awaitingCompletion]),
+  });
+  const state = f.runtime.receivingFiles.get('archive');
+  const { createEmptyCheckpoint } = f.load('lib/transfer/resumeCheckpoint');
+  state.durableCheckpoint = createEmptyCheckpoint(f.metadata.size);
+  state.protocolState = { ...state.protocolState, committedChunks: 100, committedBytes: 100 * f.metadata.chunkSize };
+  state.streamWriter.truncate = async at => steps.push(at);
+  await f.messageHandler({type: 'file-abort', payload: {fileId: 'archive', generation: 'generation-a', recover:false}});
+  assert.deepEqual(steps,[6144000, 'close', [6144000,false]]);
+  assert.equal(f.runtime.receivingFiles.size, 0);
+  assert.equal(f.wire.length, 0);
+});
+
+test('rejection of live recovery aborts only the temporary stream and preserves the disk prefix', async () => {
+  const steps = [];
+  const f = fixture({ persist: async () => assert.fail('unclosed offset must not be persisted') });
+  const state = f.runtime.receivingFiles.get('archive');
+  const { createEmptyCheckpoint } = f.load('lib/transfer/resumeCheckpoint');
+  state.durableCheckpoint = createEmptyCheckpoint(f.metadata.size);
+  state.protocolState = { ...state.protocolState, committedChunks: 100, committedBytes: 100 * f.metadata.chunkSize };
+  state.streamHandle = {createWritable: async () => assert.fail('writer reopened')};
+  state.streamWriter.abort = async () => steps.push('abort');
+  const msg = {type: 'file-abort', payload: {fileId:'archive', generation:'generation-a', issue:'file-read'}};
+  await f.messageHandler(msg);
+  await f.messageHandler(msg);
+  assert.equal(f.wire.length, 1);
+  assert.equal(f.wire[0].payload.committedChunks,100);
+  await f.messageHandler({type:'resume-reject', payload:{fileId:'archive', requestGeneration:f.wire[0].payload.requestGeneration, reason:'无法恢复'}});
+  assert.deepEqual(steps,['abort']);
+  assert.equal(f.runtime.pendingStreamWriters.size, 0);
+  assert.equal(f.reports.at(-1).issue,'resume-rejected');
 });

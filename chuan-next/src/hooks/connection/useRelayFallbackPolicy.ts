@@ -10,13 +10,14 @@ export function getRelayFallbackDecision(
   config: Record<string, string>,
 ): RelayFallbackDecision {
   if (!isFeatureEnabled(features, 'relay_enabled', config)) return 'blocked';
+  if (!features.relay_enabled && !config.relay_enabled && !config.relay_auto_fallback) return 'confirm';
   return config.relay_auto_fallback === 'false' ? 'confirm' : 'allow';
 }
 
 interface UseRelayFallbackPolicyOptions {
   connection: Pick<
     WebRTCConnection,
-    'isPeerConnected' | 'transportMode' | 'setRelayFallbackInterceptor' | 'setP2PFailedNotify'
+    'isPeerConnected' | 'setRelayFallbackInterceptor' | 'setP2PFailedNotify'
   >;
   features: Record<string, boolean>;
   config: Record<string, string>;
@@ -46,7 +47,7 @@ export function useRelayFallbackPolicy({
   const settle = useCallback((allowed: boolean) => {
     const resolve = resolverRef.current;
     resolverRef.current = null;
-    setDialog(current => ({ ...current, open: false }));
+    setDialog(current => current.open ? { ...current, open: false } : current);
     resolve?.(allowed);
   }, []);
 
@@ -61,7 +62,10 @@ export function useRelayFallbackPolicy({
   useEffect(() => {
     setRelayFallbackInterceptor(async () => {
       const decision = getRelayFallbackDecision(featuresRef.current, configRef.current);
-      return decision === 'allow' ? true : requestDecision(decision);
+      if (decision === 'allow') return true;
+      if (decision === 'confirm') return requestDecision(decision);
+      setDialog({ type: 'blocked', open: true });
+      return false;
     });
     return () => {
       setRelayFallbackInterceptor(null);
@@ -72,29 +76,24 @@ export function useRelayFallbackPolicy({
 
   useEffect(() => {
     setP2PFailedNotify(reason => {
-      if (reason === 'p2p-failed') {
-        setDialog(current => current.open ? current : { type: 'blocked', open: true });
-        return;
-      }
-      const decision = getRelayFallbackDecision(featuresRef.current, configRef.current);
-      if (decision !== 'allow') {
-        setDialog(current => current.open ? current : { type: decision, open: true });
-      }
+      settle(false);
+      if (reason === 'dismiss') return;
+      setDialog({ type: 'blocked', open: true });
     });
     return () => setP2PFailedNotify(null);
-  }, [setP2PFailedNotify]);
+  }, [setP2PFailedNotify, settle]);
 
   useEffect(() => {
-    if (dialog.open && connection.isPeerConnected && connection.transportMode === 'relay') {
-      settle(true);
-    }
-  }, [connection.isPeerConnected, connection.transportMode, dialog.open, settle]);
+    if (dialog.open && connection.isPeerConnected) settle(false);
+  }, [connection.isPeerConnected, dialog.open, settle]);
 
-  const confirm = useCallback(() => settle(true), [settle]);
+  const confirm = useCallback(() => {
+    settle(isFeatureEnabled(features, 'relay_enabled', config));
+  }, [config, features, settle]);
   const cancel = useCallback(() => {
     settle(false);
-    onCancelled();
-  }, [onCancelled, settle]);
+    if (!connection.isPeerConnected) onCancelled();
+  }, [connection.isPeerConnected, onCancelled, settle]);
 
   return { dialog, confirm, cancel };
 }

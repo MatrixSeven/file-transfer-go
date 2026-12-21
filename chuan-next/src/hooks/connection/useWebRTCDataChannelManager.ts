@@ -53,7 +53,7 @@ export interface WebRTCDataChannelManager {
   /** 通过已选定的通道发送 JSON 消息，不在发送时切换通道 */
   sendMessage: (message: WebRTCMessage, channel?: string, expectedEpoch?: number) => boolean;
   /** 发送二进制数据（自动选择可用通道）*/
-  sendData: (data: ArrayBuffer, expectedEpoch?: number) => boolean;
+  sendData: (data: ArrayBuffer, expectedEpoch?: number, onQueueFull?: () => void) => boolean;
   /** 处理中继收到的数据（由 ConnectionCore 的 onmessage 转发）*/
   handleRelayMessage: (event: MessageEvent, relayWs: WebSocket) => void;
 
@@ -589,7 +589,7 @@ export function useWebRTCDataChannelManager(
     }
   }, [getActiveSendTransport, isSendQueueFullError, transportEpochController]);
 
-  const sendData = useCallback((data: ArrayBuffer, expectedEpoch?: number) => {
+  const sendData = useCallback((data: ArrayBuffer, expectedEpoch?: number, onQueueFull?: () => void) => {
     const transport = getActiveSendTransport();
     if (!transport) {
       console.error('[DataChannel] 没有可用的传输通道');
@@ -606,7 +606,11 @@ export function useWebRTCDataChannelManager(
       activityEpoch.current = transportEpochController.current;
       return true;
     } catch (error) {
-      if (error instanceof TransportError || isSendQueueFullError(error)) return false;
+      if (isSendQueueFullError(error)) {
+        onQueueFull?.();
+        return false;
+      }
+      if (error instanceof TransportError) return false;
       console.error('[DataChannel] 发送数据失败:', error);
       return false;
     }

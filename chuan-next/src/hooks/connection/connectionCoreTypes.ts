@@ -1,6 +1,6 @@
 import type { ConnectionRouteEvent } from './connectionRouteState';
 import type { SignalingAttempt } from './signalingAttempt';
-import type { WebRTCMessage } from './types';
+import type { RelayPeerListener, WebRTCMessage } from './types';
 
 export type ConnectionPhase =
   | 'idle'
@@ -12,6 +12,7 @@ export type ConnectionPhase =
   | 'opening-data'
   | 'p2p-ready'
   | 'relay-connecting'
+  | 'relay-waiting-peer'
   | 'relay-ready';
 
 export type SignalingMessage = WebRTCMessage & {
@@ -55,7 +56,5 @@ export interface WebRTCConnectionCore {
   getWebSocket: () => WebSocket | null;
   getCurrentRoom: () => { code: string; role: 'sender' | 'receiver' } | null;
   setRelayFallbackInterceptor: (interceptor: RelayFallbackInterceptor | null) => void;
-  setP2PFailedNotify: (
-    callback: ((reason: 'fallback-notify' | 'p2p-failed') => void) | null,
-  ) => void;
+  setP2PFailedNotify: (callback: RelayPeerListener | null) => void;
 }

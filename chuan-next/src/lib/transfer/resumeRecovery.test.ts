@@ -27,41 +27,34 @@ describe('safe resume checkpoint recovery', () => {
   for (const [name, readCommittedFile, calculateIntegrity] of [
     ['short disk file', async () => new Blob([new Uint8Array(FILE_CHUNK_SIZE - 1)]), async () => record.integrityHash],
     ['corrupt disk prefix', async () => new Blob([new Uint8Array(FILE_CHUNK_SIZE)]), async () => 'b'.repeat(64)],
-    ['getFile failure', async () => { throw new Error('getFile failed'); }, async () => record.integrityHash],
   ] as const) {
-    it(`durably resets ${name} to zero`, async () => {
-      const persisted: unknown[] = [];
-      const result = await resolveSafeResumeCheckpoint(record, {
-        readCommittedFile,
-        calculateIntegrity,
-        persistReset: async checkpoint => { persisted.push(checkpoint); },
-      });
-
+    it(`resets ${name} to zero`, async () => {
+      const result = await resolveSafeResumeCheckpoint(record, { readCommittedFile, calculateIntegrity });
       assert.equal(result.reset, true);
       assertZero(result.checkpoint);
-      assert.equal(persisted.length, 1);
-      assertZero(persisted[0] as typeof result.checkpoint);
     });
   }
 
-  it('propagates zero-checkpoint persistence failure instead of requesting resume', async () => {
-    await assert.rejects(() => resolveSafeResumeCheckpoint(record, {
-      readCommittedFile: async () => { throw new Error('getFile failed'); },
-      calculateIntegrity: async () => record.integrityHash,
-      persistReset: async () => { throw new Error('persist failed'); },
-    }), /persist failed/);
-  });
+  for (const failure of ['read', 'digest']) {
+    it(`propagates a ${failure} error without returning a zero checkpoint`, async () => {
+      const error = new Error(failure);
+      await assert.rejects(resolveSafeResumeCheckpoint(record, {
+        readCommittedFile: async () => {
+          if (failure === 'read') throw error;
+          return new Blob([new Uint8Array(FILE_CHUNK_SIZE)]);
+        },
+        calculateIntegrity: async () => { throw error; },
+      }), error);
+    });
+  }
 
-  it('keeps an exactly verified nonzero checkpoint without rewriting storage', async () => {
-    let persisted = false;
+  it('keeps an exactly verified nonzero checkpoint', async () => {
     const result = await resolveSafeResumeCheckpoint(record, {
       readCommittedFile: async () => new Blob([new Uint8Array(FILE_CHUNK_SIZE)]),
       calculateIntegrity: async () => record.integrityHash,
-      persistReset: async () => { persisted = true; },
     });
 
     assert.equal(result.reset, false);
     assert.equal(result.checkpoint.committedChunks, 1);
-    assert.equal(persisted, false);
   });
 });

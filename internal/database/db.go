@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -142,6 +143,7 @@ func createTables() error {
 			file_size INTEGER DEFAULT 0,
 			file_type TEXT DEFAULT '',
 			action TEXT NOT NULL DEFAULT 'connect',
+			diagnostic TEXT,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_when ON audit_logs(` + auditStamp + `,id)`,
@@ -153,6 +155,16 @@ func createTables() error {
 
 	for _, q := range queries {
 		if _, err := DB.Exec(q); err != nil {
+			return err
+		}
+	}
+
+	var hasDiagnostic bool
+	if err := DB.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('audit_logs') WHERE name='diagnostic')").Scan(&hasDiagnostic); err != nil {
+		return err
+	}
+	if !hasDiagnostic {
+		if _, err := DB.Exec("ALTER TABLE audit_logs ADD COLUMN diagnostic TEXT"); err != nil {
 			return err
 		}
 	}
@@ -485,16 +497,17 @@ func BatchUpdateSiteConfig(configs map[string]string) error {
 
 // AuditLog 运行日志记录
 type AuditLog struct {
-	ID          int64  `json:"id"`
-	RoomCode    string `json:"room_code"`
-	ClientIP    string `json:"client_ip"`
-	Role        string `json:"role"`
-	FeatureType string `json:"feature_type"`
-	FileName    string `json:"file_name,omitempty"`
-	FileSize    int64  `json:"file_size,omitempty"`
-	FileType    string `json:"file_type,omitempty"`
-	Action      string `json:"action"`
-	CreatedAt   string `json:"created_at"`
+	Diagnostic  *TransferDiagnostic `json:"diagnostic,omitempty"`
+	ID          int64               `json:"id"`
+	RoomCode    string              `json:"room_code"`
+	ClientIP    string              `json:"client_ip"`
+	Role        string              `json:"role"`
+	FeatureType string              `json:"feature_type"`
+	FileName    string              `json:"file_name,omitempty"`
+	FileSize    int64               `json:"file_size,omitempty"`
+	FileType    string              `json:"file_type,omitempty"`
+	Action      string              `json:"action"`
+	CreatedAt   string              `json:"created_at"`
 }
 
 type AuditLogQuery struct {
@@ -562,7 +575,7 @@ func GetAuditLogsContext(ctx context.Context, q AuditLogQuery) ([]AuditLog, int,
 	}
 
 	offset := (q.Page - 1) * q.PageSize
-	querySQL := `SELECT id, room_code, client_ip, role, feature_type, file_name, file_size, file_type, action, replace(` + auditStamp + `,' ','T')||'+08:00'
+	querySQL := `SELECT id, room_code, client_ip, role, feature_type, file_name, file_size, file_type, action, coalesce(diagnostic,''), replace(` + auditStamp + `,' ','T')||'+08:00'
  FROM audit_logs` + whereSQL + " ORDER BY " + auditStamp + " DESC,id DESC LIMIT ? OFFSET ?"
 	queryArgs := append(args, q.PageSize, offset)
 
@@ -575,8 +588,15 @@ func GetAuditLogsContext(ctx context.Context, q AuditLogQuery) ([]AuditLog, int,
 	var logs []AuditLog
 	for rows.Next() {
 		var l AuditLog
-		if err := rows.Scan(&l.ID, &l.RoomCode, &l.ClientIP, &l.Role, &l.FeatureType, &l.FileName, &l.FileSize, &l.FileType, &l.Action, &l.CreatedAt); err != nil {
+		var diagnostic string
+		if err := rows.Scan(&l.ID, &l.RoomCode, &l.ClientIP, &l.Role, &l.FeatureType, &l.FileName, &l.FileSize, &l.FileType, &l.Action, &diagnostic, &l.CreatedAt); err != nil {
 			continue
+		}
+		if diagnostic != "" {
+			var d TransferDiagnostic
+			if json.Unmarshal([]byte(diagnostic), &d) == nil {
+				l.Diagnostic = &d
+			}
 		}
 		logs = append(logs, l)
 	}

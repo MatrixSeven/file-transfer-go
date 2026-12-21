@@ -1,3 +1,4 @@
+import type { ReceiveIssue } from '@/lib/transfer/monitorProgress';
 import { PROTOCOL_VERSION } from '@/lib/transfer/protocolV2';
 import type { FileReceiveTransferState } from '@/lib/transfer/fileTransferState';
 import type {
@@ -25,7 +26,7 @@ export const BUFFER_HIGH_WATER = 8 * 1024 * 1024;
 export const PROGRESS_LOG_INTERVAL = 200;
 export const PROGRESS_EMIT_INTERVAL_MS = 200;
 export const PROGRESS_EMIT_MIN_DELTA = 0.2;
-export const FLOW_ACK_WAIT_TIMEOUT_MS = 15_000;
+export const FLOW_ACK_WAIT_TIMEOUT_MS = 30_000;
 export const CONTROL_RETRY_DELAY_MS = 250;
 export const CONTROL_MAX_RETRY = 20;
 export const CONTROL_BUFFER_DRAIN_THRESHOLD = 1024 * 1024;
@@ -49,12 +50,14 @@ export function checkpointFromReceiveState(
 export class ScopedFileDataError extends Error {
   readonly fileId: string;
   readonly ownerScope: ReceiveOwnerScope<object> | undefined;
+  readonly stage: ReceiveIssue;
 
-  constructor(fileId: string, cause: unknown, ownerScope?: ReceiveOwnerScope<object>) {
+  constructor(fileId: string, cause: unknown, ownerScope?: ReceiveOwnerScope<object>, stage: ReceiveIssue = 'receive-failed') {
     super(cause instanceof Error ? cause.message : String(cause));
     this.name = 'ScopedFileDataError';
     this.cause = cause;
     this.fileId = fileId;
+    this.stage = stage;
     this.ownerScope = ownerScope;
   }
 }

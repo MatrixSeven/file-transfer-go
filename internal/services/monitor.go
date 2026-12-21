@@ -34,16 +34,17 @@ func newMonitorID() string {
 }
 
 type Progress struct {
-	LastIssue string    `json:"lastIssue,omitempty"`
-	ID        string    `json:"id"`
-	Name      string    `json:"name,omitempty"`
-	Status    string    `json:"status"`
-	Resumes   int       `json:"resumes"`
-	Bytes     int64     `json:"bytes"`
-	Total     int64     `json:"total"`
-	Speed     int64     `json:"speed"`
-	Done      bool      `json:"done"`
-	Updated   time.Time `json:"updated"`
+	Diagnostic *database.TransferDiagnostic `json:"diagnostic,omitempty"`
+	LastIssue  string                       `json:"lastIssue,omitempty"`
+	ID         string                       `json:"id"`
+	Name       string                       `json:"name,omitempty"`
+	Status     string                       `json:"status"`
+	Resumes    int                          `json:"resumes"`
+	Bytes      int64                        `json:"bytes"`
+	Total      int64                        `json:"total"`
+	Speed      int64                        `json:"speed"`
+	Done       bool                         `json:"done"`
+	Updated    time.Time                    `json:"updated"`
 
 	attempt string // Wire ID (file:generation), never exposed to the dashboard.
 }
@@ -79,19 +80,23 @@ func (ice *MonitorICE) validFor(route string) bool {
 }
 
 type monitorReport struct {
-	Issue  string      `json:"issue,omitempty"`
-	ICE    *MonitorICE `json:"ice,omitempty"`
-	Active bool        `json:"active"`
-	Route  string      `json:"route"`
-	ID     string      `json:"id"`
-	Name   string      `json:"maskedName"`
-	Status string      `json:"status"`
-	Resume *bool       `json:"resume"`
-	Start  int64       `json:"start"`
-	Bytes  int64       `json:"bytes"`
-	Total  int64       `json:"total"`
-	Speed  int64       `json:"speed"`
-	Done   bool        `json:"done"`
+	ResumeKind   string      `json:"resumeKind"`
+	WaitMs       int64       `json:"waitMs"`
+	CheckpointMs int64       `json:"checkpointMs"`
+	DurableBytes *int64      `json:"durableBytes"`
+	Issue        string      `json:"issue,omitempty"`
+	ICE          *MonitorICE `json:"ice,omitempty"`
+	Active       bool        `json:"active"`
+	Route        string      `json:"route"`
+	ID           string      `json:"id"`
+	Name         string      `json:"maskedName"`
+	Status       string      `json:"status"`
+	Resume       *bool       `json:"resume"`
+	Start        int64       `json:"start"`
+	Bytes        int64       `json:"bytes"`
+	Total        int64       `json:"total"`
+	Speed        int64       `json:"speed"`
+	Done         bool        `json:"done"`
 }
 
 var monitorIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}(:[a-zA-Z0-9_-]{1,128})?$`)
@@ -114,8 +119,21 @@ func (room *WebRTCRoom) monitorRoute(route string) string {
 	return route
 }
 
-func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.Usage {
-	var usage database.Usage
+type progressUpdate struct {
+	database.Usage
+	diagnostic *database.TransferDiagnostic
+	total      int64
+}
+
+func diagnosticTime(ms int64) int64 {
+	if ms < 0 || ms > 3600000 {
+		return 0
+	}
+	return ms
+}
+
+func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) progressUpdate {
+	var usage progressUpdate
 	if room.kind != "file_transfer" || !monitorIDPattern.MatchString(v.ID) {
 		return usage
 	}
@@ -134,9 +152,29 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.
 			room.lastActivity = now
 			p.Status, p.Speed, p.Updated = v.Status, 0, now
 			// Never publish arbitrary client errors (they may contain paths or filenames).
+			p.Diagnostic = nil
 			switch v.Issue {
-			case "send-timeout", "ack-timeout", "integrity", "retry-limit", "sender-abort", "receive-failed", "recovery-failed":
+			case "send-timeout", "ack-timeout", "integrity", "retry-limit", "sender-abort", "receive-failed", "recovery-failed",
+				"queue-full", "frame-send", "file-read", "channel-closed", "receive-write", "checkpoint-save", "checkpoint-reopen", "resume-rejected":
 				p.LastIssue = v.Issue
+				// The interruption can arrive between two one-second reports.
+				offset := p.Bytes
+				if v.Bytes > offset && v.Bytes <= p.Total {
+					if !strings.HasPrefix(v.Route, "relay") {
+						usage.Day, usage.RTCBytes = database.Day(now), v.Bytes-offset
+					}
+					offset = v.Bytes
+					p.Bytes = offset
+				}
+				d := &database.TransferDiagnostic{Transfer: p.ID, Issue: v.Issue, Offset: offset, Route: v.Route,
+					WaitMs: diagnosticTime(v.WaitMs), CheckpointMs: diagnosticTime(v.CheckpointMs)}
+				if v.DurableBytes != nil && *v.DurableBytes >= 0 && *v.DurableBytes <= offset {
+					d.DurableBytes = v.DurableBytes
+				}
+				if v.ICE != nil {
+					d.RTT = v.ICE.RTT
+				}
+				p.Diagnostic, usage.diagnostic, usage.total = d, d, p.Total
 			default:
 				p.LastIssue = ""
 			}
@@ -166,13 +204,38 @@ func (room *WebRTCRoom) recordProgress(v monitorReport, now time.Time) database.
 			}
 			room.retiredAttempts.remember(p.attempt, struct{}{}, now)
 		}
-		if !exists || p.Done {
+		if !exists || p.Done || (v.Resume != nil && !*v.Resume) {
 			p = Progress{ID: newMonitorID(), Total: v.Total}
 			if v.Start > 0 || v.Resume != nil && *v.Resume {
 				p.Resumes = 1
 			}
 		} else {
 			p.Resumes++
+		}
+		if v.Resume != nil && *v.Resume {
+			kind := v.ResumeKind
+			switch kind {
+			case "live", "disk", "receipt":
+			default:
+				kind = "unknown"
+			}
+			d := database.TransferDiagnostic{Transfer: p.ID, Offset: p.Bytes, Route: v.Route, Issue: p.LastIssue}
+			if !exists {
+				d.Offset = v.Start
+			}
+			if v.ICE != nil {
+				d.RTT = v.ICE.RTT
+			}
+			// Only link an interruption from the immediately preceding attempt.
+			if p.Diagnostic != nil && p.Diagnostic.Start == nil {
+				d = *p.Diagnostic
+			} else if p.Status != "reconnecting" && p.Status != "failed" {
+				d.Issue = ""
+				p.LastIssue = ""
+			}
+			start := v.Start
+			d.Start, d.ResumeKind = &start, kind
+			p.Diagnostic, usage.diagnostic, usage.total = &d, &d, p.Total
 		}
 		p.attempt = v.ID
 	}
@@ -252,9 +315,15 @@ func (ws *WebRTCService) monitor(client *WebRTCClient, payload any) {
 		return
 	}
 	u := room.recordProgress(v, time.Now())
+	code := room.Code
 	ws.roomsMux.Unlock()
+	if u.diagnostic != nil && ws.Ops != nil {
+		if err := database.RecordTransferDiagnostic(ws.Ops.db, code, u.total, *u.diagnostic); err != nil {
+			log.Print(err)
+		}
+	}
 	if u.Files+u.RTCBytes > 0 && ws.Ops != nil {
-		if err := database.AddUsage(ws.Ops.db, u); err != nil {
+		if err := database.AddUsage(ws.Ops.db, u.Usage); err != nil {
 			log.Print(err)
 		}
 	}

@@ -3,6 +3,7 @@ import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
 import { useState } from "react";
 import { Monitor, Unplug, ChevronRight, Search } from "lucide-react";
 import { dashboardApi, RoomInfo, RoomTransfer } from "@/lib/dashboard-api";
+import { DiagnosticDetails, issues, routes } from "./TransferDiagnostic";
 import styles from "./RoomMonitor.module.css";
 import { bytes, Refresh, useLive } from "./DashboardData";
 
@@ -18,27 +19,6 @@ const roomStates = {
   waiting: "等待接收",
   idle: "空闲",
   disconnected: "接收方已断开",
-};
-const routes: Record<string, string> = {
-  "p2p-lan": "局域网直连",
-  "p2p-direct": "P2P 直连",
-  "p2p-likely-lan": "P2P · 疑似局域网直连",
-  "p2p-possible-hairpin": "P2P · 疑似 NAT 回环",
-  "p2p-turn": "TURN 中转",
-  "relay-lan": "局域网 WS 中转",
-  "relay-wan": "公网 WS 中转",
-  relay: "WS 中转",
-  webrtc: "WebRTC",
-};
-const issues: Record<string, string> = {
-  "send-timeout": "发送队列超时",
-  "ack-timeout": "等待接收方确认超时",
-  "signal-disconnected": "信令连接中断",
-  integrity: "文件完整性校验失败",
-  "retry-limit": "同一断点多次重试，已暂停自动续传",
-  "sender-abort": "发送方中止传输",
-  "receive-failed": "接收处理失败",
-  "recovery-failed": "自动续传失败",
 };
 const states = {
   transferring: { label: "传输中", color: "text-orange-700" },
@@ -74,7 +54,7 @@ function FileProgress({
         </span>
         {additional > 0 && <span className="shrink-0 text-slate-500">+{additional}</span>}
         {detailed && file.resumes > 0 && (
-          <span className="shrink-0 text-slate-500">续传 {file.resumes} 次</span>
+          <span className="shrink-0 text-slate-500">恢复 {file.resumes} 次</span>
         )}
         <span className={"ml-auto shrink-0 font-medium " + color}>{speed || label}</span>
       </span>
@@ -93,9 +73,11 @@ function FileProgress({
         />
         <span className="shrink-0">{percent}%</span>
       </span>
-      {detailed && file.lastIssue && issues[file.lastIssue] && (
+      {detailed && (file.diagnostic ? (
+        <DiagnosticDetails data={file.diagnostic} />
+      ) : file.lastIssue && issues[file.lastIssue] && (
         <span className="text-amber-800">最近异常 · {issues[file.lastIssue]}</span>
-      )}
+      ))}
       {detailed && status === "paused" && <span>超过 8 秒无进度上报</span>}
     </span>
   );

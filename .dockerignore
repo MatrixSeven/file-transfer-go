@@ -11,6 +11,7 @@
 # 文档
 README.md
 *.md
+!COMMERCIAL.md
 docs/
 
 # 开发配置

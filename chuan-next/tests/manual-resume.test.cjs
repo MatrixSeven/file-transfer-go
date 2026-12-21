@@ -114,7 +114,7 @@ async function fixture(mode = 'receive', size = 6 * 1024 ** 3) {
     receivedFolderPayload: { files: [{ ...item, name: 'nested/' + item.name }] },
     business: {}, resume, onResume: resume.resumeTransfer, requestFile: () => calls.push('file-request'), showToast() {},
   }).handleDownloadRequest;
-  return { h, item, render, record, calls, fail, download, browser,
+  return { h, item, render, record, storage, calls, fail, download, browser,
     get folder() { return folder; }, statuses };
 }
 
@@ -139,6 +139,42 @@ for (const folder of [false, true]) test('paused ' + (folder ? 'directory item' 
   const offset = f.record.committedBytes;
   await button.onClick();
   assert.deepEqual(f.calls, [['truncate', offset], ['seek', offset], ['resume-request', offset, 'writer', 3]]);
+});
+
+test('a transient read error leaves the checkpoint untouched and the next click resumes there', async () => {
+  const f = await fixture();
+  await f.fail();
+  const { fileHandle, committedBytes, generation } = f.record;
+  const read = fileHandle.getFile;
+  const save = f.storage.updateCheckpoint;
+  let writes = 0;
+  f.storage.updateCheckpoint = async (...args) => { writes++; await save(...args); };
+  fileHandle.getFile = async () => { throw new Error('temporarily unavailable'); };
+  await f.download(f.render())(f.item.id);
+  assert.equal(writes, 0);
+  assert.equal(f.record.generation, generation);
+  assert.equal(f.record.committedBytes, committedBytes);
+  assert.deepEqual(f.calls, []);
+
+  fileHandle.getFile = read;
+  const retry = f.render();
+  assert.equal(retry.pendingById.get(f.item.id).generation, generation);
+  await f.download(retry)(f.item.id);
+  assert.equal(writes, 1);
+  assert.deepEqual(f.calls, [['truncate', committedBytes], ['seek', committedBytes], ['resume-request', committedBytes, 'writer', 3]]);
+});
+
+test('a confirmed short file cannot restart until the reset has been saved', async () => {
+  const f = await fixture();
+  await f.fail();
+  f.record.fileHandle.getFile = async () => new Blob([]);
+  f.storage.updateCheckpoint = async (id, state, reset) => {
+    f.calls.push(['save', state.committedBytes, reset]);
+    throw new Error('storage unavailable');
+  };
+  await f.download(f.render())(f.item.id);
+  assert.deepEqual(f.calls, [['save', 0, true]]);
+  assert(f.render().pendingById.has(f.item.id));
 });
 
 test('a stale create-only collision never starts an in-memory request at zero', async () => {

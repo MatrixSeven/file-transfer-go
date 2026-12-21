@@ -9,6 +9,7 @@ const CHECKPOINT_MIN_FILE_BYTES = 64 * MIB;
 const CHECKPOINT_MIN_BYTES = 4 * MIB;
 const CHECKPOINT_MAX_BYTES = 2 * 1024 * MIB;
 const CHECKPOINT_INTERVAL_MS = 60_000;
+const GIB = 1024 * MIB;
 
 // Each chunk is already written. Only rotate the writer at a complete chunk
 // boundary, leaving the final close to the verified completion path.
@@ -22,8 +23,11 @@ export function shouldSaveReceiveCheckpoint({
 }): boolean {
   if (fileSize < CHECKPOINT_MIN_FILE_BYTES || committedBytes >= fileSize) return false;
   const advanced = committedBytes - checkpointBytes;
+  // Reopening with keepExistingData may copy the entire saved prefix.
+  // Add a minute per saved GiB, capped at five minutes or 2 GiB of new data.
+  const interval = CHECKPOINT_INTERVAL_MS * Math.min(5, 1 + Math.floor(checkpointBytes / GIB));
   return advanced >= CHECKPOINT_MAX_BYTES
-    || (advanced >= CHECKPOINT_MIN_BYTES && elapsedMs >= CHECKPOINT_INTERVAL_MS);
+    || (advanced >= CHECKPOINT_MIN_BYTES && elapsedMs >= interval);
 }
 
 // Sparse sender hashes only accelerate re-reading a prefix on resume.
