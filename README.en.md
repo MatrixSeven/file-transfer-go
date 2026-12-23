@@ -14,6 +14,11 @@ No account or client app required. Devices connect directly when possible and ca
 <img src="docs/images/receiving.png" width="760" alt="A transfer in progress over a direct P2P connection on the receiving device">
 </div>
 
+> [!TIP]
+> **Manage Nginx and domains across multiple servers from one dashboard**
+>
+> Connect each server to [**SuperNGP**](https://github.com/MatrixSeven/SuperNGP), our new open-source project, with one command. Update configurations without logging in to each machine, look up a domain to trace requests from server to backend, and see traffic by site. SuperNGP automatically renews and distributes TLS certificates.
+
 ## Send your first file
 
 1. **Sender** — Open [File Transfer Go](https://transfer.52python.cn/), [drop in files or choose a folder](docs/images/transfer.png), then generate a code.

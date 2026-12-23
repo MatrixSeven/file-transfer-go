@@ -14,6 +14,11 @@
 <img src="docs/images/receiving.png" width="760" alt="接收方通过 P2P 直连传输文件，页面显示连接状态和实时进度">
 </div>
 
+> [!TIP]
+> **一个面板管理多台服务器上的 Nginx 和域名**
+>
+> 我们新开源了 [**SuperNGP**](https://github.com/MatrixSeven/SuperNGP)。一条命令接入服务器，无需逐台登录改配置。按域名就能查到请求经过哪台机器、转发到哪个后端，还能查看各站点的流量。HTTPS 证书自动续签并分发到各台服务器。
+
 ## 第一次传文件
 
 1. **发送方**打开[文件快传](https://transfer.52python.cn/)，[拖入文件或选择文件夹](docs/images/transfer.png)，点击「生成取件码」。
