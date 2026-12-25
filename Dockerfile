@@ -23,7 +23,7 @@ RUN NODE_ENV=production NEXT_PUBLIC_BACKEND_URL= NEXT_PUBLIC_WS_URL= NEXT_PUBLIC
 # ==============================================
 
 # Go 构建阶段
-FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
 
 # 安装构建依赖
 RUN apk add --no-cache git ca-certificates tzdata
@@ -52,9 +52,10 @@ RUN GOARCH="$TARGETARCH" go build -trimpath -ldflags='-s -w' -o server ./cmd
 # ==============================================
 
 # 最终镜像
-FROM alpine:3.22 AS runtime
+FROM alpine:3.25 AS runtime
 
-RUN apk add --no-cache ca-certificates tzdata && \
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates tzdata && \
     adduser -D -u 10001 -s /bin/sh appuser
 
 WORKDIR /app

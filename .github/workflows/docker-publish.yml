@@ -16,10 +16,16 @@ on:
         default: true
         type: boolean
 
-  # 推送标签时触发
+  # 版本标签发布镜像。main 的构建配置和依赖变更只构建、扫描。
   push:
     tags:
       - 'v*.*.*'
+    branches: [ main ]
+    paths:
+      - Dockerfile
+      - go.mod
+      - go.sum
+      - .github/workflows/docker-publish.yml
 
   # PR 时构建测试（不推送）
   pull_request:
@@ -30,12 +36,29 @@ env:
   IMAGE_NAME: matrixseven/file-transfer-go
 
 jobs:
+  govulncheck:
+    name: Go vulnerability check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+      - name: Check reachable vulnerabilities
+        env:
+          CGO_ENABLED: '0'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
   build:
     name: 🏗️ Build & Push Docker Image
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
 
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
+      image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
@@ -92,6 +115,8 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
+          pull: true
+          no-cache-filters: runtime
           platforms: ${{ steps.platforms.outputs.platforms }}
           push: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_to_hub == true) }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -127,7 +152,11 @@ jobs:
     name: 🔍 Security Scan
     runs-on: ubuntu-latest
     needs: build
-    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_to_hub)
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'push' && github.ref_type == 'branch') ||
+        (needs.build.result == 'success' && (github.event_name == 'push' || inputs.push_to_hub))
+      )
     permissions:
       contents: read
       security-events: write
@@ -136,10 +165,14 @@ jobs:
       - name: 📥 Checkout code
         uses: actions/checkout@v4
 
+      - name: Build local image for main without publishing
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        run: docker build --pull -t "$IMAGE_NAME:scan" .
+
       - name: 🔍 Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}'
+          image-ref: ${{ needs.build.outputs.image || format('{0}:scan', env.IMAGE_NAME) }}
           format: 'sarif'
           output: 'trivy-results.sarif'
 

@@ -153,7 +153,7 @@ WS 配额按北京时间零点重置，不计算直连或 TURN 流量。SQLite �
 
 ## 本地开发
 
-准备 Go 1.24+、Node.js 22、Yarn Classic 1.22、Make 和 Bash。前端使用 Next.js 15、React 19、TypeScript 和 Tailwind CSS 4。
+准备 Go 1.26+、Node.js 22、Yarn Classic 1.22、Make 和 Bash。前端使用 Next.js 15、React 19、TypeScript 和 Tailwind CSS 4。
 
 ```bash
 make install-deps

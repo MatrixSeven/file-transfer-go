@@ -153,7 +153,7 @@ The WS quota resets at midnight Beijing time (UTC+8) and excludes direct and TUR
 
 ## Development
 
-Install Go 1.24+, Node.js 22, Yarn Classic 1.22, Make, and Bash. The frontend uses Next.js 15, React 19, TypeScript, and Tailwind CSS 4.
+Install Go 1.26+, Node.js 22, Yarn Classic 1.22, Make, and Bash. The frontend uses Next.js 15, React 19, TypeScript, and Tailwind CSS 4.
 
 ```bash
 make install-deps
