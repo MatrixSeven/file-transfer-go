@@ -290,7 +290,7 @@ func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 服务静态文件
-	h.serveFile(w, r, stat.Name(), file)
+	h.serveFile(w, r, upath, file)
 }
 
 // serveIndexHTML 服务 index.html 文件
@@ -317,22 +317,21 @@ func (h *spaHandler) serveFile(w http.ResponseWriter, r *http.Request, filename 
 		return
 	}
 
-	// 读取文件内容
-	content, err := io.ReadAll(file)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	// embed.FS 的普通文件支持 Seek，HEAD 和 Range 请求无需预读整个文件。
+	content, ok := file.(io.ReadSeeker)
+	if !ok {
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
 
-	// 设置缓存头
-	if shouldCache(filename) {
-		w.Header().Set("Cache-Control", "public, max-age=31536000") // 1年
+	// Next 构建资源的路径带版本，固定地址的图标和页面则需要重新验证。
+	if strings.HasPrefix(filename, "_next/static/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
 
-	// 服务内容
-	http.ServeContent(w, r, filename, stat.ModTime(), strings.NewReader(string(content)))
+	http.ServeContent(w, r, filename, stat.ModTime(), content)
 }
 
 // setContentType 设置 Content-Type
@@ -367,16 +366,5 @@ func setContentType(w http.ResponseWriter, filename string) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	default:
 		w.Header().Set("Content-Type", "application/octet-stream")
-	}
-}
-
-// shouldCache 判断文件是否应该被缓存
-func shouldCache(filename string) bool {
-	ext := path.Ext(filename)
-	switch ext {
-	case ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf":
-		return true
-	default:
-		return false
 	}
 }
