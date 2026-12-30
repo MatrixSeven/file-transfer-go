@@ -86,7 +86,7 @@ func (ws *WebRTCService) registerClient(code string, client *WebRTCClient) (*Web
 		return nil, &signalingError{Code: signalingErrorRoomNotFound, Message: "房间不存在或已过期"}
 	}
 	if room.expired(time.Now()) {
-		return nil, &signalingError{Code: signalingErrorRoomExpired, Message: "房间已过期"}
+		return nil, &signalingError{Code: signalingErrorRoomExpired, Message: roomTimeoutMessage}
 	}
 	if client.Role != "sender" && client.Role != "receiver" {
 		return nil, &signalingError{Code: signalingErrorInvalidRole, Message: "连接角色无效"}
@@ -130,15 +130,15 @@ func (ws *WebRTCService) registerClient(code string, client *WebRTCClient) (*Web
 	}
 	room.lastActivity = time.Now()
 	room.ExpiresAt = time.Time{}
+	if peer == nil {
+		room.ExpiresAt = room.lastActivity.Add(singlePeerTimeout)
+	}
 	client.ready = false
 	if client.Role == "sender" {
 		room.Sender = client
 	} else {
 		room.receiverLeft = false
 		room.Receiver = client
-		if room.Sender == nil {
-			room.ExpiresAt = room.lastActivity.Add(senderReconnectTimeout)
-		}
 	}
 	return peer, nil
 }

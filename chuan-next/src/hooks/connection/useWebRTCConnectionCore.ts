@@ -853,7 +853,7 @@ export function useWebRTCConnectionCore(
       session.deadline ||= Date.now() + SENDER_RECONNECT_WINDOW_MS;
       const remaining = session.deadline - Date.now();
       if (remaining <= 0) {
-        finishRoom('发送方重连超时，请重新创建房间');
+        finishRoom('房间超时已清理');
         return true;
       }
       cleanup(false, true);
@@ -863,7 +863,7 @@ export function useWebRTCConnectionCore(
         if (senderSession.current !== session || session.timer !== timer) return;
         session.timer = null;
         if (Date.now() >= session.deadline) {
-          finishRoom('发送方重连超时，请重新创建房间');
+          finishRoom('房间超时已清理');
           return;
         }
         void openRoom(roomCode, role).catch(() => {
@@ -1184,7 +1184,7 @@ export function useWebRTCConnectionCore(
               stateManager.updateState({
                 ...roomConnectionState('registered'),
                 error: message.payload?.reconnecting
-                  ? (role === 'receiver' ? '发送方已断线，等待重连（最多 2 分钟）' : '接收方已断线，保持此页面在线即可等待对方重新加入。')
+                  ? `${role === 'receiver' ? '发送方' : '接收方'}已断线，等待重连（最多 30 分钟）`
                   : '对方已退出共享',
                 canRetry: false,
                 transportMode: 'p2p',        // 重置传输模式
@@ -1214,7 +1214,7 @@ export function useWebRTCConnectionCore(
         if (!isCurrentAttempt()) return;
         if (event.code === 4003 || event.code === 4004 || event.code === 4005) {
           const error = event.code === 4003 ? '管理员已关闭房间'
-            : event.code === 4005 ? '发送方已关闭房间' : '房间重连超时，请重新创建';
+            : event.code === 4005 ? '发送方已关闭房间' : '房间超时已清理';
           openWaiter?.fail(new Error(error));
           finishRoom(error);
           return;

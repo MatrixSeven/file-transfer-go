@@ -7,10 +7,11 @@ import (
 )
 
 const (
-	socketPingInterval     = 30 * time.Second
-	socketTimeout          = 90 * time.Second
-	initialJoinTimeout     = time.Minute
-	senderReconnectTimeout = 2 * time.Minute
+	socketPingInterval = 30 * time.Second
+	socketTimeout      = 90 * time.Second
+	initialJoinTimeout = time.Minute
+	singlePeerTimeout  = 30 * time.Minute
+	roomTimeoutMessage = "房间超时已清理"
 )
 
 // The read loop owns the read deadline and processes control frames. Only
@@ -51,8 +52,7 @@ func (room *WebRTCRoom) activityAt() time.Time {
 	return last
 }
 
-// A connected sender keeps the room open, including between receiver sessions.
-// WS read deadlines detect lost peers independently of transfer progress.
+// Only membership changes set the deadline. Heartbeats and progress never renew it.
 func (room *WebRTCRoom) expired(now time.Time) bool {
 	return !room.ExpiresAt.IsZero() && !now.Before(room.ExpiresAt)
 }
@@ -119,7 +119,7 @@ func (ws *WebRTCService) cleanupRooms(now time.Time) {
 		ws.roomsMux.Unlock()
 		r.signalingMux.Unlock()
 		if expired {
-			ws.closeRoomConnections(r, 4004, "房间重连超时，请重新创建")
+			ws.closeRoomConnections(r, 4004, roomTimeoutMessage)
 		}
 	}
 }

@@ -323,7 +323,7 @@ test('room activity requires sends or resume work in the current transport epoch
   assert.equal(e.manager.takeRoomActivity(), false);
 });
 
-test('reconnect timeout retires only the current room and cannot kill a later connection', async () => {
+test('single-peer timeout retires only the current room and cannot kill a later connection', async () => {
   const e = endpoint();
   const core = e.load('hooks/connection/useWebRTCConnectionCore').useWebRTCConnectionCore(
     e.stateManager, e.manager, { setPeerConnection() {}, setWebSocket() {} }, e.state,
@@ -345,7 +345,7 @@ test('reconnect timeout retires only the current room and cannot kill a later co
   assert.equal(core.getWebSocket(), null);
   assert.equal(e.state.closedRoomCode, 'second');
   assert.equal(e.state.canRetry, false);
-  assert.match(e.state.error, /重连超时/);
+  assert.equal(e.state.error, '房间超时已清理');
 });
 
 async function connectedSender() {
@@ -371,6 +371,18 @@ async function connectedSender() {
   await pending;
   return { ...e, core, first, open, accept, message };
 }
+
+test('a waiting sender gets a terminal timeout instead of automatically reopening the room', async () => {
+  const e = await connectedSender();
+  await e.message(e.first, { type: 'disconnection', payload: { role: 'receiver', reconnecting: true } });
+  assert.match(e.state.error, /接收方已断线.*30 分钟/);
+  assert.equal(e.load('hooks/connection/connectionPolicy').SENDER_RECONNECT_WINDOW_MS, 30 * 60_000);
+  e.first.onclose({ code: 4004 });
+  assert.equal(e.core.getWebSocket(), null);
+  assert.equal(e.core.getCurrentRoom(), null);
+  assert.equal(e.state.error, '房间超时已清理');
+  assert.equal(e.state.canRetry, false);
+});
 
 test('sender authenticates automatic retries and waits for registration before publishing online', async () => {
   const e = await connectedSender();

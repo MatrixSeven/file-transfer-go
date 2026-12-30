@@ -45,7 +45,7 @@ type WebRTCRoom struct {
 	Receiver               *WebRTCClient
 	ProtocolVersion        int
 	CreatedAt              time.Time
-	ExpiresAt              time.Time // Zero while the sender is connected.
+	ExpiresAt              time.Time // Zero while both peers are connected.
 	// signalingMux pins room membership and readiness while the paired
 	// signaling handshake is written. Acquire it before roomsMux when both
 	// locks are needed so blocked socket writes never block unrelated rooms.
@@ -278,12 +278,10 @@ func (ws *WebRTCService) removeClientFromRoom(code string, clientID string) {
 	case room.Sender != nil && room.Sender.ID == clientID:
 		role, peer = "sender", room.Receiver
 		room.Sender = nil
-		room.ExpiresAt = now.Add(senderReconnectTimeout)
 	case room.Receiver != nil && room.Receiver.ID == clientID:
 		role, peer = "receiver", room.Sender
 		room.Receiver = nil
 		room.receiverLeft = true
-		room.ExpiresAt = time.Time{}
 	default:
 		ws.roomsMux.Unlock()
 		return
@@ -291,6 +289,7 @@ func (ws *WebRTCService) removeClientFromRoom(code string, clientID string) {
 	if peer == nil {
 		delete(ws.rooms, code)
 	} else {
+		room.ExpiresAt = now.Add(singlePeerTimeout)
 		room.lastActivity, room.lastData, room.route = now, time.Time{}, ""
 		room.ice = nil
 		for id, v := range room.progress {

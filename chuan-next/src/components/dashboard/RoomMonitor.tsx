@@ -144,7 +144,7 @@ function RoomDetails({ room }: { room: RoomInfo }) {
           创建于 {new Date(room.created_at).toLocaleString("zh-CN")}　最后活动{" "}
           {new Date(room.last_activity).toLocaleString("zh-CN")}
         </p>
-        {room.expires_at && <p>若未连接，将于 {new Date(room.expires_at).toLocaleString("zh-CN")} 释放</p>}
+        {room.expires_at && <p>{room.has_sender || room.has_receiver ? "若对方未加入" : "若无人连接"}，将于 {new Date(room.expires_at).toLocaleString("zh-CN")} 释放</p>}
       </div>
       {room.kind === "file_transfer" && (
         <div className="min-w-0 space-y-2 text-xs">
@@ -349,7 +349,7 @@ export default function RoomMonitor() {
       <details className="ops-note mt-3">
         <summary className="w-fit cursor-pointer">监控说明</summary>
         房间号、文件名和 IP 已打码。展开房间可查看线路、时间及所有文件进度。 在线以信令心跳为准。首次连接限时
-        60 秒。只要发送方在线，接收方可随时重新加入。仅发送方断线时保留 2 分钟。
+        60 秒。仅一方在线时保留 30 分钟，心跳不延长时限。双方在线时不限时，任一方离开后重新计时。
         双方均离线或主动关闭房间时立即释放。
       </details>
     </div>

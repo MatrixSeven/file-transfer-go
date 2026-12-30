@@ -107,26 +107,45 @@ func TestHeartbeatPongsAndSilentPeer(t *testing.T) {
 }
 
 func TestRoomDeadlines(t *testing.T) {
-	for _, left := range []string{"never-connected", "sender"} {
-		t.Run(left, func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string
+		leave string
+	}{
+		{"never-connected", "", ""},
+		{"sender-alone", "sender", ""},
+		{"receiver-alone", "receiver", ""},
+		{"sender-left", "sender", "sender"},
+		{"receiver-left", "sender", "receiver"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ws := &WebRTCService{rooms: make(map[string]*WebRTCRoom)}
 			code := ws.CreateNewRoom()
 			r := ws.rooms[code]
-			start, window := r.CreatedAt, time.Minute
-			if left != "never-connected" {
-				for _, role := range []string{"sender", "receiver"} {
-					if _, err := ws.registerClient(code, &WebRTCClient{ID: role, Role: role, ProtocolVersion: 2}); err != nil {
-						t.Fatal(err)
-					}
-					ws.cleanupRooms(time.Now().Add(24 * time.Hour))
-					if ws.rooms[code] != r || ws.GetActiveRoomList()[0].ExpiresAt != nil {
-						t.Fatal("live signaling must not expire")
-					}
+			join := func(role string) {
+				t.Helper()
+				if _, err := ws.registerClient(code, &WebRTCClient{ID: role, Role: role, ProtocolVersion: 2}); err != nil {
+					t.Fatal(err)
 				}
-				ws.removeClientFromRoom(code, left)
-				start, window = r.lastActivity, 2*time.Minute
 			}
-			expiry := start.Add(window)
+			expiry := r.CreatedAt.Add(time.Minute)
+			if tc.first != "" {
+				join(tc.first)
+				if tc.leave != "" {
+					// Pair just before the original deadline. Neither the old
+					// deadline nor the age of the room may end a live pair.
+					r.ExpiresAt = time.Now().Add(time.Second)
+					join("receiver")
+					ws.cleanupRooms(time.Now().Add(24 * time.Hour))
+					if ws.rooms[code] != r || !r.ExpiresAt.IsZero() {
+						t.Fatal("both peers online must cancel the deadline")
+					}
+					ws.removeClientFromRoom(code, tc.leave)
+				}
+				expiry = r.lastActivity.Add(30 * time.Minute)
+				r.lastActivity = expiry.Add(-time.Second)
+				r.lastRelay.Store(expiry.Add(-time.Second).UnixNano())
+			}
 			ws.cleanupRooms(expiry.Add(-time.Nanosecond))
 			if ws.rooms[code] != r || !r.ExpiresAt.Equal(expiry) {
 				t.Fatal("incorrect grace period")
@@ -136,6 +155,26 @@ func TestRoomDeadlines(t *testing.T) {
 				t.Fatal("room survived deadline")
 			}
 		})
+	}
+}
+
+func TestWaitingSenderReceivesTimeoutAndRoomIsReleased(t *testing.T) {
+	prepareWebSocketTestDatabase(t)
+	ws, url := startWebSocketTestServer(t, "ABC123")
+	a := dialWebSocketTestClient(t, url, "ABC123", "sender", "2")
+	readSignalingTestMessage(t, a)
+	row := ws.GetActiveRoomList()[0]
+	if row.ExpiresAt == nil {
+		t.Fatal("waiting sender missing deadline")
+	}
+	ws.cleanupRooms(*row.ExpiresAt)
+	_, _, err := a.ReadMessage()
+	var closed *websocket.CloseError
+	if !errors.As(err, &closed) || closed.Code != 4004 || closed.Text != "房间超时已清理" {
+		t.Fatalf("unexpected close: %v", err)
+	}
+	if ws.roomByCode("ABC123") != nil || ws.GetActiveRoomStats()["online"] != 0 {
+		t.Fatal("expired room still online")
 	}
 }
 
@@ -300,13 +339,16 @@ func TestConnectedRoomProtectsLargeTransferAndResume(t *testing.T) {
 	}
 	ws.removeClientFromRoom(code, receiver.ID)
 	status("disconnected")
-	ws.cleanupRooms(time.Now().Add(48 * time.Hour))
+	ws.cleanupRooms(r.lastActivity.Add(29 * time.Minute))
 	status("disconnected")
 	row := ws.GetActiveRoomList()[0]
-	if row.ExpiresAt != nil || !row.HasSender || row.HasReceiver || ws.GetActiveRoomStats()["online"] != 1 {
-		t.Fatal("receiver loss must keep the sender online without a room deadline")
+	if row.ExpiresAt == nil || !row.ExpiresAt.Equal(r.lastActivity.Add(30*time.Minute)) || !row.HasSender || row.HasReceiver || ws.GetActiveRoomStats()["online"] != 1 {
+		t.Fatal("receiver loss must give the sender a fresh 30 minute window")
 	}
 	receiver = join("c", "receiver")
+	if !r.ExpiresAt.IsZero() {
+		t.Fatal("receiver rejoin did not cancel timeout")
+	}
 	v.ID = "large:b"
 	v.Start = v.Bytes
 	ws.monitor(receiver, v)
